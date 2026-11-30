@@ -264,7 +264,8 @@ public static partial class AutoCountExcel
                 ["Discount"] = line["Discount"], ["SubTotal"] = line["Amount"], ["AccNo"] = line["AccountCode"], ["TaxCode"] = line["TaxCode"],
                 ["Transferable"] = "True", ["AddToSubTotal"] = "True", ["PrintOut"] = "True"
             };
-            if (!sales) detail["FurtherDescription"] = line["SupplierInvoiceNumber"];
+            if (!sales && line.TryGetValue("SupplierInvoiceNumber", out var supplierInvoiceNumber))
+                detail["FurtherDescription"] = supplierInvoiceNumber;
             rows.Add(columns.Select(column => ClipboardValue(detail.GetValueOrDefault(column, ""))).ToArray());
         }
         return new(name, rows, detailHeaderRow);
