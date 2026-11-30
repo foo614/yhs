@@ -97,9 +97,11 @@ function ModifiedPurchaseLabel() {
   );
 }
 
-function isDealerPurchaseSource(source?: VehiclePurchaseSource) {
-  return source === "Carsome" || source === "Carro" || source === "KSA";
+function hasDealerFeeFields(source?: VehiclePurchaseSource) {
+  return source === "Carsome" || source === "Carro";
 }
+
+const emptyDealerFees = { dealerProcessingFee: null, dealerTrailerFee: null, dealerParkingFee: null, dealerLateCharge: null, dealerDiscount: null };
 
 const chargeFields = [
   { amount: "dealerTrailerFee", document: "dealerTrailerFeeDocument", id: "dealerTrailerFeeDocumentId", label: "Trailer fee / 拖车费" },
@@ -124,7 +126,7 @@ function DealerChargeFields({ selections, setSelections, documents = [], vehicle
         ...documents.filter((item) => item.category === "PurchaseInvoice").map((item) => ({ value: `id:${item.id}`, label: item.fileName })),
         ...chargeFields.filter((other) => other.document !== field.document && selections[other.document] instanceof File).map((other) => ({ value: `field:${other.document}`, label: `${other.label}: ${(selections[other.document] as File).name}` }))
       ];
-      return <div key={field.amount}>
+      return <div className="vehicleDealerChargeRow" key={field.amount}>
         <Form.Item name={field.amount} label={field.label}><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
         <Form.Item label={`${field.label} original / 原始文件`}>
           <Space direction="vertical" className="fullWidth">
@@ -568,6 +570,7 @@ export function vehicleFromCreateIntakeValues(values: VehicleIntakeDraft, canApp
   const bossConfirmed = canApproveVehicles ? Boolean(values.bossConfirmed) : false;
   return vehicleFromIntakeValues({
     ...values,
+    ...(!hasDealerFeeFields(values.purchaseSource) ? emptyDealerFees : {}),
     plateNumber: normalizeMalaysiaPlate(values.plateNumber),
     stockOwner: values.stockOwner || "YSHeng",
     status: "Available",
@@ -596,6 +599,7 @@ export function vehicleFromEditValues(values: VehicleIntakeValues, currentVehicl
   const mergedValues = {
     ...currentVehicle,
     ...values,
+    ...(values.purchaseSource && values.purchaseSource !== currentVehicle.purchaseSource && !hasDealerFeeFields(values.purchaseSource) ? emptyDealerFees : {}),
     publicDescriptionMarkdown: !currentVehicle.publicDescriptionMarkdown?.trim()
       && values.publicDescriptionMarkdown?.trim() === neutralVehicleDescriptionTemplate
       ? undefined
@@ -2239,7 +2243,7 @@ export function VehiclePage({
       return false;
     }
 
-    if (dealerPurchase && chargeFields.some((field) => Number(values[field.amount] ?? 0) > 0 && !createChargeDocuments[field.document])) {
+    if (hasDealerFeeFields(values.purchaseSource) && chargeFields.some((field) => Number(values[field.amount] ?? 0) > 0 && !createChargeDocuments[field.document])) {
       setVehicleCreateError("Attach an original document for each positive dealer charge or discount.");
       return false;
     }
@@ -2842,7 +2846,7 @@ export function VehiclePage({
               onFinish={async (values) => {
                 if (!selectedVehicle) return;
                 const vehicle = vehicleFromEditValues(values as VehicleIntakeValues, selectedVehicle, canApproveVehicles);
-                if (isDealerPurchaseSource(vehicle.purchaseSource) && chargeFields.some((field) => Number(vehicle[field.amount] ?? 0) > 0 && !editChargeDocuments[field.document] && Number(vehicle[field.amount] ?? 0) !== Number(selectedVehicle[field.amount] ?? 0))) {
+                if (hasDealerFeeFields(vehicle.purchaseSource) && chargeFields.some((field) => Number(vehicle[field.amount] ?? 0) > 0 && !editChargeDocuments[field.document] && Number(vehicle[field.amount] ?? 0) !== Number(selectedVehicle[field.amount] ?? 0))) {
                   message.error("Attach an original document for each new or changed positive dealer charge or discount.");
                   return;
                 }
@@ -2956,7 +2960,10 @@ export function VehiclePage({
                 <Select
                   options={[{ value: "Carsome", label: "Carsome" }, { value: "Carro", label: "Carro" }, { value: "KSA", label: "KSA" }, { value: "YSHeng", label: "YSHeng" }]}
                   onChange={(value: VehiclePurchaseSource) => {
-                    if (value === "YSHeng") vehicleDetailForm.setFieldsValue({ dealerProcessingFee: null, dealerTrailerFee: null, dealerParkingFee: null, dealerLateCharge: null, dealerDiscount: null });
+                    if (!hasDealerFeeFields(value)) {
+                      vehicleDetailForm.setFieldsValue(emptyDealerFees);
+                      setEditChargeDocuments({});
+                    }
                   }}
                 />
               </Form.Item>
@@ -2976,7 +2983,7 @@ export function VehiclePage({
                 <Form.Item name="modifiedPurchasePrice" label={<ModifiedPurchaseLabel />}><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
               </> : null}
               <Form.Item noStyle shouldUpdate={(previous, current) => previous.purchaseSource !== current.purchaseSource}>
-                {({ getFieldValue }) => canApproveVehicles && isDealerPurchaseSource(getFieldValue("purchaseSource")) ? <DealerChargeFields selections={editChargeDocuments} setSelections={setEditChargeDocuments} documents={documents} vehicleId={selectedVehicle?.id} /> : null}
+                {({ getFieldValue }) => canApproveVehicles && hasDealerFeeFields(getFieldValue("purchaseSource")) ? <DealerChargeFields selections={editChargeDocuments} setSelections={setEditChargeDocuments} documents={documents} vehicleId={selectedVehicle?.id} /> : null}
               </Form.Item>
               <Form.Item
                 name="sellingPrice"
@@ -3508,7 +3515,7 @@ export function VehiclePage({
             name="stock"
             title="Stock & pricing"
             onFinish={async (values: VehicleIntakeDraft) => {
-              if (isDealerPurchaseSource(values.purchaseSource) && chargeFields.some((field) => Number(values[field.amount] ?? 0) > 0 && !createChargeDocuments[field.document])) {
+              if (hasDealerFeeFields(values.purchaseSource) && chargeFields.some((field) => Number(values[field.amount] ?? 0) > 0 && !createChargeDocuments[field.document])) {
                 message.error("Attach an original document for each positive dealer charge or discount.");
                 return false;
               }
@@ -3521,7 +3528,10 @@ export function VehiclePage({
               <Select
                 options={[{ value: "Carsome", label: "Carsome" }, { value: "Carro", label: "Carro" }, { value: "KSA", label: "KSA" }, { value: "YSHeng", label: "YSHeng" }]}
                 onChange={(value: VehiclePurchaseSource) => {
-                  if (value === "YSHeng") vehicleCreateFormRef.current?.setFieldsValue({ dealerProcessingFee: null, dealerTrailerFee: null, dealerParkingFee: null, dealerLateCharge: null, dealerDiscount: null });
+                  if (!hasDealerFeeFields(value)) {
+                    vehicleCreateFormRef.current?.setFieldsValue(emptyDealerFees);
+                    setCreateChargeDocuments({});
+                  }
                 }}
               />
             </Form.Item>
@@ -3533,7 +3543,7 @@ export function VehiclePage({
               <Form.Item name="modifiedPurchasePrice" label={<ModifiedPurchaseLabel />}><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
             </> : null}
             <Form.Item noStyle shouldUpdate={(previous, current) => previous.purchaseSource !== current.purchaseSource}>
-              {({ getFieldValue }) => canApproveVehicles && isDealerPurchaseSource(getFieldValue("purchaseSource")) ? <DealerChargeFields selections={createChargeDocuments} setSelections={setCreateChargeDocuments} /> : null}
+              {({ getFieldValue }) => canApproveVehicles && hasDealerFeeFields(getFieldValue("purchaseSource")) ? <DealerChargeFields selections={createChargeDocuments} setSelections={setCreateChargeDocuments} /> : null}
             </Form.Item>
             <Form.Item
               name="sellingPrice"
@@ -3801,7 +3811,7 @@ export function VehiclePage({
               const charges = purchaseInvoiceDealerCharges(selectedVehicle);
               return <>
                 <Descriptions.Item label="Canonical purchase / 原始收车价">{formatMoney(effectivePurchaseInvoiceAmount(selectedVehicle))}</Descriptions.Item>
-                {dealerPurchaseSource && <>
+                {(hasDealerFeeFields(selectedVehicle.purchaseSource) || Object.values(charges).some(amount => amount > 0)) && <>
                   <Descriptions.Item label="Processing fee">{formatMoney(charges.processingFee)}</Descriptions.Item>
                   <Descriptions.Item label="Trailer / transport fee">{formatMoney(charges.trailerFee)}</Descriptions.Item>
                   <Descriptions.Item label="Parking fee">{formatMoney(charges.parkingFee)}</Descriptions.Item>

@@ -6647,6 +6647,11 @@ public sealed class BusinessRulesTests
         };
 
         Assert.True(VehicleRules.ValidateDealerCharges(vehicle).IsValid);
+        Assert.True(VehicleRules.ValidateDealerCharges(vehicle with { PurchaseSource = VehiclePurchaseSource.Carro }).IsValid);
+        var legacyKsa = vehicle with { PurchaseSource = VehiclePurchaseSource.KSA };
+        Assert.False(VehicleRules.ValidateDealerCharges(legacyKsa).IsValid);
+        Assert.True(VehicleRules.ValidateDealerCharges(legacyKsa, legacyKsa).IsValid);
+        Assert.False(VehicleRules.ValidateDealerCharges(legacyKsa with { DealerTrailerFee = 81m }, legacyKsa).IsValid);
         var broker = BackOfficeVehicleResponses.ToResponse(vehicle, canViewPrivateFields: false);
         var boss = BackOfficeVehicleResponses.ToResponse(vehicle, canViewPrivateFields: true);
         Assert.Null(broker.DealerProcessingFee);

@@ -924,14 +924,14 @@ public static class VehicleRules
     public static Vehicle NormalizeModifiedPurchasePrice(Vehicle vehicle) =>
         vehicle with { ModifiedPurchasePrice = vehicle.ModifiedPurchasePrice ?? vehicle.PurchasePrice };
 
-    public static bool IsDealerPurchaseSource(VehiclePurchaseSource source) =>
-        source is VehiclePurchaseSource.Carsome or VehiclePurchaseSource.Carro or VehiclePurchaseSource.KSA;
+    public static bool AllowsDealerFees(VehiclePurchaseSource source) =>
+        source is VehiclePurchaseSource.Carsome or VehiclePurchaseSource.Carro;
 
     public static bool HasDealerCharges(Vehicle vehicle) =>
         vehicle.DealerProcessingFee.HasValue || vehicle.DealerTrailerFee.HasValue || vehicle.DealerParkingFee.HasValue
         || vehicle.DealerLateCharge.HasValue || vehicle.DealerDiscount.HasValue;
 
-    public static ValidationResult ValidateDealerCharges(Vehicle vehicle)
+    public static ValidationResult ValidateDealerCharges(Vehicle vehicle, Vehicle? existing = null)
     {
         var errors = new List<ValidationError>();
         var charges = new[]
@@ -948,8 +948,12 @@ public static class VehicleRules
                 errors.Add(new ValidationError($"{name}_invalid", "Dealer charges cannot be negative."));
         }
 
-        if (!IsDealerPurchaseSource(vehicle.PurchaseSource) && HasDealerCharges(vehicle))
-            errors.Add(new ValidationError("dealer_charges_source_invalid", "Dealer charges are only available for Carsome, Carro or KSA vehicles."));
+        var unchangedLegacyFees = vehicle.PurchaseSource == VehiclePurchaseSource.KSA
+            && existing?.PurchaseSource == VehiclePurchaseSource.KSA
+            && (vehicle.DealerProcessingFee, vehicle.DealerTrailerFee, vehicle.DealerParkingFee, vehicle.DealerLateCharge, vehicle.DealerDiscount)
+                == (existing.DealerProcessingFee, existing.DealerTrailerFee, existing.DealerParkingFee, existing.DealerLateCharge, existing.DealerDiscount);
+        if (!AllowsDealerFees(vehicle.PurchaseSource) && HasDealerCharges(vehicle) && !unchangedLegacyFees)
+            errors.Add(new ValidationError("dealer_charges_source_invalid", "Dealer charges are only available for Carsome or Carro vehicles."));
         return new ValidationResult(errors);
     }
 
@@ -962,7 +966,7 @@ public static class VehicleRules
         DealerDiscount = existing.DealerDiscount
     };
 
-    public static ValidationResult ValidateIntake(Vehicle vehicle)
+    public static ValidationResult ValidateIntake(Vehicle vehicle, Vehicle? existing = null)
     {
         var errors = new List<ValidationError>();
         if (string.IsNullOrWhiteSpace(vehicle.PlateNumber))
@@ -1039,7 +1043,7 @@ public static class VehicleRules
             errors.Add(new ValidationError("public_description_too_long", "Public vehicle description must be 6,000 characters or fewer."));
         }
 
-        errors.AddRange(ValidateDealerCharges(vehicle).Errors);
+        errors.AddRange(ValidateDealerCharges(vehicle, existing).Errors);
 
         return new ValidationResult(errors);
     }
