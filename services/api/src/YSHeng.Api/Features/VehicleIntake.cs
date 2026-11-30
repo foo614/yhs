@@ -130,6 +130,42 @@ public static class VehicleIntake
                 DealerDiscount = null
             };
         }
+        // Intake files are stored with the vehicle in the same transaction. A source can
+        // point multiple fee fields to one uploaded file.
+        string[] feeNames = ["dealerTrailerFeeDocument", "dealerParkingFeeDocument", "dealerLateChargeDocument", "dealerDiscountDocument"];
+        var feeDocuments = new Dictionary<string, DocumentBlob>();
+        if (context.User.IsInRole("BossAdmin"))
+        {
+            foreach (var name in feeNames)
+            {
+                var feeFile = form.Files.GetFile(name);
+                if (feeFile is null) continue;
+                if (!UploadPolicy.IsAllowed(FileCategory.PurchaseInvoice, feeFile.Length))
+                    return Results.BadRequest(new ApiError("Supporting documents must be between 1 byte and 10 MB."));
+                await using var feeStream = feeFile.OpenReadStream();
+                using var feeMemory = new MemoryStream();
+                await feeStream.CopyToAsync(feeMemory, cancellationToken);
+                var bytes = feeMemory.ToArray();
+                var detected = UploadPolicy.ValidateVehicleIntakeVocContent(feeFile.FileName, feeFile.ContentType, bytes);
+                if (!detected.Result.IsValid) return Results.BadRequest(detected.Result);
+                feeDocuments[name] = new DocumentBlob { VehicleId = vehicle.Id, Category = FileCategory.PurchaseInvoice,
+                    OwnershipType = DocumentOwnershipType.Seller, OwnerId = vehicle.OwnerId, FileName = feeFile.FileName,
+                    MimeType = detected.MimeType ?? feeFile.ContentType, Content = bytes, Checksum = Convert.ToHexString(SHA256.HashData(bytes)),
+                    UploadedBy = UploadMetadata.UploaderFrom(context.User) };
+            }
+        }
+        Guid? FeeDocumentId(string name)
+        {
+            var source = form[name + "Source"].ToString();
+            if (string.IsNullOrEmpty(source)) source = name;
+            return feeDocuments.TryGetValue(source, out var document) ? document.Id : null;
+        }
+        vehicle = vehicle with {
+            DealerTrailerFeeDocumentId = FeeDocumentId(feeNames[0]), DealerParkingFeeDocumentId = FeeDocumentId(feeNames[1]),
+            DealerLateChargeDocumentId = FeeDocumentId(feeNames[2]), DealerDiscountDocumentId = FeeDocumentId(feeNames[3])
+        };
+        var feeEvidenceValidation = DealerFeeEvidence.Validate(vehicle, null, feeDocuments.Values);
+        if (!feeEvidenceValidation.IsValid) return Results.BadRequest(feeEvidenceValidation);
         if (request.NewOwner is null && vehicle.OwnerId == Guid.Empty)
         {
             return Results.BadRequest(new ValidationResult([new ValidationError("seller_owner_required", "Select a previous owner before creating the vehicle.")]));
@@ -202,6 +238,11 @@ public static class VehicleIntake
             ApiAudit.Add(db, context.User, "owner.createdFromVehicleIntake", nameof(Owner), request.NewOwner.Id);
         }
         db.Vehicles.Add(vehicle);
+        foreach (var feeDocument in feeDocuments.Values)
+        {
+            db.DocumentBlobs.Add(feeDocument);
+            ApiAudit.Add(db, context.User, "vehicle.document.uploadedFromVehicleIntake", nameof(DocumentBlob), feeDocument.Id);
+        }
         StockMovementAudit.AddInitial(db, vehicle, context.User, "Vehicle intake created");
         ApiAudit.Add(db, context.User, "vehicle.created", nameof(Vehicle), vehicle.Id);
         if (vehicle.BossConfirmed)

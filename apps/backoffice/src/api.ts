@@ -208,6 +208,10 @@ export type Vehicle = {
   dealerParkingFee?: number | null;
   dealerLateCharge?: number | null;
   dealerDiscount?: number | null;
+  dealerTrailerFeeDocumentId?: string | null;
+  dealerParkingFeeDocumentId?: string | null;
+  dealerLateChargeDocumentId?: string | null;
+  dealerDiscountDocumentId?: string | null;
   additionalCharges: number;
   refurbishmentTotal: number;
   repairCost?: number;
@@ -635,6 +639,7 @@ export type RepairJob = {
 export type LoanApplication = {
   id: string;
   finalLouDocumentId?: string;
+  requiresExactLouFinalization?: boolean;
   createdBy?: string;
   createdAt?: string;
   approvedBanks?: { id: string; bankName: string; isSelected: boolean }[];
@@ -761,7 +766,11 @@ export type DeliveryWorkboardItem = {
   vehicleId: string;
   plateNumber: string;
   vehicleLabel: string;
-  finalSellingPrice?: number;
+  finalSellingPrice?: number | null;
+  loanAmount?: number | null;
+  depositAmount?: number | null;
+  contraAmount?: number | null;
+  tradeInPlateNumber?: string | null;
   customerId?: string;
   customerName: string;
   picUserId?: string;
@@ -850,6 +859,7 @@ export type SalesWorkboardItem = {
   nextAction: string;
   soldAt?: string | null;
   actualSellingPrice?: number | null;
+  dealDate?: string | null;
 };
 
 export type SalesWorkboard = {
@@ -1009,6 +1019,71 @@ export type BrokerCommission = {
   isPaid: boolean;
   cp58Required: boolean;
   cp58Prepared: boolean;
+  approvalStatus?: CommissionClaimStatus | null;
+  brokerUserId?: string | null;
+  deliveryDate?: string | null;
+  dealDate?: string | null;
+  bossSellingPrice?: number | null;
+  actualDealPrice?: number | null;
+  approvedBy?: string | null;
+  approvedAt?: string | null;
+  paidBy?: string | null;
+  paidAt?: string | null;
+  commissionEstimate?: CommissionEstimate | null;
+};
+
+export type CommissionClaimStatus = "Submitted" | "Approved" | "Paid";
+export type BrokerGrade = "Senior" | "Junior" | "SuperJunior";
+
+export type CommissionEstimate = {
+  grade?: BrokerGrade | null;
+  markupAmount?: number | null;
+  baseCommission?: number | null;
+  markupCommission?: number | null;
+  total?: number | null;
+};
+
+export type SalesCommissionClaim = {
+  id: string;
+  vehicleId: string;
+  brokerUserId?: string | null;
+  brokerName?: string | null;
+  plateNumber?: string | null;
+  vehicleLabel?: string | null;
+  deliveryDate: string;
+  dealDate?: string | null;
+  bossSellingPrice?: number | null;
+  actualDealPrice?: number | null;
+  amount: number;
+  status: CommissionClaimStatus;
+  approvedBy?: string | null;
+  approvedAt?: string | null;
+  paidBy?: string | null;
+  paidAt?: string | null;
+  commissionEstimate?: CommissionEstimate | null;
+};
+
+export type SalesCommissionClaimVehicle = {
+  vehicleId: string;
+  plateNumber: string;
+  vehicleLabel: string;
+  bossSellingPrice?: number | null;
+  actualDealPrice?: number | null;
+  deliveryDate?: string | null;
+  commissionEstimate?: CommissionEstimate | null;
+};
+
+export type SalesCommissionClaimCreateInput = {
+  vehicleId: string;
+  deliveryDate: string;
+  amount: number;
+};
+
+export type CommissionMonthlySummary = {
+  month: string;
+  soldCount: number;
+  basicSalary: number;
+  targetBonus: number;
 };
 
 export type DebtRecoveryCase = {
@@ -1609,6 +1684,7 @@ export type Lead = {
   sourceCampaign?: string;
   status: LeadStatus;
   closureOutcome?: LeadClosureOutcome;
+  dealDate?: string | null;
   createdAt: string;
   takenByUserId?: string;
   takenByName?: string;
@@ -1710,6 +1786,7 @@ export type StaffUser = {
   displayName: string;
   roles: StaffRole[];
   isActive: boolean;
+  brokerGrade?: BrokerGrade | null;
 };
 
 export type StaffWhatsAppConnection = {
@@ -2301,10 +2378,48 @@ export async function getSalesWorkboard(agentUserId?: string): Promise<SalesWork
   return request<SalesWorkboard>(`${path}${query}`);
 }
 
-export async function updateActualSellingPrice(vehicleId: string, amount: number): Promise<{ id: string; vehicleId: string; amount: number; brokerUserId: string; brokerName: string; updatedAt: string }> {
+export async function updateActualSellingPrice(vehicleId: string, amount: number, dealDate?: string | null): Promise<{ id: string; vehicleId: string; amount: number; brokerUserId: string; brokerName: string; dealDate?: string | null; updatedAt: string }> {
   return request(`/api/sales/workboard/${encodeURIComponent(vehicleId)}/actual-selling-price`, {
     method: "PUT",
-    body: JSON.stringify({ amount })
+    body: JSON.stringify({ amount, ...(dealDate !== undefined ? { dealDate } : {}) })
+  });
+}
+
+export async function getSalesCommissionClaims(): Promise<SalesCommissionClaim[]> {
+  return request<SalesCommissionClaim[]>("/api/sales/commission-claims");
+}
+
+export async function getSalesCommissionClaimVehicles(): Promise<SalesCommissionClaimVehicle[]> {
+  return request<SalesCommissionClaimVehicle[]>("/api/sales/commission-claims/vehicles");
+}
+
+export async function getSalesCommissionMonthly(month: string): Promise<CommissionMonthlySummary> {
+  return request<CommissionMonthlySummary>(`/api/sales/commission-claims/monthly?month=${encodeURIComponent(month)}`);
+}
+
+export async function getBrokerCommissionMonthly(brokerUserId: string, month: string): Promise<CommissionMonthlySummary> {
+  return request<CommissionMonthlySummary>(`/api/broker-commissions/monthly?brokerUserId=${encodeURIComponent(brokerUserId)}&month=${encodeURIComponent(month)}`);
+}
+
+export async function createSalesCommissionClaim(input: SalesCommissionClaimCreateInput): Promise<SalesCommissionClaim> {
+  return request<SalesCommissionClaim>("/api/sales/commission-claims", {
+    method: "POST",
+    body: JSON.stringify(input)
+  });
+}
+
+export async function approveBrokerCommission(id: string): Promise<BrokerCommission> {
+  return request<BrokerCommission>(`/api/broker-commissions/${encodeURIComponent(id)}/approve`, { method: "POST" });
+}
+
+export async function payBrokerCommission(id: string): Promise<BrokerCommission> {
+  return request<BrokerCommission>(`/api/broker-commissions/${encodeURIComponent(id)}/pay`, { method: "POST" });
+}
+
+export async function updateBrokerCommissionMetadata(id: string, input: { dueDate?: string | null; cp58Required: boolean; cp58Prepared: boolean }): Promise<BrokerCommission> {
+  return request<BrokerCommission>(`/api/broker-commissions/${encodeURIComponent(id)}/metadata`, {
+    method: "PUT",
+    body: JSON.stringify(input)
   });
 }
 
@@ -2658,12 +2773,21 @@ export async function createVehicle(vehicle: Vehicle): Promise<Vehicle> {
   });
 }
 
-export async function createVehicleIntake(input: VehicleIntakeCreateInput, identityCard?: File, voc?: File, settlementEvidence?: File): Promise<VehicleIntakeCreateResponse> {
+export type DealerChargeDocumentFiles = Partial<Record<"dealerTrailerFeeDocument" | "dealerParkingFeeDocument" | "dealerLateChargeDocument" | "dealerDiscountDocument", File>>;
+
+export async function createVehicleIntake(input: VehicleIntakeCreateInput, identityCard?: File, voc?: File, settlementEvidence?: File, chargeDocuments?: DealerChargeDocumentFiles): Promise<VehicleIntakeCreateResponse> {
   const formData = new FormData();
   formData.append("request", JSON.stringify(input));
   if (identityCard) formData.append("identityCard", identityCard);
   if (voc) formData.append("voc", voc);
   if (settlementEvidence) formData.append("settlementEvidence", settlementEvidence);
+  const uploadedFiles = new Map<File, string>();
+  for (const [field, file] of Object.entries(chargeDocuments ?? {})) {
+    if (!file) continue;
+    const source = uploadedFiles.get(file);
+    if (source) formData.append(`${field}Source`, source);
+    else { formData.append(field, file); uploadedFiles.set(file, field); }
+  }
   const response = await fetch(`${apiBaseUrl}/api/vehicle-intakes`, {
     method: "POST",
     credentials: "include",
@@ -2722,6 +2846,10 @@ export function vehicleFromIntakeValues(values: VehicleIntakeValues, id: string)
     dealerParkingFee: values.dealerParkingFee == null ? null : Number(values.dealerParkingFee),
     dealerLateCharge: values.dealerLateCharge == null ? null : Number(values.dealerLateCharge),
     dealerDiscount: values.dealerDiscount == null ? null : Number(values.dealerDiscount),
+    dealerTrailerFeeDocumentId: values.dealerTrailerFeeDocumentId,
+    dealerParkingFeeDocumentId: values.dealerParkingFeeDocumentId,
+    dealerLateChargeDocumentId: values.dealerLateChargeDocumentId,
+    dealerDiscountDocumentId: values.dealerDiscountDocumentId,
     additionalCharges: Number(values.additionalCharges ?? 0),
     refurbishmentTotal: Number(values.refurbishmentTotal ?? 0),
     commissionTotal: Number(values.commissionTotal ?? 0),
@@ -3082,6 +3210,13 @@ export async function updateStaffUserRoles(userId: string, roles: StaffRole[]): 
   return request<StaffUser>(`/api/admin/users/${userId}/roles`, {
     method: "PUT",
     body: JSON.stringify({ roles } satisfies UpdateStaffUserRolesRequest)
+  });
+}
+
+export async function updateStaffBrokerGrade(userId: string, brokerGrade: BrokerGrade | null): Promise<StaffUser> {
+  return request<StaffUser>(`/api/admin/users/${encodeURIComponent(userId)}/broker-grade`, {
+    method: "PUT",
+    body: JSON.stringify({ brokerGrade })
   });
 }
 

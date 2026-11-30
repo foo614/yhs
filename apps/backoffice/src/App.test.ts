@@ -117,15 +117,16 @@ describe("browser route state", () => {
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
-  it("forwards the reviewed VOC file from Vehicle intake to the multipart client", async () => {
+  it("forwards the reviewed VOC and the corresponding dealer fee invoice to the multipart client", async () => {
     const identityCard = new File(["identity"], "seller-ic.png", { type: "image/png" });
     const voc = new File(["voc"], "seller-voc.pdf", { type: "application/pdf" });
+    const chargeDocuments = { dealerParkingFeeDocument: new File(["parking"], "parking-invoice.pdf", { type: "application/pdf" }) };
     const createIntake = vi.fn().mockResolvedValue({ id: "intake-1" });
     const input = { vehicle: {} as Vehicle };
 
-    await createVehicleIntakeFromVehiclePage(createIntake, input, identityCard, voc);
+    await createVehicleIntakeFromVehiclePage(createIntake, input, identityCard, voc, undefined, chargeDocuments);
 
-    expect(createIntake).toHaveBeenCalledWith(input, identityCard, voc, undefined);
+    expect(createIntake).toHaveBeenCalledExactlyOnceWith(input, identityCard, voc, undefined, chargeDocuments);
   });
 
   it("formats workflow vehicle identity with plate, year, make, and model", () => {
@@ -604,6 +605,15 @@ describe("workflow list query controls", () => {
     expect(loanMarkup).toContain("nativeSearchDesktopOnly");
     expect(loanMarkup).toContain("ant-pro-query-filter");
     expect(deliveryMarkup).toContain("pageFilterMobileOnly");
+  });
+
+  it("does not offer generic completion when a loan requires an exact LOU file", () => {
+    const markup = renderToStaticMarkup(createElement(LoanPage, {
+      vehicles, customers, loans: [{ ...loans[0], status: "Approved", louApproved: true, requiresExactLouFinalization: true, approvedBanks: [{ id: "bank-1", bankName: "Example Bank", isSelected: false }] }],
+      currentUser: { isAuthenticated: true, id: "loan-user", roles: ["Loan"] }, roles: ["Loan"], dashboardFocus: {}, onClearDashboardFocus: () => {}, onBackToList: () => {}, onCreate: () => {}, onTake: async () => {}, onUpdate: () => {}, onRefresh: async () => {}, onDecide: async () => {}, onUploadDocument: async () => {}
+    }));
+    expect(markup).not.toContain("Mark Done");
+    expect(markup).toContain("Confirm the final file in bank applications");
   });
 });
 

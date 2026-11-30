@@ -31,6 +31,7 @@ import { MarketingDescription } from "../../../../frontoffice/app/vehicles/Marke
 import { formatMoney, formatMoneyInput, parseMoneyInput } from "../../money";
 import { settlementDirectionLabel, settlementPreview } from "../../settlements";
 import { OwnerPurchaseInvoiceDetails } from "./OwnerPurchaseInvoiceDetails";
+import { isCommissionFinanciallyEffective } from "../leads/commissionClaims";
 import "./VehicleDetails.css";
 import {
   exportStockList,
@@ -48,6 +49,8 @@ import {
   reorderVehiclePhotos,
   requestVehiclePublicationApproval,
   vehicleDocumentContentUrl,
+  uploadVehicleDocument,
+  type DealerChargeDocumentFiles,
   vehicleFromIntakeValues,
   vehiclePhotoContentUrl,
   type BrokerCommission,
@@ -98,16 +101,47 @@ function isDealerPurchaseSource(source?: VehiclePurchaseSource) {
   return source === "Carsome" || source === "Carro" || source === "KSA";
 }
 
-function DealerChargeFields() {
-  return (
-    <>
-      <Form.Item name="dealerProcessingFee" label="Processing fee / 手续费"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
-      <Form.Item name="dealerTrailerFee" label="Trailer fee / 拖车费"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
-      <Form.Item name="dealerParkingFee" label="Parking fee / 停车费"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
-      <Form.Item name="dealerLateCharge" label="Late charge / 逾期费"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
-      <Form.Item name="dealerDiscount" label="Discount / 折扣"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
-    </>
-  );
+const chargeFields = [
+  { amount: "dealerTrailerFee", document: "dealerTrailerFeeDocument", id: "dealerTrailerFeeDocumentId", label: "Trailer fee / 拖车费" },
+  { amount: "dealerParkingFee", document: "dealerParkingFeeDocument", id: "dealerParkingFeeDocumentId", label: "Parking fee / 停车费" },
+  { amount: "dealerLateCharge", document: "dealerLateChargeDocument", id: "dealerLateChargeDocumentId", label: "Late charge / 逾期费" },
+  { amount: "dealerDiscount", document: "dealerDiscountDocument", id: "dealerDiscountDocumentId", label: "Discount / 折扣" }
+] as const;
+type ChargeDocumentSelection = Partial<Record<(typeof chargeFields)[number]["document"], File | string>>;
+
+function DealerChargeFields({ selections, setSelections, documents = [], vehicleId }: {
+  selections: ChargeDocumentSelection;
+  setSelections: React.Dispatch<React.SetStateAction<ChargeDocumentSelection>>;
+  documents?: VehicleDocument[];
+  vehicleId?: string;
+}) {
+  return <>
+    <Form.Item name="dealerProcessingFee" label="Processing fee / 手续费"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
+    {chargeFields.map((field) => {
+      const selection = selections[field.document];
+      const currentDocument = typeof selection === "string" ? documents.find((item) => item.id === selection) : undefined;
+      const options = [
+        ...documents.filter((item) => item.category === "PurchaseInvoice").map((item) => ({ value: `id:${item.id}`, label: item.fileName })),
+        ...chargeFields.filter((other) => other.document !== field.document && selections[other.document] instanceof File).map((other) => ({ value: `field:${other.document}`, label: `${other.label}: ${(selections[other.document] as File).name}` }))
+      ];
+      return <div key={field.amount}>
+        <Form.Item name={field.amount} label={field.label}><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
+        <Form.Item label={`${field.label} original / 原始文件`}>
+          <Space direction="vertical" className="fullWidth">
+            {selection && <Typography.Text>{typeof selection === "string" ? currentDocument?.fileName ?? "Linked document" : selection.name}</Typography.Text>}
+            <Upload accept=".pdf,.jpg,.jpeg,.png,.webp" showUploadList={false} beforeUpload={(file) => { setSelections((current) => ({ ...current, [field.document]: file })); return false; }}>
+              <Button icon={<UploadOutlined />}>Choose original / 选择原件</Button>
+            </Upload>
+            {options.length > 0 && <Select className="fullWidth" aria-label={`Reuse original for ${field.label}`} placeholder="Reuse an original / 使用已有原件" value={undefined} options={options} onChange={(value: string) => {
+              const selected = value.startsWith("id:") ? value.slice(3) : selections[value.slice(6) as keyof ChargeDocumentSelection];
+              if (selected) setSelections((current) => ({ ...current, [field.document]: selected }));
+            }} />}
+            {currentDocument && vehicleId && <DocumentPreviewButton fileName={currentDocument.fileName} mimeType={currentDocument.mimeType} downloadUrl={vehicleDocumentContentUrl(vehicleId, currentDocument.id)} loadContent={() => getVehicleDocumentContent(vehicleId, currentDocument.id)} />}
+          </Space>
+        </Form.Item>
+      </div>;
+    })}
+  </>;
 }
 export const neutralVehicleDescriptionTemplate = `## Vehicle highlights
 
@@ -947,7 +981,7 @@ export function VehiclePage({
   dashboardFocus?: DashboardVehicleFocus;
   dashboardAnalyticsPeriod?: DashboardAnalyticsPeriod;
   onClearDashboardFocus: () => void;
-  onCreate: (vehicle: Vehicle, settlement: VehicleIntakeSettlementInput | undefined, newOwner: Owner | undefined, identityCard?: File, voc?: File, settlementEvidence?: File) => Promise<VehicleIntakeCreateResponse>;
+  onCreate: (vehicle: Vehicle, settlement: VehicleIntakeSettlementInput | undefined, newOwner: Owner | undefined, identityCard?: File, voc?: File, settlementEvidence?: File, chargeDocuments?: DealerChargeDocumentFiles) => Promise<VehicleIntakeCreateResponse>;
   onUpdate: (vehicle: Vehicle) => Promise<void>;
   onStartLoan: (vehicle: Vehicle) => Promise<void>;
   onOpenCustomer: (customerId: string) => void;
@@ -968,6 +1002,8 @@ export function VehiclePage({
   const [documentOwnershipTab, setDocumentOwnershipTab] = useState<DocumentOwnershipType>(() => vehicleDocumentOwnershipSelection());
   const [documentPersonId, setDocumentPersonId] = useState("");
   const [documents, setDocuments] = useState<VehicleDocument[]>([]);
+  const [createChargeDocuments, setCreateChargeDocuments] = useState<ChargeDocumentSelection>({});
+  const [editChargeDocuments, setEditChargeDocuments] = useState<ChargeDocumentSelection>({});
   const [ocrJobs, setOcrJobs] = useState<VehicleOcrJob[]>([]);
   const [photos, setPhotos] = useState<VehiclePhoto[]>([]);
   const [photosVehicleId, setPhotosVehicleId] = useState("");
@@ -1097,6 +1133,7 @@ export function VehiclePage({
   useEffect(() => {
     if (!selectedVehicle) return;
     vehicleDetailForm.setFieldsValue(selectedVehicle);
+    setEditChargeDocuments(Object.fromEntries(chargeFields.map((field) => [field.document, selectedVehicle[field.id]]).filter(([, id]) => id)));
     if (selectedVehicle.publicDescriptionMarkdown?.trim()) return;
     if (!String(vehicleDetailForm.getFieldValue("publicDescriptionMarkdown") ?? "").trim()) {
       vehicleDetailForm.setFieldValue("publicDescriptionMarkdown", neutralVehicleDescriptionTemplate);
@@ -2175,6 +2212,7 @@ export function VehiclePage({
     vehicleCreateSavingRef.current = false;
     setVehicleCreateOpen(false);
     setVehicleIntakeDraft({});
+    setCreateChargeDocuments({});
     setVehicleCreateError(null);
     setSellerIdentityPreview(null);
     setSellerIdentityReviewOpen(false);
@@ -2201,6 +2239,10 @@ export function VehiclePage({
       return false;
     }
 
+    if (dealerPurchase && chargeFields.some((field) => Number(values[field.amount] ?? 0) > 0 && !createChargeDocuments[field.document])) {
+      setVehicleCreateError("Attach an original document for each positive dealer charge or discount.");
+      return false;
+    }
     const vehicleId = newId();
     const vehicle = vehicleFromCreateIntakeValues(values, canApproveVehicles, vehicleId);
     const blockReason = vehicleCreateIntakeBlockReason(vehicle, vehicles);
@@ -2214,7 +2256,8 @@ export function VehiclePage({
     try {
       const settlement = canPrepareSettlement ? settlementFromVehicleIntakeValues(values, vehicleId, newId()) : undefined;
       if (settlement?.hasDebt === false && !settlementEvidenceFile) throw new Error("Upload the no-debt supporting document before creating this vehicle.");
-      await onCreate(vehicle, settlement, pendingOwnerDraft ?? undefined, sellerNricFile ?? undefined, sellerVocFile ?? undefined, settlementEvidenceFile ?? undefined);
+      const chargeFiles = Object.fromEntries(chargeFields.filter((field) => Number(vehicle[field.amount] ?? 0) > 0 && createChargeDocuments[field.document] instanceof File).map((field) => [field.document, createChargeDocuments[field.document]])) as DealerChargeDocumentFiles;
+      await onCreate(vehicle, settlement, pendingOwnerDraft ?? undefined, sellerNricFile ?? undefined, sellerVocFile ?? undefined, settlementEvidenceFile ?? undefined, chargeFiles);
       closeVehicleCreate(true);
       return true;
     } catch (error) {
@@ -2799,6 +2842,28 @@ export function VehiclePage({
               onFinish={async (values) => {
                 if (!selectedVehicle) return;
                 const vehicle = vehicleFromEditValues(values as VehicleIntakeValues, selectedVehicle, canApproveVehicles);
+                if (isDealerPurchaseSource(vehicle.purchaseSource) && chargeFields.some((field) => Number(vehicle[field.amount] ?? 0) > 0 && !editChargeDocuments[field.document] && Number(vehicle[field.amount] ?? 0) !== Number(selectedVehicle[field.amount] ?? 0))) {
+                  message.error("Attach an original document for each new or changed positive dealer charge or discount.");
+                  return;
+                }
+                const saveVehicle = async () => {
+                  const uploaded = new Map<File, string>();
+                  for (const field of chargeFields) {
+                    const selection = editChargeDocuments[field.document];
+                    if (selection instanceof File && Number(vehicle[field.amount] ?? 0) > 0) {
+                      let id = uploaded.get(selection);
+                      if (!id) {
+                        const document = await uploadVehicleDocument(vehicle.id, selection, "PurchaseInvoice", { ownershipType: "Vehicle" });
+                        id = document.id;
+                        uploaded.set(selection, id);
+                        setDocuments((current) => [document, ...current]);
+                        setEditChargeDocuments((current) => Object.fromEntries(Object.entries(current).map(([key, value]) => [key, value === selection ? id : value])));
+                      }
+                      vehicle[field.id] = id;
+                    } else vehicle[field.id] = typeof selection === "string" ? selection : null;
+                  }
+                  await onUpdate(vehicle);
+                };
                 const blockReason = vehicleCreateBlockReason(vehicle, vehicles);
                 if (blockReason) {
                   message.warning(blockReason);
@@ -2814,7 +2879,7 @@ export function VehiclePage({
                     okButtonProps: { danger: true },
                     onOk: async () => {
                       try {
-                        await onUpdate(vehicle);
+                        await saveVehicle();
                         message.success("New selling price saved. Management reapproval is now required.");
                       } catch (error) {
                         message.error(humanizeApiError(error, "The new selling price could not be saved."));
@@ -2826,7 +2891,7 @@ export function VehiclePage({
                 }
 
                 try {
-                  await onUpdate(vehicle);
+                  await saveVehicle();
                   message.success("Vehicle record updated.");
                 } catch (error) {
                   message.error(humanizeApiError(error, "The vehicle record could not be updated."));
@@ -2911,7 +2976,7 @@ export function VehiclePage({
                 <Form.Item name="modifiedPurchasePrice" label={<ModifiedPurchaseLabel />}><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
               </> : null}
               <Form.Item noStyle shouldUpdate={(previous, current) => previous.purchaseSource !== current.purchaseSource}>
-                {({ getFieldValue }) => canApproveVehicles && isDealerPurchaseSource(getFieldValue("purchaseSource")) ? <DealerChargeFields /> : null}
+                {({ getFieldValue }) => canApproveVehicles && isDealerPurchaseSource(getFieldValue("purchaseSource")) ? <DealerChargeFields selections={editChargeDocuments} setSelections={setEditChargeDocuments} documents={documents} vehicleId={selectedVehicle?.id} /> : null}
               </Form.Item>
               <Form.Item
                 name="sellingPrice"
@@ -3442,7 +3507,13 @@ export function VehiclePage({
           <StepsForm.StepForm
             name="stock"
             title="Stock & pricing"
-            onFinish={captureVehicleIntakeStep}
+            onFinish={async (values: VehicleIntakeDraft) => {
+              if (isDealerPurchaseSource(values.purchaseSource) && chargeFields.some((field) => Number(values[field.amount] ?? 0) > 0 && !createChargeDocuments[field.document])) {
+                message.error("Attach an original document for each positive dealer charge or discount.");
+                return false;
+              }
+              return captureVehicleIntakeStep(values);
+            }}
             className="formGrid vehicleIntakeStepForm"
             initialValues={{ contraRangePrice: 0, additionalCharges: 0, refurbishmentTotal: 0, commissionTotal: 0, outstationPickupAllowance: 0 }}
           >
@@ -3462,7 +3533,7 @@ export function VehiclePage({
               <Form.Item name="modifiedPurchasePrice" label={<ModifiedPurchaseLabel />}><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
             </> : null}
             <Form.Item noStyle shouldUpdate={(previous, current) => previous.purchaseSource !== current.purchaseSource}>
-              {({ getFieldValue }) => canApproveVehicles && isDealerPurchaseSource(getFieldValue("purchaseSource")) ? <DealerChargeFields /> : null}
+              {({ getFieldValue }) => canApproveVehicles && isDealerPurchaseSource(getFieldValue("purchaseSource")) ? <DealerChargeFields selections={createChargeDocuments} setSelections={setCreateChargeDocuments} /> : null}
             </Form.Item>
             <Form.Item
               name="sellingPrice"
@@ -4373,9 +4444,9 @@ export function effectiveRepairCost(vehicle: Pick<Vehicle, "id" | "refurbishment
 }
 
 export function effectiveCommissionCost(vehicle: Pick<Vehicle, "id" | "commissionTotal">, brokerCommissions: BrokerCommission[]) {
-  const vehicleCommissions = brokerCommissions.filter((commission) => commission.vehicleId === vehicle.id);
-  return vehicleCommissions.length > 0
-    ? vehicleCommissions.reduce((total, commission) => total + commission.amount, 0)
+  const effectiveCommissions = brokerCommissions.filter((commission) => commission.vehicleId === vehicle.id && isCommissionFinanciallyEffective(commission));
+  return effectiveCommissions.length > 0
+    ? effectiveCommissions.reduce((total, commission) => total + commission.amount, 0)
     : vehicle.commissionTotal;
 }
 

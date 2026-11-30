@@ -3,7 +3,7 @@ using YSHeng.Api.Domain;
 
 namespace YSHeng.Api.Features;
 
-public sealed record BrokerDealPriceRequest(decimal Amount);
+public sealed record BrokerDealPriceRequest(decimal Amount, DateOnly? DealDate = null);
 
 public static class BrokerDealPriceRules
 {

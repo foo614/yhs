@@ -18,13 +18,12 @@ const uploadTime = (value: string) => {
 };
 const colors = { Pending: "default", Submitted: "blue", Approved: "green", Rejected: "red" };
 
-export function LoanBankComparison({ loan, banks, loading, loadError, canProcess, canSelectBank, uploadOwner, resumeOcrJobId, onRefresh }: {
+export function LoanBankComparison({ loan, banks, loading, loadError, canProcess, uploadOwner, resumeOcrJobId, onRefresh }: {
   loan: LoanApplication;
   banks: LoanBankOption[];
   loading: boolean;
   loadError?: string;
   canProcess: boolean;
-  canSelectBank: boolean;
   uploadOwner: DocumentUploadOwner;
   resumeOcrJobId?: string;
   onRefresh: () => Promise<void>;
@@ -67,7 +66,7 @@ export function LoanBankComparison({ loan, banks, loading, loadError, canProcess
     setBusy(true);
     setError("");
     try { await action(); close?.(); await refresh(); }
-    catch (cause) { setError(humanizeApiError(cause, "The bank action could not be saved.")); }
+    catch (cause) { setError(humanizeApiError(cause, "The bank action could not be saved.")); setReload(value => value + 1); }
     finally { pending.current = false; setBusy(false); }
   };
   const openBank = (bank?: LoanBankOption) => {
@@ -105,11 +104,14 @@ export function LoanBankComparison({ loan, banks, loading, loadError, canProcess
 
   return <div className="loanBankComparison">
     <div className="loanBankComparisonToolbar">
+      <Typography.Text strong>Bank applications &amp; final LOU / 银行申请与最终 LOU</Typography.Text>
+      <FieldHelp label="Final LOU guidance">The Loan handler or Boss/Admin confirms the exact reviewed file and its terms before completing the loan. New files are not automatically selected. / 贷款经办人或主管须确认具体的已复核文件及其条款后完成贷款。新文件不会自动选定。</FieldHelp>
       {writable && <Button type="primary" disabled={loading || Boolean(loadError)} onClick={() => openBank()}>Add bank application / 新增银行申请</Button>}
     </div>
     {loadError && <Alert type="error" showIcon title={loadError} action={<Button onClick={() => { void onRefresh().catch(cause => setError(humanizeApiError(cause, "Applications could not be refreshed."))); }}>Retry / 重试</Button>} />}
     {error && <Alert type="error" showIcon title={error} />}
     {fileError && <Alert type="error" showIcon title={fileError} action={<Button onClick={() => setReload(value => value + 1)}>Retry / 重试</Button>} />}
+    {loan.status === "Approved" && loan.requiresExactLouFinalization && !fileLoading && !fileError && banks.some(bank => bank.status === "Approved") && <Typography.Paragraph>Awaiting the Loan handler or Boss/Admin to confirm the final reviewed file. / 等待贷款经办人或主管确认最终复核文件。</Typography.Paragraph>}
     {resumeOcrJobId && handledResume !== resumeOcrJobId && writable && <Alert type="info" showIcon title="Choose the matching application’s Review pending LOU action below. / 请在对应银行申请下继续复核待处理 LOU。" />}
     {loading && <Typography.Text type="secondary">Loading applications… / 读取申请中…</Typography.Text>}
     {!loading && !loadError && banks.length === 0 && <Empty description="Add a bank application before uploading its LOU. / 请先新增银行申请，再上传其 LOU。" />}
@@ -151,7 +153,7 @@ export function LoanBankComparison({ loan, banks, loading, loadError, canProcess
           <Popconfirm title={`Approve ${bank.bankName}? / 批准此银行？`} description="Approval does not choose a final LOU or complete the loan. / 批准不会选定最终 LOU 或完成贷款。" onConfirm={() => run(() => approveLoanBank(bank))}><Button disabled={busy || !bank.louDocumentId}>Approve / 批准</Button></Popconfirm>
           <Button danger disabled={busy} onClick={() => { setError(""); setRejectionReason(""); setReject(bank); }}>Reject / 拒绝</Button>
         </>}
-        {!canProcess && canSelectBank && active && bank.status === "Approved" && !bank.isSelected && <Popconfirm title="Select this bank / 选择此银行?" onConfirm={() => run(() => selectFinalLoanBank(bank))}><Button disabled={busy}>Select bank / 选择银行</Button></Popconfirm>}
+        {writable && loan.requiresExactLouFinalization === false && !fileLoading && !fileError && bank.status === "Approved" && !bank.isSelected && <Popconfirm title="Select historical bank / 选择历史银行?" description="This records the bank for a historical loan without reviewed file versions. It does not complete the loan. / 为没有复核文件版本的历史贷款记录银行，不会完成贷款。" onConfirm={() => run(() => selectFinalLoanBank(bank))}><Button disabled={busy}>Select historical bank / 选择历史银行</Button></Popconfirm>}
       </Space>
       {bank.rejectionReason && <Typography.Paragraph type="secondary">{bank.rejectionReason}</Typography.Paragraph>}
       {fileLoading && <Typography.Text type="secondary">Loading files… / 读取文件中…</Typography.Text>}
@@ -164,7 +166,7 @@ export function LoanBankComparison({ loan, banks, loading, loadError, canProcess
           {file.isFinal && <Tag color="green">Final LOU / 最终 LOU</Tag>}
           {documentLink(file)}
           {writable && bank.status !== "Rejected" && <Button disabled={busy || fileLoading} onClick={() => openReview(bank, file)}>Review file terms / 复核文件条款</Button>}
-          {writable && bank.status !== "Rejected" && <Button type="primary" disabled={busy || fileLoading || !file.reviewedAt} onClick={() => { setError(""); setFinal({ bank, file }); }}>Choose final LOU / 选为最终 LOU</Button>}
+          {writable && loan.status === "Approved" && bank.status === "Approved" && <Button type="primary" disabled={busy || fileLoading || !file.reviewedAt} onClick={() => { setError(""); setFinal({ bank, file }); }}>Choose final LOU / 选为最终 LOU</Button>}
         </Space>
       </div>)}</div>
     </section>)}

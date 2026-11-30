@@ -23,6 +23,10 @@ public sealed record DeliveryWorkboardItem(
     string PlateNumber,
     string VehicleLabel,
     decimal? FinalSellingPrice,
+    decimal? LoanAmount,
+    decimal? DepositAmount,
+    decimal? ContraAmount,
+    string? TradeInPlateNumber,
     Guid CustomerId,
     string CustomerName,
     string PicUserId,
@@ -113,7 +117,8 @@ public sealed record SalesWorkboardItem(
     string ResponsibleDepartment,
     string NextAction,
     DateTime? SoldAt,
-    decimal? ActualSellingPrice);
+    decimal? ActualSellingPrice,
+    DateOnly? DealDate = null);
 public sealed record SalesWorkboardResponse(
     int SoldThisMonth,
     int InProgressCount,
@@ -151,7 +156,7 @@ public static class DeliveryWorkboardRules
         bool financeCleared,
         IEnumerable<DocumentBlob> documents,
         DateOnly? today = null,
-        decimal? finalSellingPrice = null)
+        LoanApplication? completedLoan = null)
     {
         var documentCheck = DeliveryDocumentRules.CheckCompleteness(delivery, documents);
         var stage = StageFor(delivery, financeCleared, documentCheck, today);
@@ -164,7 +169,11 @@ public static class DeliveryWorkboardRules
             vehicle.Id,
             vehicle.PlateNumber,
             $"{vehicle.Make} {vehicle.Model}".Trim(),
-            finalSellingPrice,
+            completedLoan?.FinalSellingPrice,
+            completedLoan?.LoanAmount,
+            completedLoan?.DepositAmount,
+            completedLoan?.ContraAmount,
+            completedLoan?.TradeInPlateNumber,
             customer.Id,
             customer.Name,
             delivery.PicUserId ?? "",
@@ -613,7 +622,8 @@ public static class SalesWorkboardRules
         bool includeUnassigned = false,
         IEnumerable<FinanceInvoice>? financeInvoices = null,
         IEnumerable<CollectionTransaction>? collections = null,
-        IEnumerable<BrokerDealPrice>? brokerDealPrices = null)
+        IEnumerable<BrokerDealPrice>? brokerDealPrices = null,
+        IEnumerable<BrokerVehicleDeal>? brokerDeals = null)
     {
         var leadList = leads.ToList();
         var vehicleById = vehicles.ToDictionary(vehicle => vehicle.Id);
@@ -676,7 +686,8 @@ public static class SalesWorkboardRules
             .Where(payment => payment.FinanceWorkflowVersion == 2)
             .Select(payment => payment.VehicleId)
             .ToHashSet();
-        var dealPricesByVehicle = (brokerDealPrices ?? []).ToDictionary(item => item.VehicleId, item => item.Amount);
+        var dealPricesByVehicle = (brokerDealPrices ?? []).ToDictionary(item => item.VehicleId);
+        var dealDatesByVehicle = (brokerDeals ?? []).ToDictionary(item => item.VehicleId);
         var items = vehicleAssignments
             .Select(item => CreateItem(
                 item.Vehicle,
@@ -688,7 +699,8 @@ public static class SalesWorkboardRules
                 deliveryList,
                 financeClearedVehicleIds.Contains(item.Vehicle.Id),
                 financeV2VehicleIds.Contains(item.Vehicle.Id),
-                dealPricesByVehicle.GetValueOrDefault(item.Vehicle.Id)))
+                dealPricesByVehicle.GetValueOrDefault(item.Vehicle.Id)?.Amount) with
+            { DealDate = dealDatesByVehicle.GetValueOrDefault(item.Vehicle.Id)?.DealDate })
             .ToList();
         var soldThisMonth = items.Where(item =>
             item.Process == "Completed" &&

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ProCard } from "@ant-design/pro-components";
-import { Alert, Button, Empty, Input, InputNumber, Pagination, Select, Skeleton, Space, Tag, Typography } from "antd";
+import { Alert, Button, DatePicker, Empty, Input, InputNumber, Modal, Pagination, Select, Skeleton, Space, Tag, Tooltip, Typography } from "antd";
+import dayjs from "dayjs";
 import { OperationsProTable } from "../shared/OperationsProTable";
 import type { ColumnsType } from "antd/es/table";
 import {
@@ -51,6 +52,7 @@ export function SalesMyCarsPanel({
   useEffect(() => { setKeyword(initialKeyword); }, [initialKeyword]);
   const [mobilePage, setMobilePage] = useState(1);
   const [priceDrafts, setPriceDrafts] = useState<Record<string, number | undefined>>({});
+  const [dealDateDrafts, setDealDateDrafts] = useState<Record<string, string | undefined>>({});
   const [priceSavingFor, setPriceSavingFor] = useState<string | null>(null);
   const [priceSaveError, setPriceSaveError] = useState<string | null>(null);
   const isBoss = currentUser?.roles.includes("BossAdmin") ?? false;
@@ -63,6 +65,7 @@ export function SalesMyCarsPanel({
 
   useEffect(() => {
     setPriceDrafts(Object.fromEntries((data?.items ?? []).map(item => [item.vehicleId, item.actualSellingPrice ?? undefined])));
+    setDealDateDrafts(Object.fromEntries((data?.items ?? []).map(item => [item.vehicleId, item.dealDate ?? undefined])));
   }, [data]);
 
   const load = useCallback(async (selectedAgent: string | "All" = agentUserId) => {
@@ -77,16 +80,13 @@ export function SalesMyCarsPanel({
     }
   }, [agentUserId, isBoss]);
 
-  const savePrice = async (item: SalesWorkboardItem) => {
+  const persistPrice = async (item: SalesWorkboardItem) => {
     const amount = priceDrafts[item.vehicleId];
-    if (!amount || amount <= 0) {
-      setPriceSaveError("Enter a valid actual deal price before saving.");
-      return;
-    }
+    if (!amount || amount <= 0) return;
     setPriceSavingFor(item.vehicleId);
     setPriceSaveError(null);
     try {
-      await updateActualSellingPrice(item.vehicleId, amount);
+      await updateActualSellingPrice(item.vehicleId, amount, dealDateDrafts[item.vehicleId] ?? null);
       await load();
     } catch (error) {
       setPriceSaveError(humanizeApiError(error, "Actual deal price could not be saved."));
@@ -95,9 +95,26 @@ export function SalesMyCarsPanel({
     }
   };
 
+  const savePrice = async (item: SalesWorkboardItem) => {
+    const amount = priceDrafts[item.vehicleId];
+    if (!amount || amount <= 0) {
+      setPriceSaveError("Enter a valid actual deal price before saving.");
+      return;
+    }
+    const dealDate = dealDateDrafts[item.vehicleId];
+    Modal.confirm({
+      centered: true,
+      title: "Confirm actual sale details? / 确认实际成交资料？",
+      content: `This records ${item.plateNumber} at RM ${amount.toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${dealDate ? ` on ${dealDate}` : " without a deal date"}. The date is used for monthly salary and bonus totals. / 此日期用于月度底薪和奖金统计。`,
+      okText: "Save actual sale / 保存成交资料",
+      cancelText: "Cancel / 取消",
+      onOk: () => persistPrice(item)
+    });
+  };
+
   const dealPriceCell = (item: SalesWorkboardItem) => {
-    if (!canEditActualSellingPrice(currentUser, item)) return item.actualSellingPrice ? `RM ${item.actualSellingPrice.toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "Not filled";
-    return <Space.Compact><InputNumber aria-label={`Actual deal price for ${item.plateNumber}`} min={0.01} precision={2} value={priceDrafts[item.vehicleId]} onChange={value => setPriceDrafts(current => ({ ...current, [item.vehicleId]: value ?? undefined }))} placeholder="RM" /><Button loading={priceSavingFor === item.vehicleId} onClick={() => void savePrice(item)}>Save</Button></Space.Compact>;
+    if (!canEditActualSellingPrice(currentUser, item)) return <Space direction="vertical" size={0}><span>{item.actualSellingPrice ? `RM ${item.actualSellingPrice.toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "Not filled"}</span><Typography.Text type="secondary">Deal date / 成交日期: {item.dealDate ?? "Not set / 未设置"}</Typography.Text></Space>;
+    return <Space wrap size={4}><InputNumber aria-label={`Actual deal price for ${item.plateNumber}`} min={0.01} precision={2} value={priceDrafts[item.vehicleId]} onChange={value => setPriceDrafts(current => ({ ...current, [item.vehicleId]: value ?? undefined }))} placeholder="RM" /><Tooltip title="Use the actual deal date for monthly salary and bonus totals. / 月度底薪和奖金统计使用实际成交日期。"><DatePicker aria-label={`Actual deal date for ${item.plateNumber}`} allowClear={!item.dealDate} value={dealDateDrafts[item.vehicleId] ? dayjs(dealDateDrafts[item.vehicleId]) : null} format="DD MMM YYYY" onChange={value => setDealDateDrafts(current => ({ ...current, [item.vehicleId]: value?.format("YYYY-MM-DD") }))} placeholder="Deal date" /></Tooltip><Button loading={priceSavingFor === item.vehicleId} onClick={() => void savePrice(item)}>Save</Button></Space>;
   };
 
   useEffect(() => {
@@ -162,7 +179,7 @@ export function SalesMyCarsPanel({
         {keyword.trim() && <Button size="small" onClick={() => setKeyword("")}>Clear search</Button>}
       </Space>
       <div className="salesMyCarsStats" aria-label="Broker car summary">
-        <span><strong>{data?.soldThisMonth ?? 0}</strong>Sold this month</span>
+        <span><strong>{data?.soldThisMonth ?? 0}</strong>Sales completed this month / 本月已完成销售</span>
         <span><strong>{data?.inProgressCount ?? 0}</strong>Cars in progress</span>
       </div>
       {loadError && <Alert type="error" showIcon message={loadError} action={<Button size="small" onClick={() => void load()}>Try again</Button>} />}

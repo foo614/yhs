@@ -952,6 +952,10 @@ function CreateDeliveryModal({
   );
 }
 
+function loanMoney(amount?: number | null) {
+  return amount == null ? "Not recorded / 未记录" : `RM ${amount.toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
 export function DeliveryDrawerContent({
   item,
   picOptions,
@@ -1002,7 +1006,11 @@ export function DeliveryDrawerContent({
       <Descriptions size="small" column={{ xs: 1, sm: 2 }} bordered>
         <Descriptions.Item label="Car / 车辆">{item.plateNumber} · {item.vehicleLabel}</Descriptions.Item>
         <Descriptions.Item label="Customer / 客户">{item.customerName}</Descriptions.Item>
-        <Descriptions.Item label="Final selling price / 最终成交价">{item.finalSellingPrice == null ? "Not recorded in Loan / Loan尚未记录" : `RM ${item.finalSellingPrice.toLocaleString(undefined, { minimumFractionDigits: 2 })}`}</Descriptions.Item>
+        <Descriptions.Item label="Final selling price / 最终成交价">{loanMoney(item.finalSellingPrice)}</Descriptions.Item>
+        <Descriptions.Item label="Final loan amount / 最终贷款额">{loanMoney(item.loanAmount)}</Descriptions.Item>
+        <Descriptions.Item label="Deposit / 定金">{loanMoney(item.depositAmount)}</Descriptions.Item>
+        <Descriptions.Item label="Trade-in allowance / 旧车抵扣金额">{loanMoney(item.contraAmount)}</Descriptions.Item>
+        <Descriptions.Item label="Trade-in plate / 旧车车牌">{item.tradeInPlateNumber || "Not recorded / 未记录"}</Descriptions.Item>
         <Descriptions.Item label="PIC / 负责人">{item.picName || "Not assigned"}</Descriptions.Item>
         <Descriptions.Item label="Delivery / 交车">{formatScheduledDateTime(item.scheduledDate, item.scheduledTime)}</Descriptions.Item>
         <Descriptions.Item label="Location / 地点">{item.deliveryType === "Outstation" ? "Outstation / 外坡" : "Showroom / 展厅"}</Descriptions.Item>

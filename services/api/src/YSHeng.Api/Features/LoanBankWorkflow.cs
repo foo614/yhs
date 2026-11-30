@@ -7,6 +7,12 @@ namespace YSHeng.Api.Features;
 
 public static class LoanBankWorkflow
 {
+    public static IQueryable<Guid> LoansRequiringExactFinalization(AppDbContext db) =>
+        from lou in db.LoanBankLouDocuments.AsNoTracking()
+        join bank in db.LoanBankOptions.AsNoTracking() on lou.BankOptionId equals bank.Id
+        where bank.Status != LoanBankOptionStatus.Rejected && (!lou.IsLegacy || lou.ReviewedAt.HasValue)
+        select bank.LoanApplicationId;
+
     public static bool HasTerms(LoanBankOption bank) => !string.IsNullOrWhiteSpace(bank.BankName) && bank.LoanAmount is > 0 && bank.InterestRate is > 0 && bank.TenureMonths is > 0;
 
     public static Task<bool> HasOriginalLouAsync(AppDbContext db, LoanApplication loan, LoanBankOption bank) =>
@@ -122,7 +128,7 @@ public static class LoanBankWorkflow
         routes.MapPost("/loans/{id:guid}/banks/{bankId:guid}/reject", async (Guid id, Guid bankId, LoanBankRejectionRequest request, AppDbContext db, HttpContext context) =>
             await MutateAsync(id, bankId, "reject", request.RejectionReason, db, context)).RequireAuthorization("Loans");
         routes.MapPost("/loans/{id:guid}/banks/{bankId:guid}/select-final", async (Guid id, Guid bankId, AppDbContext db, HttpContext context) =>
-            await MutateAsync(id, bankId, "select", null, db, context)).RequireAuthorization("LoanRead");
+            await MutateAsync(id, bankId, "select", null, db, context)).RequireAuthorization("Loans");
     }
 
     private static LoanBankLouView LouView(DocumentBlob document, Guid bankId, LoanBankLouDocument? snapshot, Guid? finalDocumentId) =>
@@ -266,13 +272,15 @@ public static class LoanBankWorkflow
         if (initial is null) return Results.NotFound();
         await using var transaction = await DeliveryConcurrencyLock.BeginLoanAsync(db, initial.VehicleId, id);
         var loan = await db.LoanApplications.FirstAsync(row => row.Id == id);
-        if (action == "select" ? !await CanReadAsync(db, loan, context) : !LoanDecisionRules.CanProcess(loan, context.User, StaffIdentity.CurrentUserId(context))) return Results.Forbid();
+        if (!LoanDecisionRules.CanProcess(loan, context.User, StaffIdentity.CurrentUserId(context))) return Results.Forbid();
         if (loan.Status is LoanStatus.Done or LoanStatus.Rejected) return Results.BadRequest(new ApiError("This loan is review-only."));
         var bank = await db.LoanBankOptions.FirstOrDefaultAsync(row => row.Id == bankId && row.LoanApplicationId == id);
         if (bank is null) return Results.NotFound();
         LoanBankOption saved;
         if (action == "select")
         {
+            if (await LoansRequiringExactFinalization(db).AnyAsync(loanId => loanId == id))
+                return Results.BadRequest(new ApiError("Choose and finalize an exact reviewed LOU file instead."));
             if (bank.Status != LoanBankOptionStatus.Approved || !HasTerms(bank) || !await HasOriginalLouAsync(db, loan, bank))
                 return Results.BadRequest(new ApiError("Select an approved bank with complete reviewed terms and linked LOU."));
             await db.LoanBankOptions.Where(row => row.LoanApplicationId == id && row.Id != bankId).ExecuteUpdateAsync(setters => setters.SetProperty(row => row.IsSelected, false));

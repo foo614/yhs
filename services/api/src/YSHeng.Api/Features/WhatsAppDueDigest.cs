@@ -34,7 +34,9 @@ public static class WhatsAppDueDigest
         if (leadDays is < 1 or > 30) throw new ArgumentOutOfRangeException(nameof(leadDays));
         var through = today.AddDays(leadDays);
         var commissions = await db.BrokerCommissions.AsNoTracking()
-            .Where(item => !item.IsPaid && item.Amount > 0 && item.DueDate != null && item.DueDate != DateOnly.MinValue && item.DueDate <= through)
+            .Where(item => (item.ClaimStatus == null || item.ClaimStatus == BrokerCommissionClaimStatus.Approved || item.ClaimStatus == BrokerCommissionClaimStatus.Paid) && !item.IsPaid && item.Amount > 0 &&
+                (item.DeliveryDate ?? item.DueDate) != null && (item.DeliveryDate ?? item.DueDate) != DateOnly.MinValue &&
+                (item.DeliveryDate ?? item.DueDate) <= through)
             .ToListAsync(ct);
         var settlements = await db.SettlementReminders.AsNoTracking()
             .Where(item => !item.IsPaid && item.SupersededById == null && item.Deadline != default && item.Deadline <= through &&
@@ -75,8 +77,8 @@ public static class WhatsAppDueDigest
 
         if (requiredRole == "BossAdmin")
         {
-            foreach (var commission in (sources.Commissions ?? []).Where(item => !item.IsPaid && item.Amount > 0 && item.DueDate is { } date && Due(date)))
-                items.Add(new("Commission", commission.Id, commission.DueDate!.Value,
+            foreach (var commission in (sources.Commissions ?? []).Where(item => BrokerCommissionClaimRules.IsFinanciallyEffective(item) && !item.IsPaid && item.Amount > 0 && (item.DeliveryDate ?? item.DueDate) is { } date && Due(date)))
+                items.Add(new("Commission", commission.Id, (commission.DeliveryDate ?? commission.DueDate)!.Value,
                     $"{(malay ? "Komisen" : "Commission")} {Plate(commission.VehicleId)} RM{Money(commission.Amount)}"));
             foreach (var settlement in sources.Settlements.Where(item => !item.IsPaid && !item.SupersededById.HasValue && item.Amount > 0 && Due(item.Deadline) &&
                 item.Direction is SettlementDirection.LegacyPaySeller or SettlementDirection.PaySeller or SettlementDirection.CollectFromSeller or SettlementDirection.PayBank))
@@ -237,7 +239,8 @@ public static class WhatsAppDueDigest
             item.ScheduledDate != default && !db.Vehicles.Any(vehicle => vehicle.Id == item.VehicleId &&
                 vehicle.SalesAgentUserId != null && vehicle.SalesAgentUserId != ""), ct);
         var missingCommission = await db.BrokerCommissions.CountAsync(item => !item.IsPaid && item.Amount > 0 &&
-            (item.DueDate == null || item.DueDate == DateOnly.MinValue), ct);
+            (item.ClaimStatus == null || item.ClaimStatus == BrokerCommissionClaimStatus.Approved || item.ClaimStatus == BrokerCommissionClaimStatus.Paid) &&
+            (item.DeliveryDate ?? item.DueDate) == null, ct);
         return new(missingSettlement + missingExpense + missingDebt + missingDelivery, unassignedDelivery, missingCommission);
     }
 

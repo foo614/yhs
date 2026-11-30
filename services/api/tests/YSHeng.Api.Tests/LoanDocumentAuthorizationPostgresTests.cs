@@ -228,6 +228,7 @@ public sealed class LoanDocumentAuthorizationPostgresTests
             Assert.Equal(HttpStatusCode.OK, editedReplay.StatusCode);
             using var wrongBankReplay = await admin.PostAsJsonAsync($"/api/loans/{result.Loan.Id}/banks/from-document/{editedPreviewId}", new { bankOptionId = reviewedBankId });
             Assert.Equal(HttpStatusCode.Conflict, wrongBankReplay.StatusCode);
+            await VerifyDealerFeeEvidenceAsync(factory.Services, admin, broker);
         }
         finally
         {
@@ -308,7 +309,7 @@ public sealed class LoanDocumentAuthorizationPostgresTests
             Assert.Equal(HttpStatusCode.Created, bankResponse.StatusCode);
             var bank = await bankResponse.Content.ReadFromJsonAsync<LoanBankOption>(new JsonSerializerOptions(JsonSerializerDefaults.Web) { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } });
             var actionPath = bankPath + $"/{bank!.Id}";
-            Assert.Equal(HttpStatusCode.BadRequest, (await broker.PostAsync(actionPath + "/select-final", null)).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await broker.PostAsync(actionPath + "/select-final", null)).StatusCode);
             Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsync(actionPath + "/approve", null)).StatusCode);
             Assert.Equal(HttpStatusCode.OK, (await admin.PostAsync(actionPath + "/submit", null)).StatusCode);
             Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsync(actionPath + "/approve", null)).StatusCode);
@@ -373,7 +374,9 @@ public sealed class LoanDocumentAuthorizationPostgresTests
                 Assert.Equal(HttpStatusCode.OK, (await taker.GetAsync($"/api/vehicles/{fixture.VehicleId}/documents/{evidenceId}/content")).StatusCode);
                 Assert.Equal(HttpStatusCode.BadRequest, (await admin.DeleteAsync($"/api/vehicles/{fixture.VehicleId}/loan-documents/{evidenceId}")).StatusCode);
             }
-            Assert.Equal(HttpStatusCode.OK, (await broker.PostAsync(actionPath + "/select-final", null)).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await broker.PostAsync(actionPath + "/select-final", null)).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await otherLoan.PostAsync(actionPath + "/select-final", null)).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await taker.PostAsync(actionPath + "/select-final", null)).StatusCode);
             Assert.Equal(HttpStatusCode.BadRequest, (await taker.PostAsync(actionPath + "/approve", null)).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await otherBroker.PostAsync(actionPath + "/select-final", null)).StatusCode);
             Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync($"/api/loans/{loanId}/decision", new LoanDecisionRequest(LoanStatus.Approved, null))).StatusCode);
@@ -382,9 +385,9 @@ public sealed class LoanDocumentAuthorizationPostgresTests
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
                 var selectedLoan = await db.LoanApplications.FindAsync(loanId);
                 Assert.Equal(LoanStatus.Approved, selectedLoan!.Status);
-                Assert.Equal(40000, selectedLoan.LoanAmount);
-                Assert.Equal("Synthetic Bank", selectedLoan.LoanBank);
-                Assert.True((await db.LoanBankOptions.FindAsync(bank.Id))!.IsSelected);
+                Assert.Null(selectedLoan.LoanAmount);
+                Assert.Null(selectedLoan.LoanBank);
+                Assert.False((await db.LoanBankOptions.FindAsync(bank.Id))!.IsSelected);
             }
 
             // Manual decisions must not accept checklist files, edited-only proof or another case's LOU.
@@ -518,7 +521,15 @@ public sealed class LoanDocumentAuthorizationPostgresTests
             Assert.True(response.StatusCode == HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
             return (await response.Content.ReadFromJsonAsync<LoanBankLouView>())!;
         }
+        async Task<bool> RequiresExactAsync(Guid loanId)
+        {
+            using var list = JsonDocument.Parse(await taker.GetStringAsync("/api/loans"));
+            return list.RootElement.EnumerateArray().Single(row => row.GetProperty("id").GetGuid() == loanId)
+                .GetProperty("requiresExactLouFinalization").GetBoolean();
+        }
+        Assert.False(await RequiresExactAsync(loan.Id));
         var originalA = await UploadAsync(bankA, "a-original.png");
+        Assert.True(await RequiresExactAsync(loan.Id));
         var originalB = await UploadAsync(bankB, "b-original.png");
         Assert.Null(Assert.Single(await FilesAsync(bankA)).ReviewedAt);
         Assert.Equal(originalB, Assert.Single(await FilesAsync(bankB)).DocumentId);
@@ -541,13 +552,17 @@ public sealed class LoanDocumentAuthorizationPostgresTests
             Assert.False(await db.LoanBankOptions.AnyAsync(row => row.LoanApplicationId == loan.Id && row.IsSelected));
         }
         var reviewedA = await ReviewAsync(bankA, originalA, 50000);
-        // The existing owning-Sales bank-selection path remains legal and separate from completion.
-        Assert.Equal(HttpStatusCode.OK, (await broker.PostAsync($"/api/loans/{loan.Id}/banks/{bankA.Id}/select-final", null)).StatusCode);
+        // Modern files require exact-file finalization; unauthorized actors cannot select.
+        Assert.Equal(HttpStatusCode.Forbidden, (await broker.PostAsync($"/api/loans/{loan.Id}/banks/{bankA.Id}/select-final", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await otherLoan.PostAsync($"/api/loans/{loan.Id}/banks/{bankA.Id}/select-final", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await taker.PostAsync($"/api/loans/{loan.Id}/banks/{bankA.Id}/select-final", null)).StatusCode);
         var revisionA = await UploadAsync(bankA, "a-revision.png");
         var reviewedRevision = await ReviewAsync(bankA, revisionA, 51000);
         var thirdA = await UploadAsync(bankA, "a-third.png");
         var reviewedThird = await ReviewAsync(bankA, thirdA, 52000);
         var reviewedB = await ReviewAsync(bankB, originalB, 45000);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsync($"/api/loans/{loan.Id}/banks/{bankB.Id}/select-final", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await taker.PostAsync($"/api/loans/{loan.Id}/banks/{bankA.Id}/select-final", null)).StatusCode);
         var retained = await FilesAsync(bankA);
         Assert.Equal(3, retained.Length);
         Assert.Equal(50000, retained.Single(row => row.DocumentId == originalA).LoanAmount);
@@ -558,9 +573,11 @@ public sealed class LoanDocumentAuthorizationPostgresTests
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var unchanged = (await db.LoanApplications.FindAsync(loan.Id))!;
-            Assert.Equal(50000, unchanged.LoanAmount);
+            Assert.Null(unchanged.LoanAmount);
+            Assert.Null(unchanged.LoanBank);
             Assert.Null(unchanged.FinalLouDocumentId);
-            Assert.Equal(50000, (await db.LoanBankOptions.FindAsync(bankA.Id))!.LoanAmount);
+            Assert.False(await db.LoanBankOptions.AnyAsync(row => row.LoanApplicationId == loan.Id && row.IsSelected));
+            Assert.Equal(52000, (await db.LoanBankOptions.FindAsync(bankA.Id))!.LoanAmount);
         }
         Assert.Equal(HttpStatusCode.Forbidden, (await broker.PostAsJsonAsync(PathFor(bankA) + $"/{thirdA}/finalize", new LoanLouFinalizeRequest(reviewedThird.ReviewedAt))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await otherLoan.PostAsJsonAsync(PathFor(bankA) + $"/{thirdA}/finalize", new LoanLouFinalizeRequest(reviewedThird.ReviewedAt))).StatusCode);
@@ -575,13 +592,16 @@ public sealed class LoanDocumentAuthorizationPostgresTests
             var unchanged = (await db.LoanApplications.FindAsync(loan.Id))!;
             Assert.Equal(LoanStatus.Approved, unchanged.Status);
             Assert.Null(unchanged.FinalLouDocumentId);
-            Assert.Equal(50000, unchanged.LoanAmount);
-            Assert.Equal(bankA.Id, (await db.LoanBankOptions.SingleAsync(row => row.LoanApplicationId == loan.Id && row.IsSelected)).Id);
+            Assert.Null(unchanged.LoanAmount);
+            Assert.Null(unchanged.LoanBank);
+            Assert.False(await db.LoanBankOptions.AnyAsync(row => row.LoanApplicationId == loan.Id && row.IsSelected));
+            using var bypass = await taker.PutAsJsonAsync($"/api/loans/{loan.Id}", unchanged with { Status = LoanStatus.Done, LouDone = true, DepositAmount = 0 });
+            Assert.Equal(HttpStatusCode.BadRequest, bypass.StatusCode);
             using var saveDeal = await taker.PutAsJsonAsync($"/api/loans/{loan.Id}", unchanged with { DepositAmount = 0, FinalLouDocumentId = Guid.NewGuid() });
             Assert.True(saveDeal.StatusCode == HttpStatusCode.OK, await saveDeal.Content.ReadAsStringAsync());
         }
         var contenders = new[] { (Bank: bankA, Document: thirdA, Review: latestThird), (Bank: bankB, Document: originalB, Review: reviewedB) };
-        var results = await Task.WhenAll(contenders.Select(choice => taker.PostAsJsonAsync(PathFor(choice.Bank) + $"/{choice.Document}/finalize", new LoanLouFinalizeRequest(choice.Review.ReviewedAt))));
+        var results = await Task.WhenAll(contenders.Select((choice, index) => (index == 0 ? taker : admin).PostAsJsonAsync(PathFor(choice.Bank) + $"/{choice.Document}/finalize", new LoanLouFinalizeRequest(choice.Review.ReviewedAt))));
         var winnerIndex = Array.FindIndex(results, result => result.StatusCode == HttpStatusCode.OK);
         Assert.InRange(winnerIndex, 0, 1);
         Assert.Equal(HttpStatusCode.Conflict, results[1 - winnerIndex].StatusCode);
@@ -600,6 +620,13 @@ public sealed class LoanDocumentAuthorizationPostgresTests
             Assert.Equal(1, await db.AuditLogs.CountAsync(row => row.Action == "loan.lou.finalized" && row.EntityId == winner.Document));
             Assert.Equal(4, await db.LoanBankLouDocuments.CountAsync(row => row.BankOptionId == bankA.Id || row.BankOptionId == bankB.Id));
         }
+        Assert.Equal(HttpStatusCode.Forbidden, (await broker.PostAsync($"/api/loans/{loan.Id}/banks/{winner.Bank.Id}/select-final", null)).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var completed = (await db.LoanApplications.FindAsync(loan.Id))!;
+            Assert.Equal(HttpStatusCode.Forbidden, (await broker.PutAsJsonAsync($"/api/loans/{loan.Id}", completed)).StatusCode);
+        }
         Assert.True((await FilesAsync(winner.Bank)).Single(row => row.DocumentId == winner.Document).IsFinal);
         foreach (var file in retained) Assert.Equal(HttpStatusCode.BadRequest, (await admin.DeleteAsync($"/api/vehicles/{vehicle.Id}/loan-documents/{file.DocumentId}")).StatusCode);
 
@@ -608,13 +635,20 @@ public sealed class LoanDocumentAuthorizationPostgresTests
             LoanBank = "Legacy Bank", LoanAmount = 40000, InterestRate = 3, LoanTenureMonths = 60, LouApproved = true };
         var oldLou = legacyFile with { Id = Guid.NewGuid(), VehicleId = oldVehicle.Id, LoanApplicationId = oldLoan.Id };
         var oldBank = new LoanBankOption { LoanApplicationId = oldLoan.Id, BankName = "Legacy Bank", LoanAmount = 40000,
-            InterestRate = 3, TenureMonths = 60, Status = LoanBankOptionStatus.Approved, IsSelected = true, LouDocumentId = oldLou.Id };
+            InterestRate = 3, TenureMonths = 60, Status = LoanBankOptionStatus.Approved, IsSelected = false, LouDocumentId = oldLou.Id };
+        var rejectedFile = oldLou with { Id = Guid.NewGuid(), FileName = "rejected.pdf" };
+        var rejectedBank = new LoanBankOption { LoanApplicationId = oldLoan.Id, BankName = "Rejected Bank", Status = LoanBankOptionStatus.Rejected };
+        var rejectedVersion = new LoanBankLouDocument { BankOptionId = rejectedBank.Id, DocumentId = rejectedFile.Id };
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            db.AddRange(oldVehicle, oldLoan, oldLou, oldBank);
+            db.AddRange(oldVehicle, oldLoan, oldLou, oldBank, rejectedFile, rejectedBank, rejectedVersion);
             await db.SaveChangesAsync();
         }
+        Assert.False(await RequiresExactAsync(oldLoan.Id));
+        Assert.Equal(HttpStatusCode.Forbidden, (await broker.PostAsync($"/api/loans/{oldLoan.Id}/banks/{oldBank.Id}/select-final", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await admin.PostAsync($"/api/loans/{oldLoan.Id}/banks/{oldBank.Id}/select-final", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await taker.PostAsync($"/api/loans/{oldLoan.Id}/banks/{oldBank.Id}/select-final", null)).StatusCode);
         using var legacyCompletion = await taker.PutAsJsonAsync($"/api/loans/{oldLoan.Id}", oldLoan with { Status = LoanStatus.Done, LouDone = true });
         Assert.True(legacyCompletion.StatusCode == HttpStatusCode.OK, await legacyCompletion.Content.ReadAsStringAsync());
         using var completedLegacy = JsonDocument.Parse(await legacyCompletion.Content.ReadAsStringAsync());
@@ -663,6 +697,71 @@ public sealed class LoanDocumentAuthorizationPostgresTests
                 Assert.Equal(HttpStatusCode.Forbidden, (await deliveryClient.GetAsync($"/api/vehicles/{vehicle.Id}/documents/{privateVoc.Id}/content")).StatusCode);
             }
         }
+    }
+
+    // Exercises atomic dealer intake, evidence ownership and private field protection over HTTP.
+    private static async Task VerifyDealerFeeEvidenceAsync(IServiceProvider services, HttpClient admin, HttpClient sales)
+    {
+        var owner = new Owner { Name = "Synthetic dealer", Phone = "0100000000", TinNumber = "SYNTHETIC-TIN" };
+        var vehicle = new Vehicle { PlateNumber = "BKC8842", ChassisNumber = "TESTCHASSIS", EngineNumber = "TESTENGINE",
+            Make = "Synthetic", Model = "Fee test", Year = 2020, PurchaseSource = VehiclePurchaseSource.Carsome,
+            OwnerId = owner.Id, SellingPrice = 10000, DealerTrailerFee = 10, DealerParkingFee = 20 };
+        var foreign = new Vehicle { PlateNumber = "BKC8843", Make = "Synthetic", Model = "Fee test", Year = 2020 };
+        var foreignDocument = new DocumentBlob { VehicleId = foreign.Id, Category = FileCategory.PurchaseInvoice,
+            FileName = "other.png", MimeType = "image/png", Content = [1] };
+        using (var scope = services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.AddRange(owner, foreign, foreignDocument, new VehicleCatalogModel { Make = vehicle.Make, Model = vehicle.Model, IsActive = true });
+            await db.SaveChangesAsync();
+        }
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+        async Task<HttpResponseMessage> IntakeAsync(bool includeEvidence, bool invalidEvidence = false)
+        {
+            using var form = new MultipartFormDataContent();
+            form.Add(new StringContent(JsonSerializer.Serialize(new VehicleIntakeRequest(vehicle, null), new JsonSerializerOptions(JsonSerializerDefaults.Web))), "request");
+            var voc = new ByteArrayContent(png); voc.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png");
+            form.Add(voc, "voc", "voc.png");
+            if (includeEvidence)
+            {
+                var file = new ByteArrayContent(invalidEvidence ? [1, 2, 3] : png);
+                file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png");
+                form.Add(file, "dealerTrailerFeeDocument", "fee.png");
+                form.Add(new StringContent("dealerTrailerFeeDocument"), "dealerParkingFeeDocumentSource");
+            }
+            return await admin.PostAsync("/api/vehicle-intakes", form);
+        }
+        Assert.Equal(HttpStatusCode.BadRequest, (await IntakeAsync(false)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await IntakeAsync(true, true)).StatusCode);
+        using (var scope = services.CreateScope())
+            Assert.False(await scope.ServiceProvider.GetRequiredService<AppDbContext>().Vehicles.AnyAsync(row => row.Id == vehicle.Id));
+        using var created = await IntakeAsync(true);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        Vehicle saved;
+        using (var scope = services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            saved = await db.Vehicles.AsNoTracking().SingleAsync(row => row.Id == vehicle.Id);
+            Assert.NotNull(saved.DealerTrailerFeeDocumentId);
+            Assert.Equal(saved.DealerTrailerFeeDocumentId, saved.DealerParkingFeeDocumentId);
+            Assert.Equal(1, await db.DocumentBlobs.CountAsync(row => row.VehicleId == vehicle.Id && row.Category == FileCategory.PurchaseInvoice));
+        }
+        var invalidDocument = new DocumentBlob { VehicleId = vehicle.Id, Category = FileCategory.PurchaseInvoice,
+            FileName = "invalid.png", MimeType = "image/png", Content = [1, 2, 3] };
+        using (var scope = services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.DocumentBlobs.Add(invalidDocument);
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsJsonAsync($"/api/vehicles/{vehicle.Id}", saved with { DealerTrailerFeeDocumentId = invalidDocument.Id })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsJsonAsync($"/api/vehicles/{vehicle.Id}", saved with { DealerTrailerFeeDocumentId = foreignDocument.Id })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsJsonAsync($"/api/vehicles/{vehicle.Id}", saved with { DealerTrailerFeeDocumentId = null })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/vehicles/{vehicle.Id}", saved with { DealerTrailerFee = 15 })).StatusCode);
+        using var salesJson = JsonDocument.Parse(await sales.GetStringAsync("/api/vehicles"));
+        var salesVehicle = salesJson.RootElement.EnumerateArray().Single(row => row.GetProperty("id").GetGuid() == vehicle.Id);
+        Assert.Equal(JsonValueKind.Null, salesVehicle.GetProperty("dealerTrailerFeeDocumentId").ValueKind);
+        Assert.Equal(HttpStatusCode.Forbidden, (await sales.GetAsync($"/api/vehicles/{vehicle.Id}/documents/{saved.DealerTrailerFeeDocumentId}/content")).StatusCode);
     }
 
     private static async Task<string> CreateStaffAsync(HttpClient admin, string email, string role)

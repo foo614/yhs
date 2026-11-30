@@ -454,7 +454,7 @@ const loanGuide: ModuleGuideDefinition = {
       kind: "section",
       audience: "Loan and Admin",
       purpose: "Verify the canonical customer/vehicle, status, Submitted date, LOU state, and missing documents.",
-      actions: ["Confirm car plate and customer.", "Confirm status and Submitted date.", "Upload the bank LOU and confirm its bank, amount, rate, tenure and terms.", "Select the accepted LOU. Open Final deal to enter or update the selling price, deposit and other deal details.", "Inspect every missing-document tag.", "Perform the offered workflow action."],
+      actions: ["Sales submits the case and records the selling price, deposit and other customer deal details.", "The loan processor takes the case and keeps each bank’s LOU versions with its application.", "Review the bank, amount, rate, tenure and terms on the file agreed with the customer.", "The assigned loan processor or Boss Admin confirms that exact LOU as final when the deal details and required documents are complete."],
       requiredItems: ["Existing vehicle and customer", "Loan customer matching the vehicle's confirmed buyer"],
       completeWhen: "The record contains no customer, vehicle, status, date, or LOU contradiction.",
       handoff: "Loan Documents.",
@@ -707,12 +707,12 @@ const financeManagementGuide: ModuleGuideDefinition = {
       label: "Broker Commission / 经纪佣金",
       kind: "tab",
       audience: "Finance and Admin",
-      purpose: "Track vehicle-linked broker commission and CP58 reference information.",
-      actions: ["Choose the correct vehicle.", "Enter broker, amount, paid state, and CP58 reference.", "Check the commission against the approved sale arrangement.", "Mark paid only after payment is verified."],
-      requiredItems: ["Vehicle", "Broker", "Amount", "CP58 reference when applicable"],
-      completeWhen: "The correct commission record reflects its actual paid state.",
+      purpose: "Review broker claims and record payment after approval.",
+      actions: ["Brokers submit their vehicle, delivery date and requested amount in Leads → My commissions.", "At month end, Boss Admin checks the seller's asking price, actual deal price and requested amount, then approves the claim.", "Finance or Boss Admin records payment after the broker has been paid."],
+      requiredItems: ["Assigned vehicle with a recorded deal price", "Delivery date", "Requested commission"],
+      completeWhen: "The approved claim shows Paid after the payment is recorded.",
       handoff: "HR/Finance tax reporting and vehicle margin review.",
-      warnings: ["The current workflow has no enforced evidence upload or separate checker gate."]
+      warnings: ["Basic salary is RM1,700 once per broker per month from the third qualifying car. With zero, one or two cars, basic salary is RM0. Keep this monthly amount separate from individual vehicle claims.", "Existing commission entries retain their historical payment and CP58 information."]
     },
     {
       key: "debt",
@@ -1031,6 +1031,18 @@ const leadsGuide: ModuleGuideDefinition = {
       completeWhen: "The saved actual deal price reflects the confirmed sale amount.",
       handoff: "Continue the vehicle's current Loan, Delivery, or Finance process.",
       warnings: ["Broker can update only a car currently assigned to their account; Admin can update any listed car, including unassigned cars.", "The server rechecks current assignment when saving, so a reassigned car may require a refresh."]
+    },
+    {
+      key: "my-commissions",
+      label: "My commissions / 我的佣金",
+      kind: "tab",
+      audience: "Broker",
+      purpose: "Claim commission for a vehicle assigned to you and check the payment status.",
+      actions: ["Record the actual deal date and price in Cars I’m Handling. A deal closed in November counts in November even if delivery is in December.", "Open My commissions, choose the vehicle and review the prices and commission estimate.", "Enter the delivery date and requested amount, then confirm submission."],
+      requiredItems: ["Assigned vehicle", "Actual deal price", "Delivery date", "Requested amount"],
+      completeWhen: "Your claim appears as Submitted. Check the same list for approval and payment.",
+      handoff: "Boss Admin reviews the claim. Finance or Boss Admin records payment after approval.",
+      warnings: ["A vehicle with an existing commission cannot be claimed again. Ask Finance to check the existing entry.", "Monthly basic salary is RM1,700 for three or more qualifying cars, counted once. Enter only the vehicle commission in this claim."]
     }
   ],
   completionReminder: "Do not leave contacted leads without an owner, follow-up, release, or final outcome."

@@ -165,7 +165,8 @@ describe("vehicle projected profit", () => {
     const vehicle = { ...baseVehicle, commissionTotal: 900, outstationPickupAllowance: 600 };
     const brokerCommissions: BrokerCommission[] = [
       { id: "commission-1", vehicleId: vehicle.id, brokerName: "Broker A", amount: 100, isPaid: false, cp58Required: false, cp58Prepared: false },
-      { id: "commission-2", vehicleId: vehicle.id, brokerName: "Broker B", amount: 150, isPaid: true, cp58Required: false, cp58Prepared: false }
+      { id: "commission-2", vehicleId: vehicle.id, brokerName: "Broker B", amount: 150, isPaid: true, cp58Required: false, cp58Prepared: false },
+      { id: "commission-3", vehicleId: vehicle.id, brokerName: "Broker A", amount: 999, isPaid: false, approvalStatus: "Submitted", cp58Required: false, cp58Prepared: false }
     ];
     const paymentVouchers: PaymentVoucher[] = [
       { id: "voucher-1", vehicleId: vehicle.id, payeeName: "Driver A", amount: 80, purpose: "Pickup", status: "Approved", issuedDate: "2026-06-01" },
@@ -178,6 +179,20 @@ describe("vehicle projected profit", () => {
     expect(commissionCost).toBe(250);
     expect(pickupAllowanceCost).toBe(200);
     expect(estimatedVehicleProfit(vehicle, vehicle.refurbishmentTotal, commissionCost, pickupAllowanceCost)).toBe(4850);
+  });
+
+  it("preserves the existing commission cost while a new claim awaits approval", () => {
+    const vehicle = { ...baseVehicle, commissionTotal: 900 };
+    expect(effectiveCommissionCost(vehicle, [{
+      id: "claim-1",
+      vehicleId: vehicle.id,
+      brokerName: "Broker A",
+      amount: 1200,
+      isPaid: false,
+      approvalStatus: "Submitted",
+      cp58Required: false,
+      cp58Prepared: false
+    }])).toBe(900);
   });
 });
 

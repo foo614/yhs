@@ -68,6 +68,7 @@ public static partial class AutoCountExcel
         var selectedDailySpends = input.DailySpends
             .Where(spend => InPeriod(spend.DueDate, input.From, input.To)).ToList();
         var selectedBrokerCommissions = input.BrokerCommissions
+            .Where(BrokerCommissionClaimRules.IsFinanciallyEffective)
             .Where(commission => InPeriod(EffectiveDate(null, sourceVehicles, commission.VehicleId), input.From, input.To)).ToList();
         var selectedDebtRecoveries = input.DebtRecoveries
             .Where(debt => InPeriod(EffectiveDate(Present(debt.FollowUpDate), sourceVehicles, debt.VehicleId), input.From, input.To)).ToList();
@@ -263,6 +264,8 @@ public static partial class AutoCountExcel
                 ["Discount"] = line["Discount"], ["SubTotal"] = line["Amount"], ["AccNo"] = line["AccountCode"], ["TaxCode"] = line["TaxCode"],
                 ["Transferable"] = "True", ["AddToSubTotal"] = "True", ["PrintOut"] = "True"
             };
+            if (!sales && line.TryGetValue("SupplierInvoiceNumber", out var supplierInvoiceNumber))
+                detail["FurtherDescription"] = supplierInvoiceNumber;
             rows.Add(columns.Select(column => ClipboardValue(detail.GetValueOrDefault(column, ""))).ToArray());
         }
         return new(name, rows, detailHeaderRow);

@@ -428,7 +428,12 @@ public sealed class AutoCountExportTests
             supplierInvoiceNumber: "IV-123",
             supplierInvoiceDate: new DateOnly(2026, 9, 2),
             discountVoucherReference: "DISC-10");
-        var snapshot = draft.Revision with { Lines = draft.Lines };
+        var snapshot = draft.Revision with
+        {
+            Lines = draft.Lines.Select(line => line.LineType == PurchaseInvoiceLineType.LatePaymentCharge
+                ? line with { SupplierInvoiceNumber = "LATE-456 (1)" }
+                : line).ToList()
+        };
         var invoice = draft.Invoice with
         {
             AccountingStatus = AccountingConfirmationStatus.FinanceConfirmed,
@@ -445,10 +450,16 @@ public sealed class AutoCountExportTests
         Assert.Equal(new[] { "10", "0", "0", "0", "0" }, lines.Select(line => line["Discount"]));
         Assert.All(lines, line =>
         {
-            Assert.Equal("IV-123", line["SupplierInvoiceNumber"]);
+            Assert.Equal(line["LineType"] == "LatePaymentCharge" ? "LATE-456 (1)" : "IV-123", line["SupplierInvoiceNumber"]);
             Assert.Equal("2026-09-02", line["SupplierInvoiceDate"]);
             Assert.Equal("DISC-10", line["DiscountVoucherReference"]);
         });
+        var document = Assert.Single(Rows(archive, "PasteGuide"), row => row["SourceId"] == invoice.Id.ToString());
+        var nativeRows = NativeRows(archive, document["Sheet"]);
+        var header = nativeRows.FindIndex(row => row.Count > 2 && row[0] == "ItemCode");
+        var furtherDescription = nativeRows[header].IndexOf("FurtherDescription");
+        Assert.Equal(new[] { "IV-123", "IV-123", "IV-123", "LATE-456 (1)", "IV-123" },
+            nativeRows.Skip(header + 1).Select(row => row[furtherDescription]));
         Assert.Equal("48250", Assert.Single(Rows(archive, "PurchaseInvoices"))["LineTotal"]);
     }
 

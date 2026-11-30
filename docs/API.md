@@ -210,10 +210,10 @@ All `/api/*` back-office routes require the broad `BackOffice` role policy first
 | `POST` | `/api/vehicle-catalog/models` | `Vehicles` | Add a make/model option for public filters. |
 | `PUT` | `/api/vehicle-catalog/models/{id}` | `Vehicles` | Edit or deactivate a make/model option without changing existing vehicle records. |
 | `POST` | `/api/vehicles` | `Vehicles` | Create an available vehicle intake with required non-blank `chassisNumber` and `engineNumber`, and an optional `intakeAt` timestamp. When the timestamp is omitted, the server records the current UTC time; `intakeDate` is kept in sync with the Singapore calendar date. Missing identifiers return `chassis_number_required` or `engine_number_required`. Sales-created vehicles remain pending and private; only Boss/Admin can submit approval. |
-| `POST` | `/api/vehicle-intakes` | `Vehicles` | Multipart intake with `request` JSON (including required non-blank `vehicle.chassisNumber` and `vehicle.engineNumber`, plus optional `intakeAt` timestamp), the reviewed seller NRIC image in `identityCard`, and optional reviewed VOC PDF/image in `voc`. Validates both files before writes, then atomically creates the available vehicle, seller-owned documents, optional confirmed new previous owner, and optional unpaid seller-settlement reminder. A new owner must match the vehicle owner ID and have a confirmed IC number; including the settlement requires Finance or Boss/Admin access. |
+| `POST` | `/api/vehicle-intakes` | `Vehicles` | Multipart intake with `request` JSON (including required non-blank `vehicle.chassisNumber` and `vehicle.engineNumber`, plus optional `intakeAt` timestamp), the reviewed seller NRIC image in `identityCard`, and optional reviewed VOC PDF/image in `voc`. Validates both files before writes, then atomically creates the available vehicle, seller-owned documents, optional confirmed new previous owner, and optional unpaid seller-settlement reminder. A new owner must match the vehicle owner ID and have a confirmed IC number; including the settlement requires Finance or Boss/Admin access. For a positive trailer fee, parking fee, late charge or discount on dealer intake, Boss/Admin supplies its purchase document in the same request. Several fees can reference one uploaded document. |
 | `POST` | `/api/owner-intakes/identity-card-preview` | `Vehicles` | Analyze an in-memory seller NRIC image, return editable OCR values, and return an exact existing-owner match when the normalized IC number is already recorded. The preview image is not persisted by this endpoint. |
 | `POST` | `/api/vehicle-intakes/voc-preview` | `Vehicles` | Analyze a multipart `file` VOC/car-card PDF or image before vehicle creation and return `{ result }`. Uses the configured OCR provider, quota and content validation. Does not create a vehicle, Owner, document or OCR job; quota and preview audit records remain. |
-| `PUT` | `/api/vehicles/{id}` | `Vehicles` | Update vehicle intake, chassis/engine identifiers, internal adjusted purchase cost, and public status without changing its workflow-owned status. Sales may correct price while an intake is unapproved, but only Boss/Admin may reprice approved stock. Changing the selling price always revokes management approval and public visibility in that request; Boss/Admin must approve the unchanged new price in a later action. Once any Finance receivable exists, the selling price is immutable, while unrelated vehicle details remain editable. Other approval changes require Boss/Admin, and unapproved vehicles are always private. |
+| `PUT` | `/api/vehicles/{id}` | `Vehicles` | Update vehicle intake, chassis/engine identifiers, internal adjusted purchase cost, and public status without changing its workflow-owned status. A new or changed positive trailer fee, parking fee, late charge or discount requires a linked purchase document belonging to that vehicle. A previously recorded fee without evidence can remain untouched during an unrelated edit. Sales may correct price while an intake is unapproved, but only Boss/Admin may reprice approved stock. Changing the selling price always revokes management approval and public visibility in that request; Boss/Admin must approve the unchanged new price in a later action. Once any Finance receivable exists, the selling price is immutable, while unrelated vehicle details remain editable. Other approval changes require Boss/Admin, and unapproved vehicles are always private. |
 | `GET` | `/api/vehicle-lookup` | `VehicleRead` | Plate/year/make/model/status and linked customer ID lookup for authorized workflow selectors and customer-profile hand-off. |
 | `GET` | `/api/vehicles/{id}/stock-movements` | `VehicleRead` | List stock owner, status, location, selling-price, approval, and visibility movement history with actor, timestamp, previous value, new value, and reason. |
 | `GET` | `/api/customers` | `CustomerRead` | Customer lookup/list. |
@@ -342,12 +342,12 @@ When supplied, `repairJobId` must reference a repair for the route vehicle and t
 | `POST` | `/api/loans/{id}/banks/{bankId}/submit` | `Loans` | The taken processor or Boss/Admin records a Pending bank as Submitted with a server timestamp. |
 | `POST` | `/api/loans/{id}/banks/{bankId}/approve` | `Loans` | The taken processor or Boss/Admin explicitly approves a Submitted bank with complete positive terms and its existing original bank LOU. No second upload or edited LOU is required. Final selection remains separate. |
 | `POST` | `/api/loans/{id}/banks/{bankId}/reject` | `Loans` | The taken processor or Boss/Admin rejects a Submitted bank with `rejectionReason` of 1 to 500 characters. Other bank options remain available. |
-| `POST` | `/api/loans/{id}/banks/{bankId}/select-final` | `LoanRead` | The taken processor, assigned canonical-buyer Broker, or Boss/Admin selects one Approved bank with complete terms and linked LOU. Prior selection clears atomically and the selected bank's terms become the loan's canonical terms. |
+| `POST` | `/api/loans/{id}/banks/{bankId}/select-final` | `Loans` | The assigned loan processor or Boss Admin may select an approved bank with complete terms and a linked LOU for a historical case without active versioned or reviewed files. Other cases require confirmation of the exact reviewed file through the finalize endpoint. Rejected banks do not affect eligibility. |
 | `POST` | `/api/loans/{id}/decision` | `Loans` | Record `Approved` or `Rejected` for a `Pending` loan. Approval requires a selected bank and canonical LOU terms; rejection requires a reason. The server sets decision actor/time and normalizes LOU flags. |
 | `PUT` | `/api/loans/{id}` | `LoanRead` (`BossAdmin`, `Loan`, `Sales`) | Update non-decision loan fields. Brokers may update only their owned deal fields; terminal `Rejected`/`Done` records are review-only. `Done` requires the selected Approved bank LOU, complete handoff fields, and either a valid same-loan LOU or previously accepted original Loan document as completion evidence. Edited copies are optional. Vehicle locks serialize updates and preserve server-owned decisions and canonical bank terms. |
 | `GET` | `/api/loans/{id}/document-check` | `LoanRead` | Check that a valid LOU associated with the same loan or at least one previously accepted original Loan application/customer document is present. Legacy VOC/AP/status-receipt files remain visible for compatibility but are not individual gates; edited copies remain optional. |
 | `GET` | `/api/deliveries` | `Deliveries` | List delivery schedules. |
-| `GET` | `/api/deliveries/workboard` | `Deliveries` | Return delivery rows with their server-derived stage, next action, blocker, Finance clearance, locked customer/PIC, and delivery-owned evidence. |
+| `GET` | `/api/deliveries/workboard` | `Deliveries` | Return delivery rows with their server-derived stage, next action, blocker, Finance clearance, locked customer/PIC, and delivery-owned evidence. Final selling price, loan principal, deposit, trade-in allowance and plate come from the same completed loan for the locked vehicle and buyer. Missing amounts remain null. |
 | `GET` | `/api/inspections` | `Deliveries` | List standalone inspection bookings, their four-month report expiry, stable supplier-invoice allocation reference and linked receipt, appointment-confirmation and completion-report metadata. |
 | `GET` | `/api/inspections/{id}` | `Deliveries` | Read one standalone inspection booking and its protected document metadata. |
 | `GET` | `/api/inspections/export-autocount?company=YSHengAuto` or `company=YSHengAutomotive` | `BossAdmin` | Download a read-only, company-isolated inspection workbook with one vehicle per native Purchase Invoice review sheet. Optional paired `from=YYYY-MM-DD&to=YYYY-MM-DD` filters inclusively by actual `receiptDate` (inspection service date); partial, reversed and invalid ranges are rejected. Undated same-company records remain visible only as blocked audit/guide rows, without native PI sheets. No appointment, invoice or upload date is substituted or backfilled for Receipt Date. Native PI InvoiceDate retains its existing appointment-date mapping. Preserve original receipt and manual Supplier Invoice No/D/O No; Auto uses its selected type header and Automotive leaves it blank. Incomplete paperwork remains blocked; no automatic invoice number or suffix is generated. |
@@ -385,7 +385,7 @@ When supplied, `repairJobId` must reference a repair for the route vehicle and t
 | `PUT` | `/api/leads/{id}` | `Sales` | Update lead/customer link/status. |
 | `POST` | `/api/leads/{id}/vehicle/{vehicleId}` | `Sales` | Link an available public vehicle once to a contacted FAQ budget enquiry. The lead owner or a BossAdmin can link it. |
 | `GET` | `/api/sales/workboard?agentUserId={id}` | `Sales` | Return `Sold this month` and assigned cars for the `Cars I’m Handling` view, with the current process and combined current handoff (responsible department plus next action). Sales is server-scoped to the signed-in agent; Boss/Admin may select an agent. |
-| `PUT` | `/api/sales/workboard/{vehicleId}/actual-selling-price` | `Sales` | Save a positive actual deal price up to RM10,000,000 with the authenticated actor and audit event. Boss/Admin may update any workboard vehicle, including unassigned vehicles or those assigned to another Broker; ordinary Sales may update only a vehicle currently assigned to that account. Assignment is checked again at save time. |
+| `PUT` | `/api/sales/workboard/{vehicleId}/actual-selling-price` | `Sales` | Save the actual price and optional actual deal date. The amount must be positive and at most RM10,000,000. Boss Admin can edit any listed vehicle. Brokers can edit their assigned vehicles. A later price-only update preserves the recorded deal date and seller. |
 
 Lead ownership: the first staff member who moves a lead out of `New` is recorded as the taker. After that, only the same staff member may mutate the lead; Boss/Admin retains the management override.
 
@@ -454,13 +454,31 @@ First-deploy assumptions: no pre-existing Finance V2 invoice can already have an
 | `POST` | `/api/settlement-reminders/{id}/status` | BossAdmin-only completion of open historical seller records, with expected-state guard. Completed history cannot be reopened; bank payments use their evidence-based completion endpoint. No funds are transferred or posted to AutoCount. |
 | `GET` / `POST` | `/api/daily-spends` | List/create daily spend rows. |
 | `PUT` | `/api/daily-spends/{id}` | Update daily spend row. |
-| `GET` / `POST` | `/api/broker-commissions` | List/create broker commission rows. |
-| `PUT` | `/api/broker-commissions/{id}` | Update broker commission row. |
+| `GET` | `/api/sales/commission-claims/vehicles` | List the signed-in broker's eligible vehicles with their asking and recorded deal prices. |
+| `GET` | `/api/sales/commission-claims/monthly?month=YYYY-MM` | Return the signed-in broker's deal count, basic salary and gross target bonus for the month. |
+| `GET` | `/api/broker-commissions/monthly?brokerUserId=…&month=YYYY-MM` | Finance and Boss Admin can review the same monthly figures for one broker. |
+| `GET` / `POST` | `/api/sales/commission-claims` | List the signed-in broker's claims or submit a claim for an assigned vehicle with its delivery date and requested amount. The server records the broker identity and snapshots the two prices. |
+| `GET` | `/api/broker-commissions` | Finance and Boss Admin can review the register. New entries originate in the broker claim workflow. |
+| `POST` | `/api/broker-commissions/{id}/approve` | Boss Admin approves a submitted claim. Approval makes the amount effective in financial totals. |
+| `POST` | `/api/broker-commissions/{id}/pay` | Finance or Boss Admin records payment after approval. A repeated payment action records a single payment transition. |
+| `PUT` | `/api/broker-commissions/{id}/metadata` | Finance or Boss Admin maintains the due date and CP58 flags separately from the claimed amount and approval or payment decision. |
+| `PUT` | `/api/broker-commissions/{id}` | Maintain existing legacy commission records. Historical rows retain their recorded paid state and have no inferred broker login or approval. |
 | `GET` / `POST` | `/api/debt-recoveries` | List/create debt recovery cases. |
 | `PUT` | `/api/debt-recoveries/{id}` | Update debt recovery case. |
 | `GET` / `POST` | `/api/payment-vouchers` | List/create payment vouchers. |
 | `PUT` | `/api/payment-vouchers/{id}` | Update payment voucher. |
 | `GET` | `/api/payment-vouchers/{id}/pdf` | Download the finance-controlled standard Payment Voucher PDF. Pending vouchers are marked draft; every download is audited. |
+
+Broker commission estimates use the vehicle's boss-set price and the broker grade saved on submission. Price thresholds are inclusive.
+
+| Boss-set price (RM) | Senior base (RM) | Junior base (RM) | Super Junior base (RM) |
+| --- | ---: | ---: | ---: |
+| Below 30,000 | 400 | 400 | 400 |
+| 30,000 to below 40,000 | 600 | 500 | 400 |
+| 40,000 to below 50,000 | 800 | 600 | 400 |
+| 50,000 or more | 1,000 | 600 | 400 |
+
+The per-car estimate adds a share of positive markup over the boss-set price. Senior and Junior receive 50% of that markup and Super Junior receives 30%. Monthly review counts each broker's vehicles by actual deal date. Three or more earn one RM1,700 basic salary. The gross target bonus is RM500 at five to seven sales and RM1,000 at eight or more.
 
 AutoCount workbook review:
 
@@ -606,6 +624,7 @@ Collection ageing preserves the headline formula: legacy non-Reconciled payment 
 | `GET` | `/api/admin/users` | `BossAdmin` | List staff users and roles. |
 | `POST` | `/api/admin/users` | `BossAdmin` | Create staff user. |
 | `PUT` | `/api/admin/users/{id}` | `BossAdmin` | Update staff display name. |
+| `PUT` | `/api/admin/users/{id}/broker-grade` | `BossAdmin` | Set or clear a Sales user's commission grade. Each new claim records the grade used for its per-car estimate. |
 | `PUT` | `/api/admin/users/{id}/password` | `BossAdmin` | Reset staff password. |
 | `PUT` | `/api/admin/users/{id}/status` | `BossAdmin` | Enable/disable staff user. |
 | `PUT` | `/api/admin/users/{id}/roles` | `BossAdmin` | Replace staff role assignments. |

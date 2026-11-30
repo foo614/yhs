@@ -14,6 +14,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
     public DbSet<BudgetSearch> BudgetSearches => Set<BudgetSearch>();
     public DbSet<CalendarTask> CalendarTasks => Set<CalendarTask>();
     public DbSet<BrokerDealPrice> BrokerDealPrices => Set<BrokerDealPrice>();
+    public DbSet<BrokerVehicleDeal> BrokerVehicleDeals => Set<BrokerVehicleDeal>();
     public DbSet<VehiclePhoto> VehiclePhotos => Set<VehiclePhoto>();
     public DbSet<DocumentBlob> DocumentBlobs => Set<DocumentBlob>();
     public DbSet<StockMovement> StockMovements => Set<StockMovement>();
@@ -130,6 +131,13 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
         builder.Entity<WhatsAppWorkflowEvent>().HasIndex(item => new { item.State, item.CreatedAt });
         builder.Entity<WhatsAppWorkflowEvent>().HasIndex(item => new { item.EventKind, item.SourceId, item.SourceVersion }).IsUnique();
         builder.Entity<Vehicle>().HasIndex(vehicle => vehicle.PlateNumber).IsUnique();
+        builder.Entity<BrokerVehicleDeal>().HasKey(deal => deal.VehicleId);
+        builder.Entity<BrokerVehicleDeal>().HasIndex(deal => new { deal.BrokerUserId, deal.DealDate });
+        builder.Entity<BrokerVehicleDeal>().HasOne<Vehicle>().WithMany().HasForeignKey(deal => deal.VehicleId).OnDelete(DeleteBehavior.Cascade);
+        builder.Entity<BrokerCommission>().HasIndex(commission => commission.VehicleId)
+            .HasDatabaseName("UX_BrokerCommissions_NewClaimVehicle")
+            .HasFilter("\"BrokerUserId\" IS NOT NULL")
+            .IsUnique();
         builder.Entity<LoanBankOption>().HasIndex(option => new { option.LoanApplicationId, option.BankName });
         builder.Entity<LoanBankOption>().HasIndex(option => option.LouDocumentId);
         builder.Entity<LoanBankOption>().HasOne<LoanApplication>().WithMany().HasForeignKey(option => option.LoanApplicationId).OnDelete(DeleteBehavior.Cascade);
