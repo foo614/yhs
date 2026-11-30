@@ -341,6 +341,15 @@ describe("vehicleFromCreateIntakeValues", () => {
     });
   });
 
+  it("drops dealer fees on switching to KSA and retains recorded fees on an unrelated legacy edit", () => {
+    const carro = vehicleFromCreateIntakeValues({ ...intakeValues, purchaseSource: "Carro", dealerParkingFee: 50 }, true, "vehicle-fees");
+    expect(carro.dealerParkingFee).toBe(50);
+    expect(vehicleFromCreateIntakeValues({ ...intakeValues, purchaseSource: "KSA", dealerParkingFee: 50 }, true, carro.id).dealerParkingFee).toBeNull();
+    const { dealerParkingFee, ...visibleValues } = carro;
+    expect(vehicleFromEditValues({ ...visibleValues, purchaseSource: "KSA" }, carro, true).dealerParkingFee).toBeNull();
+    expect(vehicleFromEditValues({ ...visibleValues, purchaseSource: "KSA" }, { ...carro, purchaseSource: "KSA" }, true).dealerParkingFee).toBe(dealerParkingFee);
+  });
+
   it("sends the bank debt decision while leaving payment direction and amount server-owned", () => {
     expect(settlementFromVehicleIntakeValues({
       ...intakeValues,

@@ -854,7 +854,7 @@ backOffice.MapPut("/vehicles/{id:guid}", async (Guid id, Vehicle update, AppDbCo
     if (!approvalValidation.IsValid) return Results.Json(approvalValidation, statusCode: StatusCodes.Status403Forbidden);
     update = VehicleApprovalRules.EnforceRepricingApproval(existingSnapshot, update);
     update = VehicleApprovalRules.EnforceVisibility(update);
-    var validation = VehicleRules.ValidateIntake(update);
+    var validation = VehicleRules.ValidateIntake(update, existingSnapshot);
     if (!validation.IsValid) return Results.BadRequest(validation);
     if (VehicleCatalogRules.HasSelectionChanged(existingSnapshot, update))
     {

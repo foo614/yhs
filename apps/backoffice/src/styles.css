@@ -2925,6 +2925,29 @@ button .navActionBadge .navActionBadgeUrgent {
   max-width: 100%;
 }
 
+/* Each wizard row contains one full-width column, so it needs no grid gutter. */
+.recordCreateModal .ant-pro-steps-form > .ant-row {
+  margin-inline: 0 !important;
+}
+
+.recordCreateModal .ant-pro-steps-form > .ant-row > .ant-col-24 {
+  padding-inline: 0 !important;
+}
+
+.vehicleDealerChargeRow {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  align-items: start;
+  gap: 8px 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.vehicleDealerChargeRow > .ant-form-item {
+  min-width: 0;
+}
+
 .recordCreateModal .ant-pro-steps-form-container > .ant-space {
   margin-top: 20px;
 }
