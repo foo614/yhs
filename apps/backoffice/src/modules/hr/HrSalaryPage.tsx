@@ -1,3 +1,5 @@
+import { staffAttendanceReview } from "./attendanceReview";
+import { exportAttendanceReview } from "./attendanceReviewExport";
 import { FieldHelp, fieldTooltip } from "../shared/FieldHelp";
 import { dialogWidths } from "../shared/dialogSizing";
 import { HrAttendanceWorkflow, malaysiaDate, malaysiaTime } from "./HrAttendanceWorkflow";
@@ -238,9 +240,10 @@ function personStatusTags(person: HrAttendanceDashboardPerson) {
   </Space>;
 }
 
-export function HrAttendanceDashboard({ summary, onReviewAttendance }: { summary: HrAttendanceDashboardSummary | null; onReviewAttendance?: () => void }) {
+export function HrAttendanceDashboard({ summary, staff, onReviewAttendance }: { staff?: StaffUser[]; summary: HrAttendanceDashboardSummary | null; onReviewAttendance?: () => void }) {
   const [data, setData] = useState(summary);
   const [range, setRange] = useState<"7" | "30" | "custom">("30");
+  const [staffId, setStaffId] = useState<string>();
   const [selectedDate, setSelectedDate] = useState(summary?.today ?? "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -255,12 +258,32 @@ export function HrAttendanceDashboard({ summary, onReviewAttendance }: { summary
   const days = data.days ?? [];
   const todayDay = days.find(day => day.date === data.today);
   const selectedDay = days.find(day => day.date === selectedDate) ?? todayDay ?? days.at(-1);
-  const todayPeople = todayDay?.people ?? [];
+  const todayRoster = todayDay ?? summary?.days?.find(day => day.date === data.today);
+  const todayPeople = todayRoster?.people ?? [];
   const checkedInPeople = todayPeople.filter(person => person.checkedIn);
   const leavePeople = todayPeople.filter(person => person.fullDayLeave);
   const outstationPeople = todayPeople.filter(person => person.outstation);
   const reviewPeople = todayPeople.filter(person => person.needsCheckInReview);
-  const maxMetric = Math.max(1, ...days.flatMap(day => [day.checkedIn, day.fullDayLeave, day.outstation, day.scheduledReview]));
+  const rows = staffAttendanceReview(days, staff?.filter(user => user.isActive));
+  const selectedStaff = rows.find(row => row.id === staffId) ?? rows[0];
+  const firstDate = days[0]?.date;
+  const lastDate = days.at(-1)?.date;
+
+  const downloadReview = () => {
+    if (!firstDate || !lastDate) return;
+    setError("");
+    try {
+      const workbook = exportAttendanceReview(rows, firstDate, lastDate);
+      const url = URL.createObjectURL(workbook);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `attendance-${firstDate}-to-${lastDate}.xml`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (cause) {
+      setError(humanizeApiError(cause, "Excel export failed. Please retry."));
+    }
+  };
 
   const loadRange = async (from: string, to: string) => {
     setLoading(true);
@@ -325,14 +348,15 @@ export function HrAttendanceDashboard({ summary, onReviewAttendance }: { summary
         <div className="hrAttendanceSectionHeading">
           <div>
             <Typography.Title level={5} id="hr-attendance-trend-heading">Attendance trend / 出勤趋势</Typography.Title>
-            <Typography.Text type="secondary">Select a day to inspect the recorded people and statuses. / 选择日期查看员工和记录状态。</Typography.Text>
+            <Typography.Text type="secondary">Days with a recorded check-in. Select a staff member to review their punches. / 按有上班打卡的天数统计。选择员工查看打卡记录。</Typography.Text>
           </div>
           <Space wrap className="hrAttendanceRangeControls">
-            <Button type={range === "7" ? "primary" : "default"} loading={loading && range === "7"} onClick={() => choosePreset("7")}>7 days / 7天</Button>
-            <Button type={range === "30" ? "primary" : "default"} loading={loading && range === "30"} onClick={() => choosePreset("30")}>30 days / 30天</Button>
-            <Button type={range === "custom" ? "primary" : "default"} onClick={() => setRange("custom")}>Custom / 自定义</Button>
+            <Button disabled={loading} type={range === "7" ? "primary" : "default"} loading={loading && range === "7"} onClick={() => choosePreset("7")}>7 days / 7天</Button>
+            <Button disabled={loading} type={range === "30" ? "primary" : "default"} loading={loading && range === "30"} onClick={() => choosePreset("30")}>30 days / 30天</Button>
+            <Button disabled={loading} type={range === "custom" ? "primary" : "default"} onClick={() => setRange("custom")}>Custom / 自定义</Button>
             {range === "custom" && <DatePicker.RangePicker
               allowClear={false}
+              disabled={loading}
               disabledDate={date => date.isAfter(dayjs(data.today), "day")}
               onChange={values => {
                 if (!values?.[0] || !values[1]) return;
@@ -344,22 +368,32 @@ export function HrAttendanceDashboard({ summary, onReviewAttendance }: { summary
             />}
           </Space>
         </div>
-        <div className="hrAttendanceLegend" aria-label="Trend legend">
-          <span><i className="checkedIn" />Checked in / 已打卡</span><span><i className="leave" />Full-day leave / 全天休假</span><span><i className="outstation" />Outstation / 外勤</span><span><i className="review" />Review / 待核对</span>
+        <div className="hrAttendanceSectionHeading">
+          <strong>{firstDate} – {lastDate}</strong>
+          {staff && <Button disabled={loading || !firstDate || !rows.length} onClick={downloadReview}>Export Excel / 导出 Excel</Button>}
         </div>
-        <div className="hrAttendanceTrend" role="list" aria-label="Daily attendance trend">
-          {days.map(day => <button key={day.date} type="button" className={day.date === selectedDay?.date ? "isSelected" : ""} onClick={() => setSelectedDate(day.date)} aria-label={`${day.date}: ${day.checkedIn} checked in, ${day.fullDayLeave} leave, ${day.outstation} outstation, ${day.scheduledReview} review`}>
-            <span className="hrAttendanceBars" aria-hidden="true">
-              {(["checkedIn", "fullDayLeave", "outstation", "scheduledReview"] as const).map(metric => <i key={metric} className={metric} style={{ height: `${Math.max(day[metric] ? 8 : 0, day[metric] / maxMetric * 100)}%` }} />)}
-            </span>
-            <span>{dayjs(day.date).format(days.length > 31 ? "DD/MM" : "DD MMM")}</span>
+        {rows.length === 0 && <Empty description="No staff attendance records / 暂无员工打卡记录" />}
+        <div className="hrStaffChart">
+          {rows.map(row => <button type="button" key={row.id} aria-pressed={selectedStaff?.id === row.id} onClick={() => setStaffId(row.id)}>
+            <strong>{row.name}</strong><span>{row.attended} {row.attended === 1 ? "day" : "days"} / 天</span>
+            <i aria-hidden="true"><i style={{ width: `${100 * row.attended / Math.max(1, days.length)}%` }} /></i>
           </button>)}
         </div>
+        {selectedStaff && <div>
+          <Typography.Title level={5}>{selectedStaff.name} · Daily records / 每日记录</Typography.Title>
+          {selectedStaff.records.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No records in this period / 此期间无记录" />}
+          <div className="hrAttendanceRoster">{selectedStaff.records.map(({date, person}) => <article key={date}>
+            <div><strong>{dayjs(date).format("ddd, DD MMM YYYY")}</strong>{personStatusTags(person)}</div>
+            <dl><div><dt>First check-in / 首次上班打卡</dt><dd>{malaysiaTime(person.firstCheckInAt)}</dd></div>
+            <div><dt>Last check-out / 最后下班打卡</dt><dd>{person.checkedIn && !person.lastCheckOutAt ? "No check-out recorded / 无下班打卡" : malaysiaTime(person.lastCheckOutAt)}</dd></div></dl>
+          </article>)}</div>
+        </div>}
       </section>
 
       <section className="hrAttendanceDayPanel" aria-labelledby="hr-attendance-day-heading">
         <div className="hrAttendanceSectionHeading">
           <div><Typography.Title level={5} id="hr-attendance-day-heading">Selected day / 所选日期</Typography.Title><Typography.Text type="secondary">{selectedDay ? dayjs(selectedDay.date).format("dddd, DD MMM YYYY") : "-"}</Typography.Text></div>
+          <Select aria-label="Select roster date" value={selectedDay?.date} onChange={setSelectedDate} options={days.map(day => ({value: day.date, label: day.date}))} />
           {selectedDay && <Space wrap><Tag color="green">{selectedDay.checkedIn} checked in</Tag><Tag color="gold">{selectedDay.fullDayLeave} leave</Tag><Tag color="blue">{selectedDay.outstation} outstation</Tag><Tag color="red">{selectedDay.scheduledReview} review</Tag></Space>}
         </div>
         {!selectedDay || selectedDay.people.length === 0
@@ -1510,7 +1544,7 @@ export function HrSalaryPage({
           {
             key: "overview",
             label: "Attendance Dashboard / 打卡概览",
-            children: <HrAttendanceDashboard summary={attendanceDashboard} onReviewAttendance={() => setActiveTab("attendance")} />
+            children: <HrAttendanceDashboard staff={isHrManager ? staffUsers : undefined} summary={attendanceDashboard} onReviewAttendance={() => setActiveTab("attendance")} />
           }
   ];
 
