@@ -1,3 +1,4 @@
+import { staffAttendanceReview } from "./attendanceReview";
 import { malaysiaDate, malaysiaInput, malaysiaUtc } from "./HrAttendanceWorkflow";
 import { payrollActions, HrStatutorySummary } from "./HrPayrollReview";
 import type { CurrentUser, HrPayslip } from "../../api";
@@ -185,6 +186,17 @@ describe("HR attendance dashboard", () => {
       ]
     }]
   } satisfies HrAttendanceDashboardSummary;
+
+  it("counts checked-in dates per staff ID and keeps zero-attendance staff in the review", () => {
+    const today = populatedSummary.days[0];
+    const earlier = { ...today, date: "2026-11-22", people: [today.people[0]] };
+    const rows = staffAttendanceReview([earlier, today], [{ id: "no-records", displayName: "Alicia Tan" }]);
+    expect(rows.map(row => [row.id, row.attended])).toEqual([
+      ["staff-1", 2], ["no-records", 0], ["staff-2", 0], ["staff-3", 0], ["staff-4", 0]
+    ]);
+    expect(rows[0].records.map(record => record.date)).toEqual([today.date, earlier.date]);
+    expect(rows[1].records).toEqual([]);
+  });
 
   it("shows real people for today's four operational states and puts review before trend", () => {
     const markup = renderToStaticMarkup(createElement(HrAttendanceDashboard, { summary: populatedSummary }));

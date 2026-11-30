@@ -209,80 +209,41 @@
   min-width: 0;
 }
 
-.hrAttendanceLegend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  margin: 18px 0 10px;
-  color: rgba(0, 0, 0, .65);
-  font-size: 12px;
-}
-
-.hrAttendanceLegend span {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.hrAttendanceLegend i {
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  background: #0b705c;
-}
-
-.hrAttendanceLegend i.leave,
-.hrAttendanceBars i.fullDayLeave { background: #d69e2e; }
-.hrAttendanceLegend i.outstation,
-.hrAttendanceBars i.outstation { background: #1677ff; }
-.hrAttendanceLegend i.review,
-.hrAttendanceBars i.scheduledReview { background: #c53b38; }
-
-.hrAttendanceTrend {
+.hrStaffChart {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(48px, 1fr));
   gap: 4px;
-  min-height: 0;
-  padding: 14px 4px 4px;
-  border-top: 1px solid #edf1f0;
+  margin: 12px 0 20px;
 }
 
-.hrAttendanceTrend button {
+.hrStaffChart button {
   display: grid;
-  grid-template-rows: 62px auto;
-  min-width: 0;
-  padding: 6px 4px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 12px;
+  padding: 8px 12px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
-  color: rgba(0, 0, 0, .65);
+  color: inherit;
   font: inherit;
-  font-size: 11px;
+  text-align: start;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 
-.hrAttendanceTrend button:hover,
-.hrAttendanceTrend button:focus-visible,
-.hrAttendanceTrend button.isSelected {
-  border-color: #0b705c;
+.hrStaffChart button[aria-pressed="true"], .hrStaffChart button:hover {
   background: #f0f8f5;
-  outline: none;
+  border-color: #0b705c;
 }
 
-.hrAttendanceBars {
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  gap: 2px;
-  min-height: 0;
+.hrStaffChart i {
+  grid-column: 1 / -1;
+  display: block;
+  height: 6px;
+  background: #edf1f0;
+  border-radius: 4px;
 }
 
-.hrAttendanceBars i {
-  width: 6px;
-  min-height: 0;
-  border-radius: 3px 3px 0 0;
-  background: #0b705c;
-}
+.hrStaffChart i > i { background: #0b705c; }
 
 .hrAttendanceRoster {
   display: grid;
@@ -394,17 +355,6 @@
     min-width: 0;
     white-space: normal;
     overflow-wrap: anywhere;
-  }
-
-  .hrAttendanceTrend {
-    grid-template-columns: repeat(7, minmax(0, 1fr));
-    min-height: 0;
-  }
-
-  .hrAttendanceTrend button {
-    grid-template-rows: 48px auto;
-    padding-inline: 2px;
-    font-size: 10px;
   }
 
   .hrAttendanceRoster dl {
