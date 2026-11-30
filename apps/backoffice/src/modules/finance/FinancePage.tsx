@@ -3,7 +3,7 @@ import { BusinessDialog } from "../shared/BusinessDialog";
 import { dialogWidths } from "../shared/dialogSizing";
 import { BankSettlementPanel } from "./BankSettlementPanel";
 import { formatDisplayDateTime } from "../../dateDisplay";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ProCard } from "@ant-design/pro-components";
 import { Alert, Badge, Button, Checkbox, Collapse, DatePicker, Descriptions, Dropdown, Empty, Form, Input, InputNumber, Modal, Pagination, Select, Space, Tag, Tooltip, Typography, Upload, message } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
@@ -20,6 +20,7 @@ import { SecureDocumentEvidence } from "../shared/SecureDocumentEvidence";
 import { OperationsProTable } from "../shared/OperationsProTable";
 import { newestRecordsFirst } from "../../recordDates";
 import { OwnerPurchaseInvoiceDetails } from "../vehicles/OwnerPurchaseInvoiceDetails";
+import { brokerCommissionStatus, canApproveCommissionClaim, canPayCommissionClaim, commissionBrokerKey, commissionClaimStatusColor, filterCommissionClaims, isCommissionUnpaid } from "../leads/commissionClaims";
 import { formatMoney, formatMoneyInput, parseMoneyInput } from "../../money";
 import { settlementTotals } from "../../settlements";
 import {
@@ -49,12 +50,17 @@ import {
   getDeliveryAccountingCharges,
   getDeliveryInvoiceUpdateRequests,
   getPurchaseInvoicesStrict,
+  approveBrokerCommission,
+  getBrokerCommissionMonthly,
   getSalesAgents,
   getVehicleDocumentsStrict,
   humanizeApiError,
+  payBrokerCommission,
+  updateBrokerCommissionMetadata,
   paymentVoucherPdfUrl,
   resolveDeliveryInvoiceUpdate,
   type BrokerCommission,
+  type CommissionMonthlySummary,
   type CashHandover,
   type CashHandoverPaymentLookup,
   type FinanceRegisterKey,
@@ -99,6 +105,16 @@ export function settlementMatchesDashboardAttention(settlement: Pick<SettlementR
   if (attention === "open") return !settlement.isPaid;
   if (attention === "due") return !settlement.isPaid && settlement.deadline <= today;
   return true;
+}
+
+function commissionPriceDifference(row: Pick<BrokerCommission, "bossSellingPrice" | "actualDealPrice">) {
+  return row.bossSellingPrice != null && row.actualDealPrice != null
+    ? row.actualDealPrice - row.bossSellingPrice
+    : null;
+}
+
+function formatOptionalCommissionMoney(value: number | null | undefined) {
+  return value == null ? "—" : formatMoney(value);
 }
 
 export function financeInvoiceVehicleDefaults(vehicle: Pick<VehicleLookup, "sellingPrice" | "additionalCharges">) {
@@ -426,7 +442,6 @@ export function FinancePage({
   onUpdateSettlementStatus,
   onCreateDailySpend,
   onUpdateDailySpend,
-  onCreateBrokerCommission,
   onUpdateBrokerCommission,
   onCreateDebtRecovery,
   onUpdateDebtRecovery,
@@ -490,7 +505,6 @@ export function FinancePage({
   onUpdateSettlementStatus: (settlement: SettlementStatusInput) => Promise<void>;
   onCreateDailySpend: (spend: DailySpend) => void;
   onUpdateDailySpend: (spend: DailySpend) => void;
-  onCreateBrokerCommission: (commission: BrokerCommission) => void;
   onUpdateBrokerCommission: (commission: BrokerCommission) => void;
   onCreateDebtRecovery: (debt: DebtRecoveryCase) => void;
   onUpdateDebtRecovery: (debt: DebtRecoveryCase) => void;
@@ -516,11 +530,11 @@ export function FinancePage({
   const [uploadPaymentId, setUploadPaymentId] = useState(payments[0]?.id ?? "");
   const [editPaymentId, setEditPaymentId] = useState(payments[0]?.id ?? "");
   const [editDailySpendId, setEditDailySpendId] = useState(dailySpends[0]?.id ?? "");
-  const [editBrokerCommissionId, setEditBrokerCommissionId] = useState(brokerCommissions[0]?.id ?? "");
+  const [editBrokerCommissionId, setEditBrokerCommissionId] = useState("");
   const [editDebtRecoveryId, setEditDebtRecoveryId] = useState(debtRecoveries[0]?.id ?? "");
   const [editPaymentVoucherId, setEditPaymentVoucherId] = useState(paymentVouchers[0]?.id ?? "");
-  const [financeEditorOpen, setFinanceEditorOpen] = useState<"payment" | "settlement" | "dailySpend" | "brokerCommission" | "debtRecovery" | "paymentVoucher" | null>(null);
-  const [financeCreateOpen, setFinanceCreateOpen] = useState<"payment" | "settlement" | "dailySpend" | "brokerCommission" | "debtRecovery" | "paymentVoucher" | null>(null);
+  const [financeEditorOpen, setFinanceEditorOpen] = useState<"payment" | "settlement" | "dailySpend" | "brokerCommission" | "brokerCommissionClaim" | "debtRecovery" | "paymentVoucher" | null>(null);
+  const [financeCreateOpen, setFinanceCreateOpen] = useState<"payment" | "settlement" | "dailySpend" | "debtRecovery" | "paymentVoucher" | null>(null);
   const [financeTab, setFinanceTab] = useState(() => financeTabFromLocation(canManageFinance));
   const [collectionAgeingSearch, setCollectionAgeingSearch] = useState(() => typeof window === "undefined" ? "" : window.location.search);
   const [cashCustodyFocusCollectionId, setCashCustodyFocusCollectionId] = useState(() => cashCollectionIdFromLocation());
@@ -528,6 +542,11 @@ export function FinancePage({
   const [financeKeyword, setFinanceKeyword] = useState("");
   const [financeFieldFilters, setFinanceFieldFilters] = useState<Record<string, unknown>>({});
   const [financeStatus, setFinanceStatus] = useState<string>();
+  const [commissionMonth, setCommissionMonth] = useState<string>();
+  const [commissionBroker, setCommissionBroker] = useState<string>();
+  const [commissionMonthlySummary, setCommissionMonthlySummary] = useState<CommissionMonthlySummary | null>(null);
+  const [commissionMonthlyLoading, setCommissionMonthlyLoading] = useState(false);
+  const [commissionMonthlyError, setCommissionMonthlyError] = useState<string>();
   const [financePage, setFinancePage] = useState(1);
   const [financePageSize, setFinancePageSize] = useState(FINANCE_LIST_PAGE_SIZE);
   const [purchaseInvoiceFieldFilters, setPurchaseInvoiceFieldFilters] = useState<Record<string, unknown>>({});
@@ -605,7 +624,8 @@ export function FinancePage({
   const selectedCollectionPayment = payments.find((payment) => payment.id === collectionPaymentId);
   const selectedV2DetailsPayment = payments.find((payment) => payment.id === v2DetailsPaymentId);
   const selectedEditDailySpend = dailySpends.find((spend) => spend.id === editDailySpendId) ?? dailySpends[0];
-  const selectedEditBrokerCommission = brokerCommissions.find((commission) => commission.id === editBrokerCommissionId) ?? brokerCommissions[0];
+  const legacyBrokerCommissions = useMemo(() => brokerCommissions.filter((commission) => !commission.approvalStatus), [brokerCommissions]);
+  const selectedEditBrokerCommission = brokerCommissions.find((commission) => commission.id === editBrokerCommissionId);
   const selectedEditDebtRecovery = debtRecoveries.find((debt) => debt.id === editDebtRecoveryId) ?? debtRecoveries[0];
   const selectedEditPaymentVoucher = paymentVouchers.find((voucher) => voucher.id === editPaymentVoucherId) ?? paymentVouchers[0];
   const selectedPurchaseInvoiceDetails = purchaseInvoices.find((invoice) => invoice.id === purchaseInvoiceDetailsId);
@@ -655,6 +675,27 @@ export function FinancePage({
       .then(setSalesAgents)
       .catch((error) => message.error(humanizeApiError(error, "Unable to load brokers.")));
   }, []);
+
+  const selectedCommissionBrokerUserId = commissionBroker?.startsWith("user:") ? commissionBroker.slice("user:".length) : undefined;
+  const commissionSummaryMonth = commissionMonth ?? singaporeTodayIsoDate().slice(0, 7);
+  useEffect(() => {
+    if (!canManageFinance || !selectedCommissionBrokerUserId) {
+      setCommissionMonthlySummary(null);
+      setCommissionMonthlyError(undefined);
+      setCommissionMonthlyLoading(false);
+      return;
+    }
+    let active = true;
+    setCommissionMonthlySummary(null);
+    setCommissionMonthlyError(undefined);
+    setCommissionMonthlyLoading(true);
+    void getBrokerCommissionMonthly(selectedCommissionBrokerUserId, commissionSummaryMonth).then(summary => {
+      if (active) { setCommissionMonthlySummary(summary); setCommissionMonthlyError(undefined); }
+    }).catch(error => {
+      if (active) setCommissionMonthlyError(humanizeApiError(error, "Monthly broker salary could not be loaded. / 无法读取经纪人月度底薪。"));
+    }).finally(() => { if (active) setCommissionMonthlyLoading(false); });
+    return () => { active = false; };
+  }, [canManageFinance, commissionSummaryMonth, selectedCommissionBrokerUserId]);
 
   const reloadDeliveryAccountingCharges = useCallback(async () => {
     if (!canManageFinance) { setDeliveryAccountingLoad({ loading: false, error: null }); return; }
@@ -748,6 +789,8 @@ export function FinancePage({
     setFinanceKeyword("");
     setFinanceFieldFilters({});
     setFinanceStatus(undefined);
+    setCommissionMonth(undefined);
+    setCommissionBroker(undefined);
     setFinancePage(1);
     setPurchaseInvoiceFieldFilters({});
     setPurchaseInvoicePage(1);
@@ -772,12 +815,6 @@ export function FinancePage({
       setEditDailySpendId(dailySpends[0].id);
     }
   }, [editDailySpendId, dailySpends]);
-
-  useEffect(() => {
-    if (!editBrokerCommissionId && brokerCommissions[0]?.id) {
-      setEditBrokerCommissionId(brokerCommissions[0].id);
-    }
-  }, [editBrokerCommissionId, brokerCommissions]);
 
   useEffect(() => {
     if (!editDebtRecoveryId && debtRecoveries[0]?.id) {
@@ -835,8 +872,9 @@ export function FinancePage({
   };
 
   const selectBrokerCommission = (commissionId: string) => {
+    const commission = brokerCommissions.find((item) => item.id === commissionId);
     setEditBrokerCommissionId(commissionId);
-    setFinanceEditorOpen("brokerCommission");
+    setFinanceEditorOpen(commission?.approvalStatus ? "brokerCommissionClaim" : "brokerCommission");
   };
 
   const selectDebtRecovery = (debtId: string) => {
@@ -1246,11 +1284,34 @@ export function FinancePage({
   const renderCommissionActions = (commission: BrokerCommission) => (
     <Space className="tableActionGroup" wrap size={6}>
       <Button size="small" type="primary" onClick={() => selectBrokerCommission(commission.id)}>Details</Button>
-      <Button size="small" onClick={() => void runLegacyMutation("brokerCommissions", `commission-${commission.id}`, () => onUpdateBrokerCommission({ ...commission, isPaid: true }))} disabled={commission.isPaid || legacySaving || registerBlocked("brokerCommissions")}>Mark paid</Button>
-      <Tooltip title="Record that the Malaysian commission tax form has been prepared">
-        <span><Button size="small" onClick={() => void runLegacyMutation("brokerCommissions", `commission-${commission.id}`, () => onUpdateBrokerCommission({ ...commission, cp58Required: true, cp58Prepared: true }))} disabled={!commission.cp58Required || commission.cp58Prepared || legacySaving || registerBlocked("brokerCommissions")}>Mark CP58 prepared</Button></span>
-      </Tooltip>
-      <Button size="small" onClick={() => void runLegacyMutation("brokerCommissions", `commission-${commission.id}`, () => onUpdateBrokerCommission({ ...commission, isPaid: false }))} disabled={!commission.isPaid || legacySaving || registerBlocked("brokerCommissions")}>Reopen</Button>
+      {commission.approvalStatus ? <>
+        {canApproveCommissionClaim(commission.approvalStatus, canApproveManagementReview) && <Button size="small" onClick={() => Modal.confirm({
+          centered: true,
+          width: dialogWidths.compact,
+          rootClassName: "financeOverlay",
+          title: "Approve commission claim? / 批准佣金申报？",
+          content: `${plateFor(vehicles, commission.vehicleId)} · ${formatMoney(commission.amount)}`,
+          okText: "Approve / 批准",
+          cancelText: "Cancel / 取消",
+          onOk: () => runLegacyMutation("brokerCommissions", `commission-approve-${commission.id}`, async () => { await approveBrokerCommission(commission.id); }, () => { void onRetryRegister?.("brokerCommissions"); })
+        })}>Approve / 批准</Button>}
+        {canPayCommissionClaim(commission.approvalStatus, canManageFinance) && <Button size="small" onClick={() => Modal.confirm({
+          centered: true,
+          width: dialogWidths.compact,
+          rootClassName: "financeOverlay",
+          title: "Record commission payment? / 记录佣金付款？",
+          content: `${plateFor(vehicles, commission.vehicleId)} · ${formatMoney(commission.amount)}. This marks the approved claim as paid.`,
+          okText: "Record paid / 记录已付款",
+          cancelText: "Cancel / 取消",
+          onOk: () => runLegacyMutation("brokerCommissions", `commission-pay-${commission.id}`, async () => { await payBrokerCommission(commission.id); }, () => { void onRetryRegister?.("brokerCommissions"); })
+        })}>Record paid / 记录付款</Button>}
+      </> : <>
+        <Button size="small" onClick={() => void runLegacyMutation("brokerCommissions", `commission-${commission.id}`, () => onUpdateBrokerCommission({ ...commission, isPaid: true }))} disabled={commission.isPaid || legacySaving || registerBlocked("brokerCommissions")}>Mark paid</Button>
+        <Tooltip title="Record that the Malaysian commission tax form has been prepared">
+          <span><Button size="small" onClick={() => void runLegacyMutation("brokerCommissions", `commission-${commission.id}`, () => onUpdateBrokerCommission({ ...commission, isPaid: commission.isPaid, cp58Required: true, cp58Prepared: true }))} disabled={!commission.cp58Required || commission.cp58Prepared || legacySaving || registerBlocked("brokerCommissions")}>Mark CP58 prepared</Button></span>
+        </Tooltip>
+        <Button size="small" onClick={() => void runLegacyMutation("brokerCommissions", `commission-${commission.id}`, () => onUpdateBrokerCommission({ ...commission, isPaid: false }))} disabled={!commission.isPaid || legacySaving || registerBlocked("brokerCommissions")}>Reopen</Button>
+      </>}
     </Space>
   );
 
@@ -1375,9 +1436,14 @@ export function FinancePage({
     },
     { title: "Car Plate / 车牌", width: 120, dataIndex: "vehicleId", render: (vehicleId) => plateFor(vehicles, vehicleId) },
     { title: "Broker / 经纪人", dataIndex: "brokerName" },
+    { title: "Delivery date / 交车日期", width: 150, dataIndex: "deliveryDate", render: (value) => value ? dayjs(value).format("DD MMM YYYY") : "—" },
+    { title: "Deal date / 成交日期", width: 150, dataIndex: "dealDate", render: (value) => value ? dayjs(value).format("DD MMM YYYY") : "—" },
+    { title: "Boss selling / 老板售价", width: 150, dataIndex: "bossSellingPrice", render: (value) => formatMoney(value) },
+    { title: "Actual deal / 实际成交价", width: 150, dataIndex: "actualDealPrice", render: (value) => formatMoney(value) },
+    { title: "Actual − boss / 实际减老板", width: 160, render: (_, row) => formatOptionalCommissionMoney(commissionPriceDifference(row)) },
     { title: "Due Date / 到期日", width: 150, dataIndex: "dueDate", render: (_, row) => row.dueDate ? dayjs(row.dueDate).format("DD MMM YYYY") : row.isPaid ? "—" : <Tag color="gold">Date required</Tag> },
     { title: "Commission / 佣金", width: 170, dataIndex: "amount", render: (value) => formatMoney(value) },
-    { title: "Status / 状态", dataIndex: "isPaid", render: (isPaid) => <Tag color={isPaid ? "green" : "orange"}>{isPaid ? "Paid" : "Unpaid"}</Tag> },
+    { title: "Status / 状态", render: (_, row) => <Tag color={row.approvalStatus ? commissionClaimStatusColor(row.approvalStatus) : row.isPaid ? "green" : "orange"}>{brokerCommissionStatus(row)}</Tag> },
     {
       title: "Action / 操作",
       fixed: "right",
@@ -1477,9 +1543,9 @@ export function FinancePage({
     plateFor(vehicles, settlement.vehicleId), contactFor(owners, settlement.ownerId), settlement.deadline
   ], (settlement) => settlement.isPaid ? "Paid" : "Due"), financeFieldFilters, (settlement) => ({ plate: plateFor(vehicles, settlement.vehicleId), owner: contactFor(owners, settlement.ownerId), deadline: settlement.deadline })).filter((settlement) => matchesDashboardFinanceFocus(dashboardFocus, settlement.vehicleId, settlementMatchesDashboardAttention(settlement, dashboardFocus.attention, dashboardToday)));
   const filteredDailySpends = filterFinanceRowsByFields(filterFinanceRows(newestRecordsFirst(dailySpends, record => record.dueDate), financeKeyword, financeStatus, (spend) => [spend.description, spend.dueDate], (spend) => spend.isPaid ? "Paid" : "Due"), financeFieldFilters, (spend) => ({ description: spend.description, dueDate: spend.dueDate })).filter((spend) => matchesDashboardFinanceFocus(dashboardFocus, undefined, dailySpendMatchesDashboardAttention(spend, dashboardFocus.attention, dashboardToday)));
-  const filteredBrokerCommissions = filterFinanceRowsByFields(filterFinanceRows(newestRecordsFirst(brokerCommissions, record => record.dueDate), financeKeyword, financeStatus, (commission) => [
+  const filteredBrokerCommissions = filterCommissionClaims(filterFinanceRowsByFields(filterFinanceRows(newestRecordsFirst(brokerCommissions, record => record.deliveryDate ?? record.dueDate), financeKeyword, financeStatus, (commission) => [
     plateFor(vehicles, commission.vehicleId), commission.brokerName
-  ], (commission) => commission.isPaid ? "Paid" : "Unpaid"), financeFieldFilters, (commission) => ({ plate: plateFor(vehicles, commission.vehicleId), broker: commission.brokerName })).filter((commission) => matchesDashboardFinanceFocus(dashboardFocus, commission.vehicleId));
+  ], (commission) => brokerCommissionStatus(commission)), financeFieldFilters, (commission) => ({ plate: plateFor(vehicles, commission.vehicleId), broker: commission.brokerName })).filter((commission) => matchesDashboardFinanceFocus(dashboardFocus, commission.vehicleId)), { month: commissionMonth, broker: commissionBroker });
   const filteredDebtRecoveries = filterFinanceRowsByFields(filterFinanceRows(newestRecordsFirst(debtRecoveries, record => record.followUpDate), financeKeyword, financeStatus, (debt) => [
     plateFor(vehicles, debt.vehicleId), customerLabel(customers, debt.customerId), debt.followUpDate, debt.notes
   ], (debt) => debt.status), financeFieldFilters, (debt) => ({ plate: plateFor(vehicles, debt.vehicleId), customer: customerLabel(customers, debt.customerId), followUp: debt.followUpDate })).filter((debt) => matchesDashboardFinanceFocus(dashboardFocus, debt.vehicleId, dashboardFocus.attention === "open" ? debt.status !== "Closed" : true));
@@ -1497,6 +1563,17 @@ export function FinancePage({
     (invoice) => invoice.accountingStatus === "FinanceConfirmed" ? "Confirmed" : "Draft"
   );
   const financeStatusOptions = statusOptionsForFinanceTab(financeTab);
+  const distinctCommissionBrokers = new Map(brokerCommissions.map(commission => [commissionBrokerKey(commission), commission]));
+  const commissionBrokerOptionMap = new Map(Array.from(distinctCommissionBrokers, ([value, commission]) => {
+    const agent = salesAgents.find(person => person.id === commission.brokerUserId);
+    const detail = commission.brokerUserId ? agent?.email || plateFor(vehicles, commission.vehicleId) : "Legacy / 旧记录";
+    return [value, { value, label: `${agent?.displayName || commission.brokerName} · ${detail}` }] as const;
+  }));
+  for (const agent of salesAgents.filter(person => person.roles.includes("Sales"))) {
+    const value = commissionBrokerKey({ brokerUserId: agent.id, brokerName: agent.displayName });
+    if (!commissionBrokerOptionMap.has(value)) commissionBrokerOptionMap.set(value, { value, label: `${agent.displayName} · ${agent.email}` });
+  }
+  const commissionBrokerOptions = Array.from(commissionBrokerOptionMap.values()).sort((left, right) => left.label.localeCompare(right.label));
   const searchCopy = financeSearchCopy(financeTab);
   const financeKeywordFields = financeKeywordSearchFields(financeTab);
   const activeFinanceList = financeTab === "settlements"
@@ -1510,7 +1587,7 @@ export function FinancePage({
           : financeTab === "daily"
             ? { filtered: filteredDailySpends.length, total: dailySpends.length }
             : { filtered: filteredPayments.length, total: salesInvoicePayments.length };
-  const financeFiltersActive = Boolean(financeKeyword.trim() || financeStatus || Object.values(financeFieldFilters).some((value) => String(value ?? "").trim()) || dashboardFocusActive);
+  const financeFiltersActive = Boolean(financeKeyword.trim() || financeStatus || commissionMonth || commissionBroker || Object.values(financeFieldFilters).some((value) => String(value ?? "").trim()) || dashboardFocusActive);
   const financeNativeSearch = {
     fields: [
       ...financeKeywordFields,
@@ -1576,17 +1653,42 @@ export function FinancePage({
       >
         Clear dashboard focus
       </Button>}
-      {(financeKeyword.trim() || financeStatus) && <Button
+      {(financeKeyword.trim() || financeStatus || commissionMonth || commissionBroker) && <Button
         onClick={() => {
           setFinanceKeyword("");
           setFinanceFieldFilters({});
           setFinanceStatus(undefined);
+          setCommissionMonth(undefined);
+          setCommissionBroker(undefined);
           setFinancePage(1);
         }}
       >
         Clear filters
       </Button>}
     </Space>
+    {financeTab === "commissions" && <Space wrap className="financeCommissionFilters">
+      <DatePicker
+        allowClear
+        picker="month"
+        aria-label="Filter broker commissions by deal month"
+        className="financeStatusFilter"
+        placeholder="Deal month / 成交月份"
+        value={commissionMonth ? dayjs(`${commissionMonth}-01`) : null}
+        format="MMM YYYY"
+        onChange={(value) => { setCommissionMonth(value?.format("YYYY-MM")); setFinancePage(1); }}
+      />
+      <Select
+        allowClear
+        showSearch
+        optionFilterProp="label"
+        aria-label="Filter broker commissions by broker"
+        className="financeStatusFilter"
+        options={commissionBrokerOptions}
+        placeholder="Broker / 经纪人"
+        value={commissionBroker}
+        onChange={(value) => { setCommissionBroker(value); setFinancePage(1); }}
+      />
+    </Space>}
     </>
   );
   const purchaseInvoiceFiltersActive = Boolean(String(purchaseInvoiceFieldFilters.invoiceSearch ?? "").trim() || String(purchaseInvoiceFieldFilters.status ?? "").trim());
@@ -1666,7 +1768,8 @@ export function FinancePage({
   const settlementSummary = settlementTotals(settlements);
   const settlementOutstanding = settlementSummary.toPay;
   const dailySpendOutstanding = dailySpends.filter((spend) => !spend.isPaid).reduce((sum, spend) => sum + spend.amount, 0);
-  const brokerCommissionOutstanding = brokerCommissions.filter((commission) => !commission.isPaid).reduce((sum, commission) => sum + commission.amount, 0);
+  const requestedCommissionTotal = filteredBrokerCommissions.filter(commission => commission.approvalStatus).reduce((sum, commission) => sum + commission.amount, 0);
+  const commissionBalanceDue = filteredBrokerCommissions.filter(isCommissionUnpaid).reduce((sum, commission) => sum + commission.amount, 0);
   const debtOutstanding = debtRecoveries.filter((debt) => debt.status !== "Closed").reduce((sum, debt) => sum + debt.balanceAmount, 0);
   const voucherOutstanding = paymentVouchers.filter((voucher) => voucher.status !== "Paid").reduce((sum, voucher) => sum + voucher.amount, 0);
   const activeFinanceSummary = (() => {
@@ -1685,9 +1788,9 @@ export function FinancePage({
         ];
       case "commissions":
         return [
-          { label: "Rows", value: brokerCommissions.length },
-          { label: "Unpaid", value: brokerCommissions.filter((commission) => !commission.isPaid).length },
-          { label: "Outstanding", value: formatMoney(brokerCommissionOutstanding) }
+          { label: "Rows / 条数", value: filteredBrokerCommissions.length },
+          { label: "Requested total / 申领总额", value: formatMoney(requestedCommissionTotal) },
+          { label: "Balance to pay / 待付金额", value: formatMoney(commissionBalanceDue) }
         ];
       case "debt":
         return [
@@ -2202,6 +2305,63 @@ export function FinancePage({
           <Form.Item className="formActions"><Button type="primary" htmlType="submit">Save Payment</Button></Form.Item>
         </Form>
       </ProCard>}
+      <Modal
+        centered
+        width={dialogWidths.form}
+        mask={{ closable: false }}
+        title="Broker commission claim / 经纪人佣金申报"
+        open={financeEditorOpen === "brokerCommissionClaim" && Boolean(selectedEditBrokerCommission?.approvalStatus)}
+        onCancel={() => setFinanceEditorOpen(null)}
+        footer={<div className="financeFormFooter"><Button type="primary" form="brokerCommissionClaimMetadata" htmlType="submit" loading={legacySaving}>Save metadata / 保存资料</Button></div>}
+        destroyOnClose
+      >
+        {selectedEditBrokerCommission?.approvalStatus && <Descriptions column={{ xs: 1, sm: 2 }} bordered size="small">
+          <Descriptions.Item label="Broker / 经纪人">{selectedEditBrokerCommission.brokerName || "—"}</Descriptions.Item>
+          <Descriptions.Item label="Vehicle / 车辆">{plateFor(vehicles, selectedEditBrokerCommission.vehicleId)}</Descriptions.Item>
+          <Descriptions.Item label="Delivery date / 交车日期">{selectedEditBrokerCommission.deliveryDate ? dayjs(selectedEditBrokerCommission.deliveryDate).format("DD MMM YYYY") : "—"}</Descriptions.Item>
+          <Descriptions.Item label="Deal date / 成交日期">{selectedEditBrokerCommission.dealDate ? dayjs(selectedEditBrokerCommission.dealDate).format("DD MMM YYYY") : "Not recorded / 未记录"}</Descriptions.Item>
+          <Descriptions.Item label="Status / 状态"><Tag color={commissionClaimStatusColor(selectedEditBrokerCommission.approvalStatus)}>{brokerCommissionStatus(selectedEditBrokerCommission)}</Tag></Descriptions.Item>
+          <Descriptions.Item label="Boss selling price / 老板售价">{selectedEditBrokerCommission.bossSellingPrice == null ? "—" : formatMoney(selectedEditBrokerCommission.bossSellingPrice)}</Descriptions.Item>
+          <Descriptions.Item label="Actual deal price / 实际成交价">{selectedEditBrokerCommission.actualDealPrice == null ? "—" : formatMoney(selectedEditBrokerCommission.actualDealPrice)}</Descriptions.Item>
+          <Descriptions.Item label="Actual − boss / 实际减老板">{formatOptionalCommissionMoney(commissionPriceDifference(selectedEditBrokerCommission))}</Descriptions.Item>
+          <Descriptions.Item label="Requested commission / 申请佣金">{formatMoney(selectedEditBrokerCommission.amount)}</Descriptions.Item>
+          {selectedEditBrokerCommission.commissionEstimate && <Descriptions.Item label="Commission estimate / 佣金估算">
+            {selectedEditBrokerCommission.commissionEstimate.grade ?? "Grade not set / 尚未设置等级"} · base {formatOptionalCommissionMoney(selectedEditBrokerCommission.commissionEstimate.baseCommission)} · car markup {formatOptionalCommissionMoney(selectedEditBrokerCommission.commissionEstimate.markupAmount)} · markup commission {formatOptionalCommissionMoney(selectedEditBrokerCommission.commissionEstimate.markupCommission)} · suggested {formatOptionalCommissionMoney(selectedEditBrokerCommission.commissionEstimate.total)}
+          </Descriptions.Item>}
+          {selectedEditBrokerCommission.approvedBy && <Descriptions.Item label="Approved by / 批准人">{selectedEditBrokerCommission.approvedBy}</Descriptions.Item>}
+          {selectedEditBrokerCommission.paidBy && <Descriptions.Item label="Paid by / 付款记录人">{selectedEditBrokerCommission.paidBy}</Descriptions.Item>}
+        </Descriptions>}
+        {selectedEditBrokerCommission?.approvalStatus && <Form<{ dueDate?: Dayjs | null; cp58Required: boolean; cp58Prepared: boolean }>
+          id="brokerCommissionClaimMetadata"
+          key={selectedEditBrokerCommission.id}
+          layout="vertical"
+          className="modalForm"
+          initialValues={{
+            dueDate: selectedEditBrokerCommission.dueDate ? dayjs(selectedEditBrokerCommission.dueDate) : null,
+            cp58Required: selectedEditBrokerCommission.cp58Required,
+            cp58Prepared: selectedEditBrokerCommission.cp58Prepared
+          }}
+          onFinish={(values) => {
+            void runLegacyMutation("brokerCommissions", `commission-metadata-${selectedEditBrokerCommission.id}`, async () => {
+              await updateBrokerCommissionMetadata(selectedEditBrokerCommission.id, {
+                dueDate: values.dueDate?.format("YYYY-MM-DD") ?? null,
+                cp58Required: values.cp58Required,
+                cp58Prepared: values.cp58Prepared
+              });
+            }, () => {
+              message.success("Commission details saved / 佣金资料已保存");
+              setFinanceEditorOpen(null);
+              void onRetryRegister?.("brokerCommissions");
+            });
+          }}
+        >
+          <Form.Item name="dueDate" label="Due date / 到期日" tooltip={fieldTooltip("Optional reminder date for the approved commission claim. / 已批准佣金申报的可选提醒日期。", "Due date guidance / 到期日说明")}><DatePicker className="fullWidth" format="DD MMM YYYY" /></Form.Item>
+          <Space wrap>
+            <Form.Item name="cp58Required" label="CP58 required / 需要CP58" tooltip={fieldTooltip("Mark this when the Malaysian commission tax form is required. / 需要马来西亚佣金税表时勾选。", "CP58 required guidance / CP58说明")} valuePropName="checked"><Checkbox /></Form.Item>
+            <Form.Item name="cp58Prepared" label="CP58 prepared / CP58已准备" tooltip={fieldTooltip("Only mark prepared after the CP58 form is ready. / CP58表格准备好后才勾选。", "CP58 prepared guidance / CP58已准备说明")} valuePropName="checked"><Checkbox /></Form.Item>
+          </Space>
+        </Form>}
+      </Modal>
       <BusinessDialog mask={{ closable: false }}
         footer={<div className="financeFormFooter"><Button form="financePaymentEdit" type="primary" htmlType="submit" loading={legacySaving} disabled={!selectedEditPayment || Boolean(paymentLoadError || paymentRefreshing)}>Update Payment</Button></div>}
         title={<>Payment Details / 收款详情<FieldHelp label="Recorded payment guidance">{"Recorded sale amounts are read-only"}<br />{"Workflow and document references may be corrected here. The approved selling price and stored invoice terms cannot be rewritten."}</FieldHelp></>}
@@ -2265,10 +2425,19 @@ export function FinancePage({
       {financeTab === "commissions" && <ProCard
         id="broker-commission-list-card"
         title="Broker Commission / 经纪人佣金"
-        extra={<Button type="primary" disabled={registerBlocked("brokerCommissions")} onClick={() => setFinanceCreateOpen("brokerCommission")}>New Commission</Button>}
       >
         <Space direction="vertical" size={12} className="fullWidth">
           {financeFilters}
+          {commissionBroker?.startsWith("user:") && <Alert
+            type={commissionMonthlyError ? "warning" : "info"}
+            showIcon
+            message={`Monthly salary view / 月度底薪查看 · ${dayjs(`${commissionSummaryMonth}-01`).format("MMM YYYY")} · Deal month / 成交月份`}
+            description={commissionMonthlyLoading
+              ? "Loading salary summary… / 正在读取底薪摘要…"
+              : commissionMonthlyError ?? (commissionMonthlySummary
+                ? `Sold cars / 已成交车辆: ${commissionMonthlySummary.soldCount} · Basic salary / 底薪: ${formatMoney(commissionMonthlySummary.basicSalary)} · Target bonus / 目标奖金: ${formatMoney(commissionMonthlySummary.targetBonus)}`
+                : "No salary summary for this month. / 本月没有底薪摘要。")}
+          />}
           <div className="mobileRecordList">
             {!registerLoadState?.brokerCommissions?.error && !registerLoadState?.brokerCommissions?.loading && filteredBrokerCommissions.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={brokerCommissionEmptyText} />}
             {visibleBrokerCommissions.map((commission) => (
@@ -2278,11 +2447,16 @@ export function FinancePage({
                     <Typography.Text className="mobileRecordEyebrow">Broker / 经纪人</Typography.Text>
                     <Typography.Title level={5}>{commission.brokerName}</Typography.Title>
                   </div>
-                  <Tag color={commission.isPaid ? "green" : "orange"}>{commission.isPaid ? "Paid" : "Unpaid"}</Tag>
+                  <Tag color={commission.approvalStatus ? commissionClaimStatusColor(commission.approvalStatus) : commission.isPaid ? "green" : "orange"}>{brokerCommissionStatus(commission)}</Tag>
                 </div>
                 <div className="mobileRecordMeta">
                   <span><small>Car Plate / 车牌</small><strong>{plateFor(vehicles, commission.vehicleId)}</strong></span>
                   <span><small>Commission / 佣金</small><strong>{formatMoney(commission.amount)}</strong></span>
+                  {commission.approvalStatus && <span><small>Delivery / 交车</small><strong>{commission.deliveryDate ? dayjs(commission.deliveryDate).format("DD MMM YYYY") : "—"}</strong></span>}
+                  {commission.approvalStatus && <span><small>Deal date / 成交日期</small><strong>{commission.dealDate ? dayjs(commission.dealDate).format("DD MMM YYYY") : "Not recorded"}</strong></span>}
+                  {commission.approvalStatus && <span><small>Actual deal / 实际成交价</small><strong>{commission.actualDealPrice == null ? "—" : formatMoney(commission.actualDealPrice)}</strong></span>}
+                  {commission.approvalStatus && <span><small>Actual − boss / 实际减老板</small><strong>{formatOptionalCommissionMoney(commissionPriceDifference(commission))}</strong></span>}
+                  {commission.approvalStatus && commission.commissionEstimate && <span><small>Suggested commission / 建议佣金</small><strong>{formatOptionalCommissionMoney(commission.commissionEstimate.total)}</strong></span>}
                   <span><small>Due Date / 到期日</small><strong>{commission.dueDate ? dayjs(commission.dueDate).format("DD MMM YYYY") : commission.isPaid ? "—" : "Date required"}</strong></span>
                 </div>
                 <div className="mobileRecordFooter">
@@ -2296,51 +2470,13 @@ export function FinancePage({
             <Pagination className="mobileRecordPagination" current={brokerCommissionPage} pageSize={financePageSize} total={filteredBrokerCommissions.length} showSizeChanger pageSizeOptions={[10, 20, 30, 50, 100]} onChange={(page, size) => { setFinancePage(size === financePageSize ? page : 1); setFinancePageSize(size); }} />
           </div>
           <OperationsProTable className="desktopDataTable nativeSearchDesktopOnly" rowKey="id" columns={brokerCommissionColumns} dataSource={filteredBrokerCommissions} nativeSearch={financeNativeSearch} pagination={tablePagination(filteredBrokerCommissions.length, brokerCommissionPage, setFinancePage, financePageSize, setFinancePageSize)} scroll={{ x: 1040 }} locale={{ emptyText: brokerCommissionEmptyText }} />
-          <Modal centered mask={{ closable: false }}
-        rootClassName="financeOverlay"
-            title="New Broker Commission / 新增经纪人佣金"
-            width={dialogWidths.form}
-            open={financeCreateOpen === "brokerCommission"}
-            onCancel={() => { if (!legacySaving) setFinanceCreateOpen(null); }}
-            footer={<div className="financeFormFooter"><Button form="financeCommissionCreate" type="primary" htmlType="submit" disabled={registerBlocked("brokerCommissions")} loading={legacySaving}>Save Commission</Button></div>}
-            destroyOnClose
-            className="recordCreateModal financeCreateModal"
-          >
-          <Form id="financeCommissionCreate" name="financeCommissionCreate" layout="vertical" className="modalForm" onFinish={(values) => {
-            const commission: BrokerCommission = {
-              id: newId(),
-              vehicleId: values.vehicleId,
-              brokerName: values.brokerName,
-              dueDate: values.dueDate ?? null,
-              amount: Number(values.amount ?? 0),
-              isPaid: values.isPaid,
-              cp58Required: values.cp58Required,
-              cp58Prepared: values.cp58Prepared
-            };
-            const blockReason = brokerCommissionCreateBlockReason(commission, vehicles);
-            if (blockReason) {
-              message.warning(blockReason);
-              return;
-            }
-            void runLegacyMutation("brokerCommissions", "commission-create", () => onCreateBrokerCommission(commission), () => setFinanceCreateOpen(null));
-          }} initialValues={{ vehicleId: vehicles[0]?.id, isPaid: false, cp58Required: false, cp58Prepared: false }}>
-            <Form.Item name="vehicleId" label="Car Plate / 车牌" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.plateNumber }))} /></Form.Item>
-            <Form.Item name="brokerName" label="Broker / 经纪人" rules={[{ required: true }]}><Input placeholder="Broker name" /></Form.Item>
-            <Form.Item name="dueDate" label="Due Date / 到期日" tooltip={fieldTooltip("Optional. Unpaid commissions need a date for reminders; existing records are not assigned a guessed deadline.", "Due Date / 到期日 guidance")} getValueProps={(value?: string) => ({ value: value ? dayjs(value) : null })} normalize={(value: Dayjs | null) => value?.format("YYYY-MM-DD") ?? null}><DatePicker className="fullWidth" format="DD MMM YYYY" /></Form.Item>
-            <Form.Item name="amount" label="Commission / 佣金" rules={[{ required: true }]}><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
-            <Form.Item name="isPaid" label="Status / 状态"><Select options={[{ value: false, label: "Unpaid" }, { value: true, label: "Paid" }]} /></Form.Item>
-            <Form.Item name="cp58Required" label={shortformLabel("CP58 Required", "Malaysian commission tax form required")}><Select options={[{ value: false, label: "No" }, { value: true, label: "Yes" }]} /></Form.Item>
-            <Form.Item name="cp58Prepared" label={shortformLabel("CP58 Prepared", "Malaysian commission tax form prepared")}><Select options={[{ value: false, label: "No" }, { value: true, label: "Yes" }]} /></Form.Item>
-
-          </Form>
-          </Modal>
         </Space>
       </ProCard>}
       <BusinessDialog mask={{ closable: false }}
         footer={<div className="financeFormFooter"><Button form="financeCommissionEdit" type="primary" htmlType="submit" loading={legacySaving} disabled={!selectedEditBrokerCommission || registerBlocked("brokerCommissions")}>Update Commission</Button></div>}
         title="Broker Commission Details / 经纪人佣金详情"
         width={dialogWidths.form}
-        open={financeEditorOpen === "brokerCommission"}
+        open={financeEditorOpen === "brokerCommission" && !selectedEditBrokerCommission?.approvalStatus}
         onClose={() => { if (!legacySaving) setFinanceEditorOpen(null); }}
         destroyOnClose
         className="recordEditDrawer financeRecordDrawer"
@@ -2371,7 +2507,7 @@ export function FinancePage({
               void runLegacyMutation("brokerCommissions", `commission-${commission.id}`, () => onUpdateBrokerCommission(commission), () => setFinanceEditorOpen(null));
             }}
           >
-            <Form.Item name="id" label="Selected Broker Commission"><Select options={brokerCommissions.map((commission) => ({ value: commission.id, label: `${plateFor(vehicles, commission.vehicleId)} / ${commission.brokerName} / ${formatMoney(commission.amount)}` }))} onChange={selectBrokerCommission} /></Form.Item>
+            <Form.Item name="id" label="Selected Broker Commission / 已选佣金"><Select options={legacyBrokerCommissions.map((commission) => ({ value: commission.id, label: `${plateFor(vehicles, commission.vehicleId)} / ${commission.brokerName} / ${formatMoney(commission.amount)}` }))} onChange={selectBrokerCommission} /></Form.Item>
             <Form.Item name="vehicleId" label="Car Plate / 车牌" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.plateNumber }))} /></Form.Item>
             <Form.Item name="brokerName" label="Broker / 经纪人" rules={[{ required: true }]}><Input placeholder="Broker name" /></Form.Item>
             <Form.Item name="dueDate" label="Due Date / 到期日" tooltip={fieldTooltip("Optional. Unpaid commissions need a date for reminders; clearing the date stops deadline reminders.", "Due Date / 到期日 guidance")} getValueProps={(value?: string) => ({ value: value ? dayjs(value) : null })} normalize={(value: Dayjs | null) => value?.format("YYYY-MM-DD") ?? null}><DatePicker className="fullWidth" format="DD MMM YYYY" /></Form.Item>
@@ -2982,7 +3118,7 @@ function statusOptionsForFinanceTab(tab: string) {
     : tab === "settlements" || tab === "daily"
       ? ["Due", "Paid"]
       : tab === "commissions"
-        ? ["Unpaid", "Paid"]
+        ? ["Submitted", "Approved", "Unpaid", "Paid"]
         : tab === "debt"
           ? ["Open", "FollowedUp", "Closed"]
           : tab === "vouchers"

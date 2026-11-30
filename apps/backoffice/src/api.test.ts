@@ -22,6 +22,14 @@ import {
   createDelivery,
   createCustomer,
   createBrokerCommission,
+  getSalesCommissionClaims,
+  getSalesCommissionClaimVehicles,
+  getSalesCommissionMonthly,
+  getBrokerCommissionMonthly,
+  createSalesCommissionClaim,
+  approveBrokerCommission,
+  payBrokerCommission,
+  updateBrokerCommissionMetadata,
   createCashHandover,
   createCollection,
   createFinanceSale,
@@ -164,6 +172,7 @@ import {
   updateSettlementStatus,
   updateStaffUserRoles,
   updateStaffUserStatus,
+  updateStaffBrokerGrade,
   updateSupplierInvoice,
   updateSupplier,
   updateVehicle,
@@ -571,7 +580,8 @@ describe("backoffice api client", () => {
     const identityCard = new File(["nric-image"], "seller.png", { type: "image/png" });
     const voc = new File(["%PDF-1.7"], "seller-voc.pdf", { type: "application/pdf" });
 
-    await createVehicleIntake(input, identityCard, voc);
+    const chargeDocument = new File(["%PDF-1.7"], "dealer.pdf", { type: "application/pdf" });
+    await createVehicleIntake(input, identityCard, voc, undefined, { dealerTrailerFeeDocument: chargeDocument, dealerParkingFeeDocument: chargeDocument });
 
     expect(fetchMock).toHaveBeenCalledWith("http://localhost:5000/api/vehicle-intakes", {
       method: "POST",
@@ -582,6 +592,9 @@ describe("backoffice api client", () => {
     expect(requestBody.get("request")).toBe(JSON.stringify(input));
     expect(requestBody.get("identityCard")).toBe(identityCard);
     expect(requestBody.get("voc")).toBe(voc);
+    expect(requestBody.get("dealerTrailerFeeDocument")).toBe(chargeDocument);
+    expect(requestBody.get("dealerParkingFeeDocument")).toBeNull();
+    expect(requestBody.get("dealerParkingFeeDocumentSource")).toBe("dealerTrailerFeeDocument");
   });
 
   it("creates operational records with authenticated JSON requests", async () => {
@@ -1787,6 +1800,24 @@ describe("backoffice api client", () => {
     );
   });
 
+  it("updates the optional Sales broker grade through its dedicated route", async () => {
+    const user: StaffUser = {
+      id: "sales-user",
+      email: "sales@ysheng.local",
+      displayName: "Sales Team",
+      roles: ["Sales"],
+      isActive: true,
+      brokerGrade: "Senior"
+    };
+    const fetchMock = mockFetch(user);
+
+    expect(await updateStaffBrokerGrade("sales-user", "Senior")).toEqual(user);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://localhost:5000/api/admin/users/sales-user/broker-grade",
+      expect.objectContaining({ method: "PUT", credentials: "include", body: JSON.stringify({ brokerGrade: "Senior" }) })
+    );
+  });
+
   it("loads and mutates HR self-service and management records", async () => {
     const attendance: HrAttendanceRecord = {
       id: "attendance-1",
@@ -2054,6 +2085,29 @@ describe("backoffice api client", () => {
     expect(fetchMock).toHaveBeenNthCalledWith(1, "http://localhost:5000/api/broker-commissions", { credentials: "include" });
     expect(fetchMock).toHaveBeenNthCalledWith(2, "http://localhost:5000/api/broker-commissions", expect.objectContaining({ method: "POST", credentials: "include", body: JSON.stringify(commission) }));
     expect(fetchMock).toHaveBeenNthCalledWith(3, `http://localhost:5000/api/broker-commissions/${commission.id}`, expect.objectContaining({ method: "PUT", credentials: "include", body: JSON.stringify({ ...commission, isPaid: true, cp58Prepared: true }) }));
+  });
+
+  it("uses the sales commission claim routes and payload shape", async () => {
+    const claim = { id: "claim-1", vehicleId: "vehicle-1", deliveryDate: "2026-11-18", amount: 1200, status: "Submitted" as const };
+    const fetchMock = mockFetch([claim]);
+
+    expect(await getSalesCommissionClaims()).toEqual([claim]);
+    expect(await getSalesCommissionClaimVehicles()).toEqual([claim]);
+    await createSalesCommissionClaim({ vehicleId: "vehicle-1", deliveryDate: "2026-11-18", amount: 1200 });
+    await approveBrokerCommission("claim-1");
+    await payBrokerCommission("claim-1");
+    await updateBrokerCommissionMetadata("claim-1", { dueDate: "2026-12-01", cp58Required: true, cp58Prepared: false });
+    expect(await getSalesCommissionMonthly("2026-11")).toEqual([claim]);
+    expect(await getBrokerCommissionMonthly("broker-1", "2026-11")).toEqual([claim]);
+
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "http://localhost:5000/api/sales/commission-claims", { credentials: "include" });
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "http://localhost:5000/api/sales/commission-claims/vehicles", { credentials: "include" });
+    expect(fetchMock).toHaveBeenNthCalledWith(3, "http://localhost:5000/api/sales/commission-claims", expect.objectContaining({ method: "POST", credentials: "include", body: JSON.stringify({ vehicleId: "vehicle-1", deliveryDate: "2026-11-18", amount: 1200 }) }));
+    expect(fetchMock).toHaveBeenNthCalledWith(4, "http://localhost:5000/api/broker-commissions/claim-1/approve", expect.objectContaining({ method: "POST", credentials: "include" }));
+    expect(fetchMock).toHaveBeenNthCalledWith(5, "http://localhost:5000/api/broker-commissions/claim-1/pay", expect.objectContaining({ method: "POST", credentials: "include" }));
+    expect(fetchMock).toHaveBeenNthCalledWith(6, "http://localhost:5000/api/broker-commissions/claim-1/metadata", expect.objectContaining({ method: "PUT", credentials: "include", body: JSON.stringify({ dueDate: "2026-12-01", cp58Required: true, cp58Prepared: false }) }));
+    expect(fetchMock).toHaveBeenNthCalledWith(7, "http://localhost:5000/api/sales/commission-claims/monthly?month=2026-11", { credentials: "include" });
+    expect(fetchMock).toHaveBeenNthCalledWith(8, "http://localhost:5000/api/broker-commissions/monthly?brokerUserId=broker-1&month=2026-11", { credentials: "include" });
   });
 
   it("loads, creates, and updates debt recovery cases for balance follow-up", async () => {

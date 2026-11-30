@@ -605,6 +605,15 @@ describe("workflow list query controls", () => {
     expect(loanMarkup).toContain("ant-pro-query-filter");
     expect(deliveryMarkup).toContain("pageFilterMobileOnly");
   });
+
+  it("does not offer generic completion when a loan requires an exact LOU file", () => {
+    const markup = renderToStaticMarkup(createElement(LoanPage, {
+      vehicles, customers, loans: [{ ...loans[0], status: "Approved", louApproved: true, requiresExactLouFinalization: true, approvedBanks: [{ id: "bank-1", bankName: "Example Bank", isSelected: false }] }],
+      currentUser: { isAuthenticated: true, id: "loan-user", roles: ["Loan"] }, roles: ["Loan"], dashboardFocus: {}, onClearDashboardFocus: () => {}, onBackToList: () => {}, onCreate: () => {}, onTake: async () => {}, onUpdate: () => {}, onRefresh: async () => {}, onDecide: async () => {}, onUploadDocument: async () => {}
+    }));
+    expect(markup).not.toContain("Mark Done");
+    expect(markup).toContain("Confirm the final file in bank applications");
+  });
 });
 
 describe("lead search controls", () => {

@@ -117,7 +117,11 @@ public sealed record BackOfficeVehicleResponse(
     decimal? DealerTrailerFee = null,
     decimal? DealerParkingFee = null,
     decimal? DealerLateCharge = null,
-    decimal? DealerDiscount = null);
+    decimal? DealerDiscount = null,
+    Guid? DealerTrailerFeeDocumentId = null,
+    Guid? DealerParkingFeeDocumentId = null,
+    Guid? DealerLateChargeDocumentId = null,
+    Guid? DealerDiscountDocumentId = null);
 
 public static class BackOfficeVehicleResponses
 {
@@ -159,7 +163,11 @@ public static class BackOfficeVehicleResponses
             canViewPrivateFields ? vehicle.DealerTrailerFee : null,
             canViewPrivateFields ? vehicle.DealerParkingFee : null,
             canViewPrivateFields ? vehicle.DealerLateCharge : null,
-            canViewPrivateFields ? vehicle.DealerDiscount : null);
+            canViewPrivateFields ? vehicle.DealerDiscount : null,
+            canViewPrivateFields ? vehicle.DealerTrailerFeeDocumentId : null,
+            canViewPrivateFields ? vehicle.DealerParkingFeeDocumentId : null,
+            canViewPrivateFields ? vehicle.DealerLateChargeDocumentId : null,
+            canViewPrivateFields ? vehicle.DealerDiscountDocumentId : null);
 }
 public sealed record RepairApprovalRequest(string? Notes, decimal? ExpectedCost = null);
 public sealed record BackOfficeVehicleLookupResponse(Guid Id, string PlateNumber, string Make, string Model, int Year, StockOwner StockOwner, VehicleStatus Status, Guid? CustomerId, decimal SellingPrice, decimal AdditionalCharges, string? SalesAgentUserId);
@@ -4622,7 +4630,9 @@ public static class DashboardMetrics
         var settlementList = settlements.ToList();
         var repairList = repairs.ToList();
         var supplierInvoiceList = supplierInvoices.ToList();
-        var brokerCommissionList = brokerCommissions.ToList();
+        // Pending sales claims are not approved costs and must not change
+        // dashboard profit or other financial projections.
+        var brokerCommissionList = brokerCommissions.Where(BrokerCommissionClaimRules.IsFinanciallyEffective).ToList();
         var paymentVoucherList = paymentVouchers.ToList();
         var dailySpendList = dailySpends.ToList();
         var debtRecoveryList = debtRecoveries.ToList();

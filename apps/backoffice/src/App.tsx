@@ -1,4 +1,5 @@
 import { FieldHelp, fieldTooltip } from "./modules/shared/FieldHelp";
+import { normalizeBusinessTextValue } from "./BusinessTextFormProvider";
 import { dialogWidths } from "./modules/shared/dialogSizing";
 import { BusinessDialog } from "./modules/shared/BusinessDialog";
 import { RepairReviewPanel } from "./modules/repairs/RepairReviewPanel";
@@ -110,6 +111,7 @@ import { DeliveryWorkboardPage } from "./modules/delivery/DeliveryWorkboardPage"
 import { InsurancePage } from "./modules/insurance/InsurancePage";
 import { InspectionPage } from "./modules/inspection/InspectionPage";
 import { SalesMyCarsPanel } from "./modules/leads/SalesMyCarsPanel";
+import { SalesCommissionClaimsPanel } from "./modules/leads/SalesCommissionClaimsPanel";
 import { markModuleGuideTourSeen, moduleGuideForPath, shouldShowModuleGuideTour } from "./moduleGuides";
 import { formatMoney as formatRinggit, formatMoneyInput, parseMoneyInput } from "./money";
 import { displayRoleLabel, roleLabel } from "./roleLabels";
@@ -131,7 +133,6 @@ import {
   createHrPublicHoliday,
   createHrPayPeriod,
   createCustomer,
-  createBrokerCommission,
   createDailySpend,
   createDebtRecovery,
   createHrAttendanceNetwork,
@@ -257,6 +258,7 @@ import {
   updateSettlementReminder,
   updateSettlementStatus,
   updateStaffUser,
+  updateStaffBrokerGrade,
   updateStaffUserRoles,
   updateStaffUserStatus,
   updateSupplier,
@@ -332,6 +334,7 @@ import {
   type SettlementDraft,
   type SettlementReminder,
   type StaffRole,
+  type BrokerGrade,
   type StaffUser,
   type StaffWhatsAppConnectionSummary,
   type SupplierInvoice,
@@ -499,13 +502,14 @@ export function vehicleLoanCustomerId(vehicle: Pick<Vehicle, "customerId">, exis
 
 /** Preserves the optional reviewed VOC file between the Vehicle intake workflow and multipart API client. */
 export function createVehicleIntakeFromVehiclePage<T>(
-  createIntake: (input: VehicleIntakeCreateInput, identityCard?: File, voc?: File, settlementEvidence?: File) => Promise<T>,
+  createIntake: (input: VehicleIntakeCreateInput, identityCard?: File, voc?: File, settlementEvidence?: File, chargeDocuments?: import("./api").DealerChargeDocumentFiles) => Promise<T>,
   input: VehicleIntakeCreateInput,
   identityCard: File | null | undefined,
   voc?: File,
-  settlementEvidence?: File
+  settlementEvidence?: File,
+  chargeDocuments?: import("./api").DealerChargeDocumentFiles
 ) {
-  return createIntake(input, identityCard ?? undefined, voc, settlementEvidence);
+  return createIntake(input, identityCard ?? undefined, voc, settlementEvidence, chargeDocuments);
 }
 
 export async function createVehicleIntakeWithRefresh<T>(
@@ -1392,10 +1396,10 @@ export default function App() {
               dashboardFocus={dashboardDrilldown.vehicleFocus}
               dashboardAnalyticsPeriod={dashboardDrilldown.analyticsPeriod}
               onClearDashboardFocus={() => navigateTo("/vehicles")}
-              onCreate={async (vehicle, settlement, newOwner, identityCard, voc, settlementEvidence) => {
+              onCreate={async (vehicle, settlement, newOwner, identityCard, voc, settlementEvidence, chargeDocuments) => {
                 try {
                   const result = await createVehicleIntakeWithRefresh(
-                    () => createVehicleIntakeFromVehiclePage(createVehicleIntake, { vehicle, settlement, newOwner }, identityCard, voc, settlementEvidence),
+                    () => createVehicleIntakeFromVehiclePage(createVehicleIntake, { vehicle, settlement, newOwner }, identityCard, voc, settlementEvidence, chargeDocuments),
                     (record) => {
                       setVehicles((items) => replaceByIdOrPrepend(items, record.vehicle));
                       if (record.settlement) setSettlements((items) => replaceByIdOrPrepend(items, record.settlement!));
@@ -1547,7 +1551,6 @@ export default function App() {
               onUpdateSettlementStatus={(settlement) => runUpdate(() => updateSettlementStatus(settlement), (record) => setSettlements((items) => replaceById(items, record)), "Settlement status updated")}
               onCreateDailySpend={(spend) => runCreate(() => createDailySpend(spend), (record) => setDailySpends((items) => [record, ...items]), "Daily spend created")}
               onUpdateDailySpend={(spend) => runUpdate(() => updateDailySpend(spend), (record) => setDailySpends((items) => replaceById(items, record)), "Daily spend updated")}
-              onCreateBrokerCommission={(commission) => runCreate(() => createBrokerCommission(commission), (record) => setBrokerCommissions((items) => [record, ...items]), "Broker commission created")}
               onUpdateBrokerCommission={(commission) => runUpdate(() => updateBrokerCommission(commission), (record) => setBrokerCommissions((items) => replaceById(items, record)), "Broker commission updated")}
               onCreateDebtRecovery={(debt) => runCreate(() => createDebtRecovery(debt), (record) => setDebtRecoveries((items) => [record, ...items]), "Debt recovery created")}
               onUpdateDebtRecovery={(debt) => runUpdate(() => updateDebtRecovery(debt), (record) => setDebtRecoveries((items) => replaceById(items, record)), "Debt recovery updated")}
@@ -1698,6 +1701,7 @@ export default function App() {
               onResetStaffPassword={(userId, requestBody) => runUpdate(() => resetStaffUserPassword(userId, requestBody), (record) => setStaffUsers((items) => replaceById(items, record)), "Staff password reset")}
               onUpdateStaffStatus={(userId, requestBody) => runUpdate(() => updateStaffUserStatus(userId, requestBody), (record) => setStaffUsers((items) => replaceById(items, record)), requestBody.isActive ? "Staff user enabled" : "Staff user disabled")}
               onUpdateStaffRoles={(userId, roles) => runUpdate(() => updateStaffUserRoles(userId, roles), (record) => setStaffUsers((items) => replaceById(items, record)), "Staff roles updated")}
+              onUpdateStaffBrokerGrade={(userId, brokerGrade) => runUpdate(() => updateStaffBrokerGrade(userId, brokerGrade), (record) => setStaffUsers((items) => replaceById(items, record)), "Broker grade updated")}
               auditLogFilters={auditLogFilters}
               onSearchAuditLog={handleAuditLogSearch}
             />
@@ -4600,6 +4604,10 @@ export function LoanPage({
     }
 
     if (!loan.louDone) {
+      if (loan.requiresExactLouFinalization) {
+        return <Typography.Text type="secondary">Confirm the final file in bank applications / 请在银行申请确认最终文件</Typography.Text>;
+      }
+      if (!canProcessLoan(loan)) return <Typography.Text type="secondary">Awaiting Loan handler / 等待贷款经办人</Typography.Text>;
       const blockReason = loanCompletionBlockReason(loan.id);
       return (
         <Tooltip title={blockReason}>
@@ -4680,7 +4688,7 @@ export function LoanPage({
         if (!completionLoan || completionPending.current) return;
         const current = loans.find(loan => loan.id === completionLoan.id);
         const block = loanCompletionBlockReason(completionLoan.id);
-        if (!current || current.status !== "Approved" || block) {
+        if (!current || current.status !== "Approved" || current.requiresExactLouFinalization || block) {
           setCompletionError(block || "This loan has changed. Close this dialog and review its current status.");
           return;
         }
@@ -4789,7 +4797,9 @@ export function LoanPage({
           : selectedLoan.status === "Done"
             ? "Loan file complete and ready for Finance and Delivery follow-up."
             : check?.isComplete
-              ? "Review the bank applications below and confirm the customer's final LOU to complete the loan."
+              ? selectedLoan.requiresExactLouFinalization
+                ? "The Loan handler or Boss/Admin confirms the final reviewed LOU below to complete the loan. / 贷款经办人或主管在下方确认最终复核 LOU 以完成贷款。"
+                : "The Loan handler or Boss/Admin can complete this historical loan after reviewing its documents. / 贷款经办人或主管核对文件后可完成此历史贷款。"
               : "Approval recorded. Link a valid LOU or upload an original Loan document before finishing the loan file. Edited Loan Documents are optional.";
     return (
       <Space direction="vertical" size={16} className="fullWidth">
@@ -4837,7 +4847,7 @@ export function LoanPage({
         <ProCard title="Bank approval & LOU / 银行审批与 LOU">
           <LoanBankComparison key={selectedLoan.id} loan={selectedLoan} banks={loanBankOptions}
             loading={loanBankOptionsLoading} loadError={loanBankOptionsError} canProcess={canProcessLoan(selectedLoan)}
-            canSelectBank={canEditLoanDetails(selectedLoan)} uploadOwner={loanDocumentUploadOwner(selectedLoan)}
+            uploadOwner={loanDocumentUploadOwner(selectedLoan)}
             resumeOcrJobId={resumeOcrJobId} onRefresh={refreshBanks} />
         </ProCard>
         <ProCard
@@ -5307,7 +5317,8 @@ export function LeadsPage({ initialMyCarsPlate, initialLeadId, currentUser, vehi
   const [recommendedVehicle, setRecommendedVehicle] = useState<string>();
   const [linkingVehicle, setLinkingVehicle] = useState(false);
   const [closureOutcome, setClosureOutcome] = useState<"Sold" | "Lost" | "Invalid">("Lost");
-  const [leadView, setLeadView] = useState<"Leads" | "MyCars">(initialMyCarsPlate ? "MyCars" : "Leads");
+  const [closingDealDate, setClosingDealDate] = useState<Dayjs | null>(null);
+  const [leadView, setLeadView] = useState<"Leads" | "MyCars" | "MyCommissions">(initialMyCarsPlate ? "MyCars" : "Leads");
   useEffect(() => { if (initialMyCarsPlate) setLeadView("MyCars"); }, [initialMyCarsPlate]);
   const [pendingLeadIds, setPendingLeadIds] = useState<Set<string>>(new Set());
   const [leadErrors, setLeadErrors] = useState<Record<string, string>>({});
@@ -5408,6 +5419,7 @@ export function LeadsPage({ initialMyCarsPlate, initialLeadId, currentUser, vehi
 
           if (lead.status === "Contacted") {
             setClosureOutcome("Lost");
+            setClosingDealDate(lead.dealDate ? dayjs(lead.dealDate) : dayjs(singaporeTodayIsoDate()));
             setClosingLead(lead);
           }
         }}
@@ -5535,7 +5547,8 @@ export function LeadsPage({ initialMyCarsPlate, initialLeadId, currentUser, vehi
         onChange={(event) => setLeadView(event.target.value)}
         options={[
           { value: "Leads", label: "Leads / 客户询问" },
-          { value: "MyCars", label: "Cars I’m Handling / 我负责的车辆" }
+          { value: "MyCars", label: "Cars I’m Handling / 我负责的车辆" },
+          ...(currentUser?.roles.includes("Sales") ? [{ value: "MyCommissions", label: "My commissions / 我的佣金" }] : [])
         ]}
       />
       {leadView === "Leads" ? <>
@@ -5740,11 +5753,13 @@ export function LeadsPage({ initialMyCarsPlate, initialLeadId, currentUser, vehi
         okText="Close lead"
         zIndex={2100}
         confirmLoading={Boolean(closingLead && pendingLeadIds.has(closingLead.id))}
-        okButtonProps={{ disabled: closureOutcome === "Sold" && !canCloseSold }}
+        okButtonProps={{ disabled: closureOutcome === "Sold" && (!canCloseSold || !closingDealDate) }}
         onCancel={() => { if (!closingLead || !pendingLeadRequests.current.has(closingLead.id)) setClosingLead(null); }}
         onOk={async () => {
           if (!closingLead || (closureOutcome === "Sold" && !canCloseSold)) return;
-          if (await runLeadAction(closingLead, () => onUpdate({ ...closingLead, status: "Closed", closureOutcome }))) setClosingLead(null);
+          const dealDate = closureOutcome === "Sold" ? closingDealDate?.format("YYYY-MM-DD") : closingLead.dealDate;
+          if (closureOutcome === "Sold" && !dealDate) return;
+          if (await runLeadAction(closingLead, () => onUpdate({ ...closingLead, status: "Closed", closureOutcome, dealDate }))) setClosingLead(null);
         }}
       >
         {closingLead && <Descriptions column={1} size="small" items={[
@@ -5760,8 +5775,12 @@ export function LeadsPage({ initialMyCarsPlate, initialLeadId, currentUser, vehi
           { value: "Lost", label: "Lost / 已流失" },
           { value: "Invalid", label: "Invalid / 无效询问" }
         ]} />
+        {closureOutcome === "Sold" && <Form.Item label="Actual deal date / 实际成交日期" required tooltip={fieldTooltip("This date drives broker monthly salary and bonus totals. / 此日期用于经纪人月度底薪和奖金统计。", "Actual deal date guidance / 实际成交日期说明")}>
+          <DatePicker className="fullWidth" status={closingDealDate ? undefined : "error"} aria-required value={closingDealDate} onChange={setClosingDealDate} format="DD MMM YYYY" />
+          {!closingDealDate && <Typography.Text type="danger">Choose the actual deal date before closing as Sold. / 关闭为已成交前请选择实际成交日期。</Typography.Text>}
+        </Form.Item>}
       </Modal>
-      </> : <SalesMyCarsPanel currentUser={currentUser} initialKeyword={initialMyCarsPlate} />}
+      </> : leadView === "MyCars" ? <SalesMyCarsPanel currentUser={currentUser} initialKeyword={initialMyCarsPlate} /> : <SalesCommissionClaimsPanel key={currentUser?.id} currentUser={currentUser} />}
     </Space>
   );
 }
@@ -5920,6 +5939,7 @@ function AdminPage({
   onResetStaffPassword,
   onUpdateStaffStatus,
   onUpdateStaffRoles,
+  onUpdateStaffBrokerGrade,
   onSearchAuditLog
 }: {
   auditLog: AuditLog[];
@@ -5930,6 +5950,7 @@ function AdminPage({
   onResetStaffPassword: (userId: string, request: ResetStaffPasswordRequest) => Promise<void>;
   onUpdateStaffStatus: (userId: string, request: UpdateStaffUserStatusRequest) => Promise<void>;
   onUpdateStaffRoles: (userId: string, roles: StaffRole[]) => Promise<void>;
+  onUpdateStaffBrokerGrade: (userId: string, brokerGrade: BrokerGrade | null) => Promise<void>;
   onSearchAuditLog: (filters: AuditLogFilters) => Promise<void>;
 }) {
   const [editStaffUserId, setEditStaffUserId] = useState(staffUsers[0]?.id ?? "");
@@ -6248,8 +6269,8 @@ function AdminPage({
                     key={selectedEditStaffUser?.id ?? "staff-edit-drawer"}
                     layout="vertical"
                     className="drawerForm"
-                    initialValues={selectedEditStaffUser ? { id: selectedEditStaffUser.id, displayName: selectedEditStaffUser.displayName } : {}}
-                    onFinish={(values) => {
+                    initialValues={selectedEditStaffUser ? { id: selectedEditStaffUser.id, displayName: selectedEditStaffUser.displayName, brokerGrade: selectedEditStaffUser.brokerGrade ?? undefined } : {}}
+                    onFinish={async (values) => {
                       if (!selectedEditStaffUser) {
                         message.warning("Select a staff user before updating.");
                         return;
@@ -6264,8 +6285,16 @@ function AdminPage({
                         return;
                       }
 
-                      onUpdateStaffUser(selectedEditStaffUser.id, staffUser);
-                      setStaffEditorOpen(false);
+                      const grade = (values.brokerGrade as BrokerGrade | undefined) ?? null;
+                      try {
+                        if (normalizeBusinessTextValue("displayName", staffUser.displayName) !== normalizeBusinessTextValue("displayName", selectedEditStaffUser.displayName))
+                          await onUpdateStaffUser(selectedEditStaffUser.id, staffUser);
+                        if (selectedEditStaffUser.roles.includes("Sales") && grade !== (selectedEditStaffUser.brokerGrade ?? null))
+                          await onUpdateStaffBrokerGrade(selectedEditStaffUser.id, grade);
+                        setStaffEditorOpen(false);
+                      } catch {
+                        // The update handler reports the error. Keep the form open so the user can retry.
+                      }
                     }}
                   >
                     <Form.Item name="id" label="Selected Staff / 已选员工">
@@ -6290,6 +6319,21 @@ function AdminPage({
                         placeholder="Select at least one department role"
                       />
                     </Form.Item>
+                    {selectedEditStaffUser?.roles.includes("Sales") && <Form.Item
+                      name="brokerGrade"
+                      label="Broker grade / 经纪等级"
+                      tooltip={fieldTooltip("New claims use the grade set here. Earlier claims keep their submitted grade. / 新申领按此级别计算，已提交的申领保留原级别。", "Broker grade guidance / 经纪人级别说明")}
+                    >
+                      <Select<BrokerGrade>
+                        allowClear
+                        placeholder="Unset / 未设置"
+                        options={[
+                          { value: "Senior", label: "Senior / 高级" },
+                          { value: "Junior", label: "Junior / 初级" },
+                          { value: "SuperJunior", label: "Super Junior / 入门级" }
+                        ]}
+                      />
+                    </Form.Item>}
 
                     <Form.Item className="formActions">
                       <Button type="primary" htmlType="submit" disabled={!selectedEditStaffUser}>Update Staff</Button>

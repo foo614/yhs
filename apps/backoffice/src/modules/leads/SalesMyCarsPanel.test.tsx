@@ -52,7 +52,7 @@ describe("Cars I’m Handling", () => {
       autoLoad: false
     }));
 
-    expect(markup).toContain("Sold this month");
+    expect(markup).toContain("Sales completed this month / 本月已完成销售");
     expect(markup).toContain("Cars in progress");
     expect(markup).toContain("Current process / 当前流程");
     expect(markup).toContain("Cars I’m Handling / 我负责的车辆");

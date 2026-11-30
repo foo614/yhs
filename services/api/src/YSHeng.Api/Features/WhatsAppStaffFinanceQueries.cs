@@ -179,7 +179,7 @@ public static class WhatsAppStaffFinanceQueries
             ChecklistDone = item.ChecklistDone, ExpectedCompletionDate = item.ExpectedCompletionDate, CreatedAt = item.CreatedAt
         }).ToListAsync(ct);
         var commissions = await db.BrokerCommissions.AsNoTracking()
-            .Select(item => new BrokerCommission { VehicleId = item.VehicleId, Amount = item.Amount }).ToListAsync(ct);
+            .Select(item => new BrokerCommission { VehicleId = item.VehicleId, Amount = item.Amount, ClaimStatus = item.ClaimStatus }).ToListAsync(ct);
         var vouchers = await db.PaymentVouchers.AsNoTracking()
             .Select(item => new PaymentVoucher { VehicleId = item.VehicleId, Amount = item.Amount }).ToListAsync(ct);
         var summary = DashboardMetrics.Create(

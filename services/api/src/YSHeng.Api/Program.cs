@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Security.Claims;
+using System.Data;
 using System.Net;
 using System.Threading.RateLimiting;
 using System.Text.Json;
@@ -734,6 +735,8 @@ backOffice.MapPost("/vehicles", async (Vehicle vehicle, AppDbContext db, HttpCon
             DealerParkingFee = null,
             DealerLateCharge = null,
             DealerDiscount = null,
+            DealerTrailerFeeDocumentId = null, DealerParkingFeeDocumentId = null,
+            DealerLateChargeDocumentId = null, DealerDiscountDocumentId = null,
             BossConfirmed = false
         };
     }
@@ -763,6 +766,8 @@ backOffice.MapPost("/vehicles", async (Vehicle vehicle, AppDbContext db, HttpCon
     if (!contactLinkValidation.IsValid) return Results.BadRequest(contactLinkValidation);
     var uniquePlateValidation = VehicleRules.ValidateUniquePlate(vehicle, await db.Vehicles.AsNoTracking().ToListAsync());
     if (!uniquePlateValidation.IsValid) return Results.BadRequest(uniquePlateValidation);
+    var feeEvidenceValidation = DealerFeeEvidence.Validate(vehicle, null, []);
+    if (!feeEvidenceValidation.IsValid) return Results.BadRequest(feeEvidenceValidation);
     db.Vehicles.Add(vehicle);
     StockMovementAudit.AddInitial(db, vehicle, context.User, "Vehicle intake created");
     ApiAudit.Add(db, context.User, "vehicle.created", nameof(Vehicle), vehicle.Id);
@@ -802,6 +807,10 @@ backOffice.MapPut("/vehicles/{id:guid}", async (Guid id, Vehicle update, AppDbCo
             DealerParkingFee = existingSnapshot.DealerParkingFee,
             DealerLateCharge = existingSnapshot.DealerLateCharge,
             DealerDiscount = existingSnapshot.DealerDiscount,
+            DealerTrailerFeeDocumentId = existingSnapshot.DealerTrailerFeeDocumentId,
+            DealerParkingFeeDocumentId = existingSnapshot.DealerParkingFeeDocumentId,
+            DealerLateChargeDocumentId = existingSnapshot.DealerLateChargeDocumentId,
+            DealerDiscountDocumentId = existingSnapshot.DealerDiscountDocumentId,
             BossConfirmed = existingSnapshot.BossConfirmed
         };
     }
@@ -865,6 +874,25 @@ backOffice.MapPut("/vehicles/{id:guid}", async (Guid id, Vehicle update, AppDbCo
     if (!contactLinkValidation.IsValid) return Results.BadRequest(contactLinkValidation);
     var uniquePlateValidation = VehicleRules.ValidateUniquePlate(update, await db.Vehicles.AsNoTracking().ToListAsync());
     if (!uniquePlateValidation.IsValid) return Results.BadRequest(uniquePlateValidation);
+    var feeEvidence = await db.DocumentBlobs.AsNoTracking().Where(document => document.VehicleId == id && document.Category == FileCategory.PurchaseInvoice)
+        .Select(document => new DocumentBlob { Id = document.Id, VehicleId = document.VehicleId, Category = document.Category }).ToListAsync();
+    var feeEvidenceValidation = DealerFeeEvidence.Validate(update, existingSnapshot, feeEvidence);
+    if (!feeEvidenceValidation.IsValid) return Results.BadRequest(feeEvidenceValidation);
+    var changedFeeDocumentIds = new[]
+    {
+        (update.DealerTrailerFee, update.DealerTrailerFeeDocumentId, existingSnapshot.DealerTrailerFee, existingSnapshot.DealerTrailerFeeDocumentId),
+        (update.DealerParkingFee, update.DealerParkingFeeDocumentId, existingSnapshot.DealerParkingFee, existingSnapshot.DealerParkingFeeDocumentId),
+        (update.DealerLateCharge, update.DealerLateChargeDocumentId, existingSnapshot.DealerLateCharge, existingSnapshot.DealerLateChargeDocumentId),
+        (update.DealerDiscount, update.DealerDiscountDocumentId, existingSnapshot.DealerDiscount, existingSnapshot.DealerDiscountDocumentId)
+    }.Where(item => item.Item1 > 0 && item.Item2.HasValue && (item.Item1 != item.Item3 || item.Item2 != item.Item4))
+        .Select(item => item.Item2!.Value).Distinct().ToArray();
+    var changedFeeDocuments = await db.DocumentBlobs.AsNoTracking()
+        .Where(document => document.VehicleId == id && changedFeeDocumentIds.Contains(document.Id)).ToListAsync();
+    foreach (var document in changedFeeDocuments)
+    {
+        var contentValidation = UploadPolicy.ValidateVehicleIntakeVocContent(document.FileName, document.MimeType, document.Content);
+        if (!contentValidation.Result.IsValid) return Results.BadRequest(contentValidation.Result);
+    }
     db.Entry(existingVehicle).CurrentValues.SetValues(update);
     db.Entry(existingVehicle).Property(vehicle => vehicle.SalesAgentUserId).IsModified = false;
     db.Entry(existingVehicle).Property(vehicle => vehicle.SalesAgentName).IsModified = false;
@@ -2061,8 +2089,11 @@ backOffice.MapGet("/loans", async (AppDbContext db, HttpContext context) =>
     var approvedBanks = (await db.LoanBankOptions.AsNoTracking()
         .Where(bank => loanIds.Contains(bank.LoanApplicationId) && bank.Status == LoanBankOptionStatus.Approved)
         .ToListAsync()).ToLookup(bank => bank.LoanApplicationId);
+    var exactLouLoanIds = (await LoanBankWorkflow.LoansRequiringExactFinalization(db)
+        .Where(id => loanIds.Contains(id)).Distinct().ToListAsync()).ToHashSet();
     loans = loans.Select(loan => LoanDecisionRules.WithApprovedBanks(
-        LoanDecisionRules.WithCreationHistory(loan, creationHistory[loan.Id]), approvedBanks[loan.Id])).ToList();
+        LoanDecisionRules.WithCreationHistory(loan, creationHistory[loan.Id]), approvedBanks[loan.Id])
+        with { RequiresExactLouFinalization = exactLouLoanIds.Contains(loan.Id) }).ToList();
     if (context.User.IsInRole("BossAdmin")) return Results.Ok(loans);
     var actor = StaffIdentity.CurrentUserId(context);
     var vehicles = await db.Vehicles.AsNoTracking().ToDictionaryAsync(vehicle => vehicle.Id);
@@ -2073,6 +2104,7 @@ backOffice.MapGet("/loans", async (AppDbContext db, HttpContext context) =>
         {
             CustomerId = Guid.Empty,
             ApprovedBanks = [],
+            RequiresExactLouFinalization = false,
             LoanAmount = null,
             LoanBank = null,
             InterestRate = null,
@@ -2255,6 +2287,8 @@ backOffice.MapPut("/loans/{id:guid}", async (Guid id, LoanApplication loan, AppD
     if (!validation.IsValid) return Results.BadRequest(validation);
     if (loan.Status == LoanStatus.Done)
     {
+        if (existingLoan.Status != LoanStatus.Done && await LoanBankWorkflow.LoansRequiringExactFinalization(db).AnyAsync(loanId => loanId == id))
+            return Results.BadRequest(new ApiError("Use the exact reviewed LOU final confirmation action to complete this loan."));
         var finalBanks = await db.LoanBankOptions.AsNoTracking().Where(row => row.LoanApplicationId == id).ToListAsync();
         var finalBank = finalBanks.SingleOrDefault(row => row.IsSelected);
         if (finalBank is null || finalBank.Status != LoanBankOptionStatus.Approved || !finalBank.LouDocumentId.HasValue)
@@ -2295,16 +2329,15 @@ backOffice.MapGet("/deliveries/workboard", async (AppDbContext db, UserManager<A
     var deliveries = await db.DeliverySchedules.AsNoTracking().OrderBy(delivery => delivery.ScheduledDate).ToListAsync();
     var vehicles = (await db.Vehicles.AsNoTracking().ToListAsync()).ToDictionary(vehicle => vehicle.Id);
     var customers = (await db.Customers.AsNoTracking().ToListAsync()).ToDictionary(customer => customer.Id);
-    var finalSellingPriceByBuyer = (await db.LoanApplications.AsNoTracking()
-            .Where(loan => loan.Status == LoanStatus.Done && loan.FinalSellingPrice.HasValue)
+    var completedLoanByBuyer = (await db.LoanApplications.AsNoTracking()
+            .Where(loan => loan.Status == LoanStatus.Done)
             .ToListAsync())
         .GroupBy(loan => (loan.VehicleId, loan.CustomerId))
         .ToDictionary(
             group => group.Key,
             group => group.OrderByDescending(loan => loan.DecisionAt ?? loan.SubmittedAt?.ToDateTime(TimeOnly.MinValue) ?? DateTime.MinValue)
                 .ThenByDescending(loan => loan.Id)
-                .Select(loan => loan.FinalSellingPrice)
-                .FirstOrDefault());
+                .First());
     var documents = await db.DocumentBlobs.AsNoTracking().Where(document => document.DeliveryScheduleId.HasValue).ToListAsync();
     var payments = await db.PaymentRecords.AsNoTracking().ToListAsync();
     var financeInvoices = await db.FinanceInvoices.AsNoTracking().ToListAsync();
@@ -2334,7 +2367,7 @@ backOffice.MapGet("/deliveries/workboard", async (AppDbContext db, UserManager<A
             financeClearedVehicleIds.Contains(vehicle.Id),
             documents,
             today,
-            finalSellingPriceByBuyer.GetValueOrDefault((vehicle.Id, customer.Id))));
+            hasCanonicalBuyer ? completedLoanByBuyer.GetValueOrDefault((vehicle.Id, customer.Id)) : null));
     }
     return Results.Ok(result);
 }).RequireAuthorization("Deliveries");
@@ -4490,26 +4523,249 @@ backOffice.MapPut("/daily-spends/{id:guid}", async (Guid id, DailySpend spend, A
     return Results.Ok(spend);
 }).RequireAuthorization("Finance");
 
-backOffice.MapGet("/broker-commissions", async (AppDbContext db) => await db.BrokerCommissions.AsNoTracking().OrderBy(commission => commission.BrokerName).ToListAsync()).RequireAuthorization("Finance");
-backOffice.MapPost("/broker-commissions", async (BrokerCommission commission, AppDbContext db, HttpContext context) =>
+backOffice.MapGet("/sales/commission-claims/monthly", async (string? month, AppDbContext db, HttpContext context, CancellationToken cancellationToken) =>
 {
-    var validation = FinanceRules.ValidateBrokerCommission(commission, await db.Vehicles.AsNoTracking().ToListAsync());
-    if (!validation.IsValid) return Results.BadRequest(validation);
-    db.BrokerCommissions.Add(commission);
-    ApiAudit.Add(db, context.User, "brokerCommission.created", nameof(BrokerCommission), commission.Id);
-    await db.SaveChangesAsync();
-    return Results.Created($"/api/broker-commissions/{commission.Id}", commission);
+    var actor = StaffIdentity.CurrentUserId(context);
+    if (string.IsNullOrWhiteSpace(actor) || !context.User.IsInRole("Sales")) return Results.Forbid();
+    return await BrokerMonthlyCompensation.ReadAsync(db, actor, month, cancellationToken);
+}).RequireAuthorization("Sales");
+backOffice.MapGet("/broker-commissions/monthly", async (string brokerUserId, string? month, AppDbContext db, CancellationToken cancellationToken) =>
+{
+    if (string.IsNullOrWhiteSpace(brokerUserId)) return Results.BadRequest(new ApiError("Select a broker to review."));
+    return await BrokerMonthlyCompensation.ReadAsync(db, brokerUserId, month, cancellationToken);
 }).RequireAuthorization("Finance");
-backOffice.MapPut("/broker-commissions/{id:guid}", async (Guid id, BrokerCommission commission, AppDbContext db, HttpContext context) =>
+backOffice.MapGet("/sales/commission-claims/vehicles", async (AppDbContext db, HttpContext context, UserManager<AppUser> userManager, CancellationToken cancellationToken) =>
+{
+    if (!context.User.IsInRole("Sales")) return Results.Forbid();
+    var actorUserId = StaffIdentity.CurrentUserId(context);
+    if (string.IsNullOrWhiteSpace(actorUserId)) return Results.Unauthorized();
+    var brokerGrade = (await userManager.FindByIdAsync(actorUserId))?.BrokerGrade;
+    var vehicles = await db.Vehicles.AsNoTracking()
+        .Where(vehicle => vehicle.SalesAgentUserId == actorUserId &&
+            db.BrokerDealPrices.Any(price => price.VehicleId == vehicle.Id) &&
+            !db.BrokerVehicleDeals.Any(deal => deal.VehicleId == vehicle.Id && deal.BrokerUserId != null && deal.BrokerUserId != actorUserId) &&
+            !db.BrokerCommissions.Any(commission => commission.VehicleId == vehicle.Id))
+        .OrderBy(vehicle => vehicle.PlateNumber)
+        .ToListAsync(cancellationToken);
+    var vehicleIds = vehicles.Select(vehicle => vehicle.Id).ToArray();
+    var actualPrices = await db.BrokerDealPrices.AsNoTracking()
+        .Where(price => vehicleIds.Contains(price.VehicleId))
+        .ToDictionaryAsync(price => price.VehicleId, cancellationToken);
+    var dealRecords = await db.BrokerVehicleDeals.AsNoTracking()
+        .Where(deal => vehicleIds.Contains(deal.VehicleId))
+        .ToDictionaryAsync(deal => deal.VehicleId, cancellationToken);
+    return Results.Ok(vehicles.Select(vehicle => new BrokerCommissionClaimVehicleOption(
+        vehicle.Id, vehicle.PlateNumber, $"{vehicle.Make} {vehicle.Model} {vehicle.Year}".Trim(),
+        vehicle.SellingPrice, actualPrices.GetValueOrDefault(vehicle.Id)?.Amount, null,
+        dealRecords.GetValueOrDefault(vehicle.Id)?.DealDate,
+        BrokerCommissionRules.Calculate(brokerGrade, vehicle.SellingPrice, actualPrices.GetValueOrDefault(vehicle.Id)?.Amount))));
+}).RequireAuthorization("Sales");
+
+backOffice.MapGet("/sales/commission-claims", async (AppDbContext db, HttpContext context, CancellationToken cancellationToken) =>
+{
+    if (!context.User.IsInRole("Sales")) return Results.Forbid();
+    var actorUserId = StaffIdentity.CurrentUserId(context);
+    if (string.IsNullOrWhiteSpace(actorUserId)) return Results.Unauthorized();
+    var claims = await db.BrokerCommissions.AsNoTracking()
+        .Where(commission => commission.BrokerUserId == actorUserId && commission.ClaimStatus != null)
+        .OrderByDescending(commission => commission.DeliveryDate)
+        .ThenByDescending(commission => commission.Id)
+        .ToListAsync(cancellationToken);
+    var vehicleIds = claims.Select(claim => claim.VehicleId).Distinct().ToArray();
+    var vehicles = await db.Vehicles.AsNoTracking().Where(vehicle => vehicleIds.Contains(vehicle.Id)).ToDictionaryAsync(vehicle => vehicle.Id, cancellationToken);
+    var dealRecords = await db.BrokerVehicleDeals.AsNoTracking()
+        .Where(deal => vehicleIds.Contains(deal.VehicleId))
+        .ToDictionaryAsync(deal => deal.VehicleId, cancellationToken);
+    return Results.Ok(claims.Select(claim =>
+    {
+        var vehicle = vehicles.GetValueOrDefault(claim.VehicleId);
+        return new SalesCommissionClaimResponse(
+            claim.Id, claim.VehicleId, claim.BrokerUserId, claim.BrokerName,
+            vehicle?.PlateNumber ?? "", vehicle is null ? "" : $"{vehicle.Make} {vehicle.Model} {vehicle.Year}".Trim(),
+            claim.DeliveryDate!.Value, dealRecords.GetValueOrDefault(claim.VehicleId)?.DealDate, claim.BasePriceSnapshot, claim.ActualPriceSnapshot,
+            claim.Amount, claim.ApprovalStatus!, claim.ApprovedBy, claim.ApprovedAt, claim.PaidBy, claim.PaidAt,
+            claim.BrokerGrade, claim.CommissionEstimate);
+    }));
+}).RequireAuthorization("Sales");
+
+backOffice.MapPost("/sales/commission-claims", async (BrokerCommissionClaimRequest request, AppDbContext db, HttpContext context, UserManager<AppUser> userManager, CancellationToken cancellationToken) =>
+{
+    if (!context.User.IsInRole("Sales")) return Results.Forbid();
+    var actorUserId = StaffIdentity.CurrentUserId(context);
+    if (string.IsNullOrWhiteSpace(actorUserId)) return Results.Unauthorized();
+    // The vehicle lock serializes claims for this sale. A waiter must see the first claim after acquiring the lock.
+    await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+    try
+    {
+        var vehicle = await FinanceApi.LockVehicleAsync(db, request.VehicleId);
+        if (vehicle is null || !string.Equals(vehicle.SalesAgentUserId, actorUserId, StringComparison.Ordinal)) return Results.Forbid();
+        var actualPrice = await db.BrokerDealPrices
+            .FromSqlInterpolated($"SELECT * FROM \"BrokerDealPrices\" WHERE \"VehicleId\" = {request.VehicleId} FOR UPDATE")
+            .SingleOrDefaultAsync(cancellationToken);
+        var dealRecord = await db.BrokerVehicleDeals
+            .FromSqlInterpolated($"SELECT * FROM \"BrokerVehicleDeals\" WHERE \"VehicleId\" = {request.VehicleId} FOR UPDATE")
+            .SingleOrDefaultAsync(cancellationToken);
+        if (dealRecord?.BrokerUserId is { Length: > 0 } creditedBroker && !string.Equals(creditedBroker, actorUserId, StringComparison.Ordinal))
+            return Results.Forbid();
+        var validation = BrokerCommissionClaimRules.Validate(request, vehicle, actualPrice);
+        if (!validation.IsValid) return Results.BadRequest(validation);
+        if (await db.BrokerCommissions.AsNoTracking().AnyAsync(item => item.VehicleId == request.VehicleId, cancellationToken))
+            return Results.Conflict(new ApiError("An existing commission for this vehicle requires Finance review before a new claim can be submitted."));
+
+        if (dealRecord is not null && dealRecord.BrokerUserId is null)
+        {
+            var creditedDeal = dealRecord with { BrokerUserId = actorUserId };
+            db.Entry(dealRecord).CurrentValues.SetValues(creditedDeal);
+            ApiAudit.Add(db, context.User, "brokerDeal.creditedByClaim", nameof(BrokerVehicleDeal), request.VehicleId);
+            dealRecord = creditedDeal;
+        }
+
+        var appUser = await userManager.FindByIdAsync(actorUserId);
+        var claim = new BrokerCommission
+        {
+            VehicleId = vehicle.Id,
+            BrokerUserId = actorUserId,
+            BrokerName = string.IsNullOrWhiteSpace(appUser?.DisplayName) ? AuditTrail.ActorFrom(context.User) : appUser.DisplayName.Trim(),
+            BrokerGrade = appUser?.BrokerGrade,
+            Amount = request.Amount,
+            DeliveryDate = request.DeliveryDate,
+            BasePriceSnapshot = vehicle.SellingPrice,
+            ActualPriceSnapshot = actualPrice!.Amount,
+            ClaimStatus = BrokerCommissionClaimStatus.PendingApproval,
+            IsPaid = false,
+            Cp58Required = false,
+            Cp58Prepared = false
+        };
+        db.BrokerCommissions.Add(claim);
+        ApiAudit.Add(db, context.User, "brokerCommission.claimSubmitted", nameof(BrokerCommission), claim.Id);
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return Results.Created($"/api/sales/commission-claims/{claim.Id}", new SalesCommissionClaimResponse(
+            claim.Id, claim.VehicleId, claim.BrokerUserId, claim.BrokerName, vehicle.PlateNumber,
+            $"{vehicle.Make} {vehicle.Model} {vehicle.Year}".Trim(), claim.DeliveryDate!.Value, dealRecord?.DealDate,
+            claim.BasePriceSnapshot, claim.ActualPriceSnapshot, claim.Amount, claim.ApprovalStatus!,
+            claim.ApprovedBy, claim.ApprovedAt, claim.PaidBy, claim.PaidAt, claim.BrokerGrade, claim.CommissionEstimate));
+    }
+    catch (DbUpdateException exception) when (FinanceApi.IsUniqueViolation(exception, "UX_BrokerCommissions_NewClaimVehicle"))
+    {
+        return Results.Conflict(new ApiError("A commission claim already exists for this vehicle."));
+    }
+}).RequireAuthorization("Sales");
+
+backOffice.MapGet("/broker-commissions", async (AppDbContext db, CancellationToken cancellationToken) =>
+{
+    var commissions = await db.BrokerCommissions.AsNoTracking().OrderBy(commission => commission.BrokerName).ToListAsync(cancellationToken);
+    var vehicleIds = commissions.Select(commission => commission.VehicleId).Distinct().ToArray();
+    var dealRecords = await db.BrokerVehicleDeals.AsNoTracking()
+        .Where(deal => vehicleIds.Contains(deal.VehicleId))
+        .ToDictionaryAsync(deal => deal.VehicleId, cancellationToken);
+    return Results.Ok(commissions.Select(commission => commission with
+    {
+        DealDate = dealRecords.GetValueOrDefault(commission.VehicleId)?.DealDate
+    }));
+}).RequireAuthorization("Finance");
+backOffice.MapPost("/broker-commissions", () => Results.Conflict(new ApiError("New broker commission rows must use the sales commission-claim workflow."))).RequireAuthorization("Finance");
+backOffice.MapPost("/broker-commissions/{id:guid}/approve", async (Guid id, AppDbContext db, HttpContext context, CancellationToken cancellationToken) =>
+{
+    var claim = await db.BrokerCommissions.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
+    if (claim is null) return Results.NotFound();
+    if (!BrokerCommissionClaimRules.IsNewClaim(claim)) return Results.Conflict(new ApiError("Legacy broker commission rows cannot be approved retroactively."));
+    if (claim.ClaimStatus is BrokerCommissionClaimStatus.Approved or BrokerCommissionClaimStatus.Paid)
+        return Results.Ok(await BrokerCommissionResponseRules.WithDealDateAsync(db, claim, cancellationToken));
+    if (claim.ClaimStatus != BrokerCommissionClaimStatus.PendingApproval) return Results.Conflict(new ApiError("Only pending commission claims can be approved."));
+
+    var actorUserId = StaffIdentity.CurrentUserId(context);
+    var approvedAt = DateTime.UtcNow;
+    await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+    var changed = await db.BrokerCommissions
+        .Where(item => item.Id == id && item.ClaimStatus == BrokerCommissionClaimStatus.PendingApproval)
+        .ExecuteUpdateAsync(update => update
+            .SetProperty(item => item.ClaimStatus, BrokerCommissionClaimStatus.Approved)
+            .SetProperty(item => item.ApprovedByUserId, actorUserId)
+            .SetProperty(item => item.ApprovedAt, approvedAt), cancellationToken);
+    if (changed == 0) return Results.Conflict(new ApiError("The commission claim changed before approval; reload and try again."));
+    ApiAudit.Add(db, context.User, "brokerCommission.claimApproved", nameof(BrokerCommission), id);
+    await db.SaveChangesAsync(cancellationToken);
+    await transaction.CommitAsync(cancellationToken);
+    var updated = await db.BrokerCommissions.AsNoTracking().SingleAsync(item => item.Id == id, cancellationToken);
+    return Results.Ok(await BrokerCommissionResponseRules.WithDealDateAsync(db, updated, cancellationToken));
+}).RequireAuthorization("BossAdmin");
+
+backOffice.MapPost("/broker-commissions/{id:guid}/pay", async (Guid id, AppDbContext db, HttpContext context, CancellationToken cancellationToken) =>
+{
+    var claim = await db.BrokerCommissions.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
+    if (claim is null) return Results.NotFound();
+    if (!BrokerCommissionClaimRules.IsNewClaim(claim)) return Results.Conflict(new ApiError("Legacy broker commission rows must retain their historical payment state."));
+    if (claim.ClaimStatus == BrokerCommissionClaimStatus.Paid || claim.IsPaid)
+        return Results.Ok(await BrokerCommissionResponseRules.WithDealDateAsync(db, claim, cancellationToken));
+    if (claim.ClaimStatus != BrokerCommissionClaimStatus.Approved) return Results.Conflict(new ApiError("Only approved commission claims can be paid."));
+
+    var actorUserId = StaffIdentity.CurrentUserId(context);
+    var paidAt = DateTime.UtcNow;
+    await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+    var changed = await db.BrokerCommissions
+        .Where(item => item.Id == id && item.ClaimStatus == BrokerCommissionClaimStatus.Approved && !item.IsPaid)
+        .ExecuteUpdateAsync(update => update
+            .SetProperty(item => item.ClaimStatus, BrokerCommissionClaimStatus.Paid)
+            .SetProperty(item => item.IsPaid, true)
+            .SetProperty(item => item.PaidByUserId, actorUserId)
+            .SetProperty(item => item.PaidAt, paidAt), cancellationToken);
+    if (changed == 0) return Results.Conflict(new ApiError("The commission claim changed before payment; reload and try again."));
+    ApiAudit.Add(db, context.User, "brokerCommission.claimPaid", nameof(BrokerCommission), id);
+    await db.SaveChangesAsync(cancellationToken);
+    await transaction.CommitAsync(cancellationToken);
+    var updated = await db.BrokerCommissions.AsNoTracking().SingleAsync(item => item.Id == id, cancellationToken);
+    return Results.Ok(await BrokerCommissionResponseRules.WithDealDateAsync(db, updated, cancellationToken));
+}).RequireAuthorization("Finance");
+
+backOffice.MapPut("/broker-commissions/{id:guid}/metadata", async (Guid id, BrokerCommissionMetadataUpdateRequest request, AppDbContext db, HttpContext context, CancellationToken cancellationToken) =>
+{
+    var existing = await db.BrokerCommissions.FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
+    if (existing is null) return Results.NotFound();
+    if (request.Cp58Prepared && !request.Cp58Required)
+        return Results.BadRequest(new ApiError("CP58 cannot be marked prepared unless CP58 is required."));
+    var updated = existing with
+    {
+        DueDate = request.DueDate,
+        Cp58Required = request.Cp58Required,
+        Cp58Prepared = request.Cp58Prepared
+    };
+    db.Entry(existing).CurrentValues.SetValues(updated);
+    ApiAudit.Add(db, context.User, "brokerCommission.metadataUpdated", nameof(BrokerCommission), id);
+    await db.SaveChangesAsync(cancellationToken);
+    return Results.Ok(await BrokerCommissionResponseRules.WithDealDateAsync(db, updated, cancellationToken));
+}).RequireAuthorization("Finance");
+
+backOffice.MapPut("/broker-commissions/{id:guid}", async (Guid id, BrokerCommission commission, AppDbContext db, HttpContext context, CancellationToken cancellationToken) =>
 {
     if (id != commission.Id) return Results.BadRequest(ApiErrors.RouteIdMismatch("broker commission"));
-    if (!await db.BrokerCommissions.AnyAsync(item => item.Id == id)) return Results.NotFound();
-    var validation = FinanceRules.ValidateBrokerCommission(commission, await db.Vehicles.AsNoTracking().ToListAsync());
+    var existing = await db.BrokerCommissions.FirstOrDefaultAsync(item => item.Id == id);
+    if (existing is null) return Results.NotFound();
+    if (existing.BrokerUserId is not null || existing.ClaimStatus is not null) return Results.Conflict(new ApiError("Commission claims must be changed through their workflow routes."));
+    await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+    if (existing.VehicleId != commission.VehicleId)
+    {
+        await FinanceApi.LockVehicleAsync(db, commission.VehicleId);
+        if (await db.BrokerCommissions.AnyAsync(row => row.VehicleId == commission.VehicleId && row.ClaimStatus != null, cancellationToken))
+            return Results.Conflict(new ApiError("This vehicle already has a commission claim."));
+    }
+    var legacyUpdate = existing with
+    {
+        VehicleId = commission.VehicleId,
+        BrokerName = commission.BrokerName,
+        Amount = commission.Amount,
+        DueDate = commission.DueDate,
+        IsPaid = commission.IsPaid,
+        Cp58Required = commission.Cp58Required,
+        Cp58Prepared = commission.Cp58Prepared
+    };
+    var validation = FinanceRules.ValidateBrokerCommission(legacyUpdate, await db.Vehicles.AsNoTracking().ToListAsync());
     if (!validation.IsValid) return Results.BadRequest(validation);
-    db.BrokerCommissions.Update(commission);
-    ApiAudit.Add(db, context.User, "brokerCommission.updated", nameof(BrokerCommission), commission.Id);
+    db.Entry(existing).CurrentValues.SetValues(legacyUpdate);
+    ApiAudit.Add(db, context.User, "brokerCommission.updated", nameof(BrokerCommission), legacyUpdate.Id);
     await db.SaveChangesAsync();
-    return Results.Ok(commission);
+    await transaction.CommitAsync(cancellationToken);
+    return Results.Ok(await BrokerCommissionResponseRules.WithDealDateAsync(db, legacyUpdate, cancellationToken));
 }).RequireAuthorization("Finance");
 
 backOffice.MapGet("/debt-recoveries", async (AppDbContext db) => await db.DebtRecoveryCases.AsNoTracking().OrderBy(debt => debt.FollowUpDate).ToListAsync()).RequireAuthorization("Finance");
@@ -4624,7 +4880,20 @@ backOffice.MapGet("/payment-vouchers/{id:guid}/pdf", async (Guid id, AppDbContex
     await db.SaveChangesAsync();
     return Results.File(pdf.Content, "application/pdf", $"{pdf.VoucherNumber}.pdf");
 }).RequireAuthorization("Finance");
-backOffice.MapGet("/leads", async (AppDbContext db) => await db.Leads.AsNoTracking().OrderByDescending(lead => lead.CreatedAt).ToListAsync()).RequireAuthorization("Sales");
+backOffice.MapGet("/leads", async (AppDbContext db, HttpContext context, CancellationToken token) =>
+{
+    var actor = StaffIdentity.CurrentUserId(context);
+    var isBoss = context.User.IsInRole("BossAdmin");
+    var rows = await db.Leads.AsNoTracking().OrderByDescending(lead => lead.CreatedAt)
+        .Select(lead => new
+        {
+            Lead = lead,
+            DealDate = db.BrokerVehicleDeals.Where(deal => deal.VehicleId == lead.VehicleId &&
+                (isBoss || (lead.TakenByUserId == actor && deal.BrokerUserId == actor)))
+                .Select(deal => (DateOnly?)deal.DealDate).FirstOrDefault()
+        }).ToListAsync(token);
+    return Results.Ok(rows.Select(row => row.Lead with { DealDate = row.DealDate }));
+}).RequireAuthorization("Sales");
 backOffice.MapPost("/leads/{id:guid}/vehicle/{vehicleId:guid}", async (Guid id, Guid vehicleId, AppDbContext db, HttpContext context) =>
 {
     var userId = StaffIdentity.CurrentUserId(context);
@@ -4668,7 +4937,7 @@ backOffice.MapPut("/leads/{id:guid}", async (Guid id, Lead lead, AppDbContext db
         {
             return Results.BadRequest(new ValidationResult([new ValidationError("lead_sales_agent_required", "Assign the lead to a sales agent before recording a sale.")]));
         }
-        var vehicle = await db.Vehicles.FirstOrDefaultAsync(item => item.Id == updatedLead.VehicleId);
+        var vehicle = await FinanceApi.LockVehicleAsync(db, updatedLead.VehicleId);
         if (vehicle is null) return Results.BadRequest(new ValidationResult([new ValidationError("vehicle_not_found", "Sold lead must be linked to an existing vehicle.")]));
         if (!string.IsNullOrWhiteSpace(vehicle.SalesAgentUserId) && !string.Equals(vehicle.SalesAgentUserId, updatedLead.TakenByUserId, StringComparison.Ordinal))
         {
@@ -4680,6 +4949,9 @@ backOffice.MapPut("/leads/{id:guid}", async (Guid id, Lead lead, AppDbContext db
             SalesAgentName = vehicle.SalesAgentName ?? updatedLead.TakenByName ?? currentUserName
         };
         db.Entry(vehicle).CurrentValues.SetValues(attributed);
+        var alreadySold = existingLead.Status == LeadStatus.Closed && existingLead.ClosureOutcome == LeadClosureOutcome.Sold;
+        var dateError = await BrokerDealDates.RecordAsync(db, context, attributed, lead.DealDate, closingLead: true, requireDate: !alreadySold);
+        if (dateError is not null) return dateError;
         ApiAudit.Add(db, context.User, "vehicle.salesAgentAttributed", nameof(Vehicle), vehicle.Id);
     }
     db.Entry(existingLead).CurrentValues.SetValues(updatedLead);
@@ -4691,11 +4963,14 @@ backOffice.MapPut("/leads/{id:guid}", async (Guid id, Lead lead, AppDbContext db
 backOffice.MapPut("/sales/workboard/{vehicleId:guid}/actual-selling-price", async (Guid vehicleId, BrokerDealPriceRequest request, AppDbContext db, HttpContext context, CancellationToken cancellationToken) =>
 {
     var actorUserId = StaffIdentity.CurrentUserId(context);
-    var vehicle = await db.Vehicles.FirstOrDefaultAsync(item => item.Id == vehicleId, cancellationToken);
+    await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+    var vehicle = await FinanceApi.LockVehicleAsync(db, vehicleId);
     if (vehicle is null) return Results.NotFound();
     if (!BrokerDealPriceRules.CanUpdate(vehicle, context.User, actorUserId)) return Results.Forbid();
     var validationError = BrokerDealPriceRules.Validate(request);
     if (validationError is not null) return Results.BadRequest(new ApiError(validationError));
+    var dateError = await BrokerDealDates.RecordAsync(db, context, vehicle, request.DealDate, closingLead: false);
+    if (dateError is not null) return dateError;
 
     var existing = await db.BrokerDealPrices.FirstOrDefaultAsync(item => item.VehicleId == vehicleId, cancellationToken);
     var brokerName = AuditTrail.ActorFrom(context.User);
@@ -4706,6 +4981,7 @@ backOffice.MapPut("/sales/workboard/{vehicleId:guid}/actual-selling-price", asyn
     else db.Entry(existing).CurrentValues.SetValues(updated);
     ApiAudit.Add(db, context.User, "brokerDealPrice.updated", nameof(BrokerDealPrice), updated.Id);
     await db.SaveChangesAsync(cancellationToken);
+    await transaction.CommitAsync(cancellationToken);
     return Results.Ok(updated);
 }).RequireAuthorization("Sales");
 
@@ -4759,6 +5035,7 @@ backOffice.MapGet("/sales/workboard", async (string? agentUserId, AppDbContext d
         payments,
         isBoss ? agentOptions : [],
         includeUnassigned: isBoss && string.IsNullOrWhiteSpace(agentUserId),
+        brokerDeals: await db.BrokerVehicleDeals.AsNoTracking().ToListAsync(),
         financeInvoices: financeInvoices,
         collections: collections,
         brokerDealPrices: brokerDealPrices));
@@ -4816,10 +5093,34 @@ admin.MapGet("/users", async (UserManager<AppUser> userManager) =>
     foreach (var user in users)
     {
         var roles = await userManager.GetRolesAsync(user);
-        result.Add(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles.Order().ToArray(), user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow));
+        result.Add(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles.Order().ToArray(), user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade));
     }
 
     return Results.Ok(result);
+});
+admin.MapPut("/users/{id}/broker-grade", async (string id, UpdateBrokerGradeRequest request, UserManager<AppUser> userManager, AppDbContext db, HttpContext context, CancellationToken cancellationToken) =>
+{
+    BrokerGrade? brokerGrade = null;
+    if (request.BrokerGrade is not null)
+    {
+        if (!Enum.TryParse<BrokerGrade>(request.BrokerGrade.Trim(), true, out var parsed) || !Enum.IsDefined(parsed))
+            return Results.BadRequest(new ApiError("Broker grade must be Senior, Junior, SuperJunior, or null."));
+        brokerGrade = parsed;
+    }
+
+    var user = await userManager.FindByIdAsync(id);
+    if (user is null) return Results.NotFound();
+    if (!await userManager.IsInRoleAsync(user, "Sales"))
+        return Results.BadRequest(new ApiError("Broker grade can only be configured for Sales users."));
+
+    await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+    user.BrokerGrade = brokerGrade;
+    var targetUserEntityId = Guid.TryParse(user.Id, out var parsedTargetUserId) ? parsedTargetUserId : Guid.Empty;
+    ApiAudit.Add(db, context.User, $"staffUser.brokerGradeUpdated targetUserId={user.Id} grade={brokerGrade?.ToString() ?? "null"}", nameof(AppUser), targetUserEntityId);
+    await db.SaveChangesAsync(cancellationToken);
+    await transaction.CommitAsync(cancellationToken);
+    var roles = (await userManager.GetRolesAsync(user)).Order().ToArray();
+    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade));
 });
 admin.MapPost("/users", async (CreateStaffUserRequest request, UserManager<AppUser> userManager, AppDbContext db, HttpContext context) =>
 {
@@ -4875,7 +5176,7 @@ admin.MapPut("/users/{id}", async (string id, UpdateStaffUserRequest request, Us
     var roles = (await userManager.GetRolesAsync(user)).Order().ToArray();
     ApiAudit.Add(db, context.User, "staffUser.updated", nameof(AppUser), Guid.NewGuid());
     await db.SaveChangesAsync();
-    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow));
+    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade));
 });
 admin.MapPut("/users/{id}/password", async (string id, ResetStaffPasswordRequest request, UserManager<AppUser> userManager, AppDbContext db, HttpContext context) =>
 {
@@ -4898,7 +5199,7 @@ admin.MapPut("/users/{id}/password", async (string id, ResetStaffPasswordRequest
     var roles = (await userManager.GetRolesAsync(user)).Order().ToArray();
     ApiAudit.Add(db, context.User, "staffUser.passwordReset", nameof(AppUser), Guid.NewGuid());
     await db.SaveChangesAsync();
-    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow));
+    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade));
 });
 admin.MapPut("/users/{id}/status", async (string id, UpdateStaffUserStatusRequest request, UserManager<AppUser> userManager, AppDbContext db, HttpContext context) =>
 {
@@ -4930,7 +5231,7 @@ admin.MapPut("/users/{id}/status", async (string id, UpdateStaffUserStatusReques
     var roles = (await userManager.GetRolesAsync(user)).Order().ToArray();
     ApiAudit.Add(db, context.User, request.IsActive ? "staffUser.enabled" : "staffUser.disabled", nameof(AppUser), Guid.NewGuid());
     await db.SaveChangesAsync();
-    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow));
+    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade));
 });
 admin.MapPut("/users/{id}/roles", async (string id, UpdateStaffUserRolesRequest request, UserManager<AppUser> userManager, AppDbContext db, HttpContext context) =>
 {
@@ -4959,7 +5260,7 @@ admin.MapPut("/users/{id}/roles", async (string id, UpdateStaffUserRolesRequest 
 
     ApiAudit.Add(db, context.User, $"staffUser.rolesUpdated previous={string.Join("|", currentRoles)} new={string.Join("|", roles)}", nameof(AppUser), Guid.NewGuid());
     await db.SaveChangesAsync();
-    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow));
+    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade));
 });
 
 var hr = backOffice.MapGroup("/hr");
@@ -6201,7 +6502,7 @@ app.Run();
 
 public partial class Program;
 
-public sealed record StaffUserResponse(string Id, string Email, string DisplayName, string[] Roles, bool IsActive);
+public sealed record StaffUserResponse(string Id, string Email, string DisplayName, string[] Roles, bool IsActive, BrokerGrade? BrokerGrade = null);
 
 public sealed record CreateStaffUserRequest(string Email, string DisplayName, string Password, string Role);
 

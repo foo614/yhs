@@ -474,6 +474,13 @@ public static class SeedData
             );
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_BrokerDealPrices_VehicleId"
                 ON "BrokerDealPrices" ("VehicleId");
+            CREATE TABLE IF NOT EXISTS "BrokerVehicleDeals" (
+                "VehicleId" uuid PRIMARY KEY REFERENCES "Vehicles" ("Id") ON DELETE CASCADE,
+                "DealDate" date NOT NULL,
+                "BrokerUserId" text NULL
+            );
+            CREATE INDEX IF NOT EXISTS "IX_BrokerVehicleDeals_BrokerUserId_DealDate"
+                ON "BrokerVehicleDeals" ("BrokerUserId", "DealDate");
         """);
     }
 
@@ -890,6 +897,10 @@ public static class SeedData
             ALTER TABLE "Vehicles" ADD COLUMN IF NOT EXISTS "DealerParkingFee" numeric NULL;
             ALTER TABLE "Vehicles" ADD COLUMN IF NOT EXISTS "DealerLateCharge" numeric NULL;
             ALTER TABLE "Vehicles" ADD COLUMN IF NOT EXISTS "DealerDiscount" numeric NULL;
+            ALTER TABLE "Vehicles" ADD COLUMN IF NOT EXISTS "DealerTrailerFeeDocumentId" uuid NULL;
+            ALTER TABLE "Vehicles" ADD COLUMN IF NOT EXISTS "DealerParkingFeeDocumentId" uuid NULL;
+            ALTER TABLE "Vehicles" ADD COLUMN IF NOT EXISTS "DealerLateChargeDocumentId" uuid NULL;
+            ALTER TABLE "Vehicles" ADD COLUMN IF NOT EXISTS "DealerDiscountDocumentId" uuid NULL;
 
             CREATE TABLE IF NOT EXISTS "StockMovements" (
                 "Id" uuid NOT NULL,
@@ -1157,6 +1168,8 @@ public static class SeedData
             CREATE UNIQUE INDEX IF NOT EXISTS "UX_SettlementReplacement" ON "SettlementReminders" ("ReplacesSettlementId") WHERE "ReplacesSettlementId" IS NOT NULL;
             CREATE UNIQUE INDEX IF NOT EXISTS "UX_SettlementPaymentDocument" ON "SettlementReminders" ("PaymentDocumentId") WHERE "PaymentDocumentId" IS NOT NULL;
 
+            ALTER TABLE "AspNetUsers" ADD COLUMN IF NOT EXISTS "BrokerGrade" integer NULL;
+
             ALTER TABLE "DeliverySchedules" ADD COLUMN IF NOT EXISTS "InsuranceExpiryDate" date NULL;
             ALTER TABLE "DeliverySchedules" ADD COLUMN IF NOT EXISTS "RoadTaxExpiryDate" date NULL;
             ALTER TABLE "DeliverySchedules" ADD COLUMN IF NOT EXISTS "WindscreenInsuranceExpiryDate" date NULL;
@@ -1205,6 +1218,18 @@ public static class SeedData
                 CONSTRAINT "PK_BrokerCommissions" PRIMARY KEY ("Id")
             );
             ALTER TABLE "BrokerCommissions" ADD COLUMN IF NOT EXISTS "DueDate" date NULL;
+            ALTER TABLE "BrokerCommissions" ADD COLUMN IF NOT EXISTS "BrokerUserId" text NULL;
+            ALTER TABLE "BrokerCommissions" ADD COLUMN IF NOT EXISTS "BrokerGrade" integer NULL;
+            ALTER TABLE "BrokerCommissions" ADD COLUMN IF NOT EXISTS "DeliveryDate" date NULL;
+            ALTER TABLE "BrokerCommissions" ADD COLUMN IF NOT EXISTS "BasePriceSnapshot" numeric NULL;
+            ALTER TABLE "BrokerCommissions" ADD COLUMN IF NOT EXISTS "ActualPriceSnapshot" numeric NULL;
+            ALTER TABLE "BrokerCommissions" ADD COLUMN IF NOT EXISTS "ClaimStatus" integer NULL;
+            ALTER TABLE "BrokerCommissions" ADD COLUMN IF NOT EXISTS "ApprovedByUserId" text NULL;
+            ALTER TABLE "BrokerCommissions" ADD COLUMN IF NOT EXISTS "ApprovedAt" timestamp with time zone NULL;
+            ALTER TABLE "BrokerCommissions" ADD COLUMN IF NOT EXISTS "PaidByUserId" text NULL;
+            ALTER TABLE "BrokerCommissions" ADD COLUMN IF NOT EXISTS "PaidAt" timestamp with time zone NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS "UX_BrokerCommissions_NewClaimVehicle"
+                ON "BrokerCommissions" ("VehicleId") WHERE "BrokerUserId" IS NOT NULL;
 
             CREATE TABLE IF NOT EXISTS "DebtRecoveryCases" (
                 "Id" uuid NOT NULL,

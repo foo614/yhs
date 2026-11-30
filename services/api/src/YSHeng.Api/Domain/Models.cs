@@ -29,6 +29,10 @@ public enum DeliveryAccountingChargeType { Insurance, RoadTax }
 public enum AccountingConfirmationStatus { Draft, FinanceConfirmed }
 public enum CashHandoverStatus { ReceivedBySales, PendingHandover, HandedOver, Rejected, Receipted }
 public enum DebtRecoveryStatus { Open, FollowedUp, Closed }
+// Null on BrokerCommission means a legacy finance row whose history is retained
+// without inferring a submitter or past approval decision.
+public enum BrokerCommissionClaimStatus { PendingApproval, Approved, Paid }
+public enum BrokerGrade { Senior, Junior, SuperJunior }
 public enum RepairApprovalStatus { Pending, Approved, Rejected }
 public enum SupplierInvoiceAgingStatus { Unmatched, DueSoon, Overdue, Paid }
 public enum HrAttendanceStatus { Present, Late, HalfDay, Absent }
@@ -80,6 +84,10 @@ public sealed record Vehicle
     public decimal? DealerParkingFee { get; init; }
     public decimal? DealerLateCharge { get; init; }
     public decimal? DealerDiscount { get; init; }
+    public Guid? DealerTrailerFeeDocumentId { get; init; }
+    public Guid? DealerParkingFeeDocumentId { get; init; }
+    public Guid? DealerLateChargeDocumentId { get; init; }
+    public Guid? DealerDiscountDocumentId { get; init; }
     public decimal AdditionalCharges { get; init; }
     public decimal RefurbishmentTotal { get; init; }
     [NotMapped]
@@ -157,6 +165,7 @@ public sealed record Lead
     public DateOnly? BudgetSearchDate { get; init; }
     public LeadStatus Status { get; init; } = LeadStatus.New;
     public LeadClosureOutcome? ClosureOutcome { get; init; }
+    [NotMapped] public DateOnly? DealDate { get; init; }
     public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
     public string? TakenByUserId { get; init; }
     public string? TakenByName { get; init; }
@@ -190,6 +199,13 @@ public sealed record BrokerDealPrice
     public string BrokerUserId { get; init; } = "";
     public string BrokerName { get; init; } = "";
     public DateTime UpdatedAt { get; init; } = DateTime.UtcNow;
+}
+
+public sealed record BrokerVehicleDeal
+{
+    public Guid VehicleId { get; init; }
+    public DateOnly DealDate { get; init; }
+    public string? BrokerUserId { get; init; }
 }
 
 public sealed record BudgetSearch
@@ -451,6 +467,8 @@ public sealed record LoanApplication
     public DateTime? CreatedAt { get; init; }
     [NotMapped]
     public IReadOnlyList<LoanApprovedBank> ApprovedBanks { get; init; } = [];
+    [NotMapped]
+    public bool RequiresExactLouFinalization { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public bool RequiresExplicitOriginal { get; init; }
     public Guid Id { get; init; } = Guid.NewGuid();
@@ -717,8 +735,32 @@ public sealed record BrokerCommission
     public Guid Id { get; init; } = Guid.NewGuid();
     public Guid VehicleId { get; init; }
     public string BrokerName { get; init; } = "";
+    public string? BrokerUserId { get; init; }
+    public BrokerGrade? BrokerGrade { get; init; }
     public decimal Amount { get; init; }
     public DateOnly? DueDate { get; init; }
+    public DateOnly? DeliveryDate { get; init; }
+    [NotMapped] public DateOnly? DealDate { get; init; }
+    public decimal? BasePriceSnapshot { get; init; }
+    public decimal? ActualPriceSnapshot { get; init; }
+    public BrokerCommissionClaimStatus? ClaimStatus { get; init; }
+    public string? ApprovedByUserId { get; init; }
+    public DateTime? ApprovedAt { get; init; }
+    public string? PaidByUserId { get; init; }
+    public DateTime? PaidAt { get; init; }
+    [NotMapped]
+    public string? ApprovalStatus => ClaimStatus switch
+    {
+        BrokerCommissionClaimStatus.PendingApproval => "Submitted",
+        BrokerCommissionClaimStatus.Approved => "Approved",
+        BrokerCommissionClaimStatus.Paid => "Paid",
+        _ => null
+    };
+    [NotMapped] public decimal? BossSellingPrice => BasePriceSnapshot;
+    [NotMapped] public decimal? ActualDealPrice => ActualPriceSnapshot;
+    [NotMapped] public string? ApprovedBy => ApprovedByUserId;
+    [NotMapped] public string? PaidBy => PaidByUserId;
+    [NotMapped] public YSHeng.Api.Features.CommissionEstimate CommissionEstimate => YSHeng.Api.Features.BrokerCommissionRules.Calculate(BrokerGrade, BasePriceSnapshot, ActualPriceSnapshot);
     public bool IsPaid { get; init; }
     public bool Cp58Required { get; init; }
     public bool Cp58Prepared { get; init; }

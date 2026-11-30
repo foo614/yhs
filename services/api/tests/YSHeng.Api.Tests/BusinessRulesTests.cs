@@ -4336,7 +4336,10 @@ public sealed class BusinessRulesTests
             [],
             [],
             [],
-            [new BrokerCommission { VehicleId = vehicleId, BrokerName = "Ah Chong", Amount = 1800m }],
+            [
+                new BrokerCommission { VehicleId = vehicleId, BrokerName = "Ah Chong", Amount = 1800m },
+                new BrokerCommission { VehicleId = vehicleId, BrokerName = "Synthetic", Amount = 10_000m, ClaimStatus = BrokerCommissionClaimStatus.PendingApproval }
+            ],
             [],
             [],
             [],
@@ -6611,6 +6614,23 @@ public sealed class BusinessRulesTests
         Assert.Equal(vehicle.PurchasePrice, boss.PurchasePrice);
         Assert.Equal(vehicle.ModifiedPurchasePrice, boss.ModifiedPurchasePrice);
         Assert.Equal(900m, boss.RepairCost);
+    }
+
+    [Fact]
+    public void Dealer_fee_evidence_requires_same_vehicle_purchase_document_and_preserves_legacy_updates()
+    {
+        var vehicle = new Vehicle { DealerTrailerFee = 10, DealerParkingFee = 20 };
+        var document = new DocumentBlob { VehicleId = vehicle.Id, Category = FileCategory.PurchaseInvoice };
+        Assert.False(DealerFeeEvidence.Validate(vehicle, null, []).IsValid);
+        var linked = vehicle with { DealerTrailerFeeDocumentId = document.Id, DealerParkingFeeDocumentId = document.Id };
+        Assert.True(DealerFeeEvidence.Validate(linked, null, [document]).IsValid);
+        Assert.False(DealerFeeEvidence.Validate(linked, null, [document with { VehicleId = Guid.NewGuid() }]).IsValid);
+        Assert.False(DealerFeeEvidence.Validate(linked, null, [document with { Category = FileCategory.Voc }]).IsValid);
+        Assert.False(DealerFeeEvidence.Validate(linked with { DealerTrailerFeeDocumentId = null }, linked, [document]).IsValid);
+        Assert.True(DealerFeeEvidence.Validate(vehicle with { StockLocation = "Updated" }, vehicle, []).IsValid);
+        Assert.False(DealerFeeEvidence.Validate(vehicle with { DealerTrailerFee = 11 }, vehicle, []).IsValid);
+        Assert.False(DealerFeeEvidence.Validate(linked, null, []).IsValid);
+        Assert.Null(BackOfficeVehicleResponses.ToResponse(linked, false).DealerTrailerFeeDocumentId);
     }
 
     [Fact]

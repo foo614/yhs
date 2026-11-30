@@ -835,8 +835,9 @@ public sealed class WhatsAppPostgresTests
             db.Vehicles.Add(vehicle);
             db.DeliverySchedules.Add(delivery);
             db.LoanApplications.AddRange(
-                new LoanApplication { VehicleId = vehicle.Id, CustomerId = buyer.Id, Status = LoanStatus.Done, FinalSellingPrice = 50000m, SubmittedAt = new DateOnly(2026, 1, 1) },
-                new LoanApplication { VehicleId = vehicle.Id, CustomerId = other.Id, Status = LoanStatus.Done, FinalSellingPrice = 90000m, SubmittedAt = new DateOnly(2026, 2, 1) });
+                new LoanApplication { VehicleId = vehicle.Id, CustomerId = buyer.Id, Status = LoanStatus.Done, FinalSellingPrice = 50000m, LoanAmount = 42000m, DepositAmount = 0m, ContraAmount = 8000m, TradeInPlateNumber = "OLD123", SubmittedAt = new DateOnly(2026, 1, 1) },
+                new LoanApplication { VehicleId = vehicle.Id, CustomerId = other.Id, Status = LoanStatus.Done, FinalSellingPrice = 90000m, LoanAmount = 70000m, SubmittedAt = new DateOnly(2026, 2, 1) },
+                new LoanApplication { VehicleId = vehicle.Id, CustomerId = buyer.Id, Status = LoanStatus.Approved, LoanAmount = 99999m, SubmittedAt = new DateOnly(2026, 3, 1) });
             await db.SaveChangesAsync();
         }
         var response = await admin.GetAsync("/api/deliveries/workboard");
@@ -844,6 +845,10 @@ public sealed class WhatsAppPostgresTests
         var rows = await response.Content.ReadFromJsonAsync<JsonElement>();
         var row = rows.EnumerateArray().Single(item => item.GetProperty("id").GetGuid() == delivery.Id);
         Assert.Equal(50000m, row.GetProperty("finalSellingPrice").GetDecimal());
+        Assert.Equal(42000m, row.GetProperty("loanAmount").GetDecimal());
+        Assert.Equal(0m, row.GetProperty("depositAmount").GetDecimal());
+        Assert.Equal(8000m, row.GetProperty("contraAmount").GetDecimal());
+        Assert.Equal("OLD123", row.GetProperty("tradeInPlateNumber").GetString());
         Assert.NotEqual(JsonValueKind.Null, row.GetProperty("releasedAt").ValueKind);
     }
 
