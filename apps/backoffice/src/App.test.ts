@@ -117,15 +117,16 @@ describe("browser route state", () => {
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
-  it("forwards the reviewed VOC file from Vehicle intake to the multipart client", async () => {
+  it("forwards the reviewed VOC and the corresponding dealer fee invoice to the multipart client", async () => {
     const identityCard = new File(["identity"], "seller-ic.png", { type: "image/png" });
     const voc = new File(["voc"], "seller-voc.pdf", { type: "application/pdf" });
+    const chargeDocuments = { dealerParkingFeeDocument: new File(["parking"], "parking-invoice.pdf", { type: "application/pdf" }) };
     const createIntake = vi.fn().mockResolvedValue({ id: "intake-1" });
     const input = { vehicle: {} as Vehicle };
 
-    await createVehicleIntakeFromVehiclePage(createIntake, input, identityCard, voc);
+    await createVehicleIntakeFromVehiclePage(createIntake, input, identityCard, voc, undefined, chargeDocuments);
 
-    expect(createIntake).toHaveBeenCalledWith(input, identityCard, voc, undefined);
+    expect(createIntake).toHaveBeenCalledExactlyOnceWith(input, identityCard, voc, undefined, chargeDocuments);
   });
 
   it("formats workflow vehicle identity with plate, year, make, and model", () => {
