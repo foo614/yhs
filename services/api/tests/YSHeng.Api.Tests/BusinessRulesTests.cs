@@ -535,6 +535,56 @@ public sealed class BusinessRulesTests
     }
 
     [Fact]
+    public async Task Hr_worker_reviewed_days_are_required_and_source_changes_invalidate_payroll()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var period = new HrPayPeriod { Name = "September 2025", StartDate = new(2025, 9, 1), EndDate = new(2025, 9, 30), WorkingDays = 22 };
+        var profile = new HrPayrollProfile { StaffUserId = "worker", MonthlyBaseSalary = 2600m, MonthlyPayrollMethod = HrMonthlyPayrollMethod.Worker26 };
+        var leave = new HrLeaveRequest { StaffUserId = "worker", StartDate = period.StartDate, EndDate = period.StartDate, Days = 1, Type = HrLeaveType.UnpaidLeave, Status = HrLeaveStatus.Approved };
+        db.Users.Add(new AppUser { Id = "worker", UserName = "worker", DisplayName = "Worker" });
+        db.AddRange(period, profile, leave); await db.SaveChangesAsync();
+        var blocked = Assert.Single(await HrWorkflowStore.BuildPreview(db, period));
+        Assert.Contains("review credited days", blocked.BlockingReason);
+        var review = new HrPayrollDayReview { StaffUserId = "worker", PayPeriodId = period.Id, CreditedDays = 25, Notes = "Attendance and leave checked",
+            SourceHash = await HrWorkflowStore.DayReviewSourceHashAsync(db, period, "worker", await db.HrLeaveRequests.AsNoTracking().ToListAsync(), []) };
+        db.HrPayrollDayReviews.Add(review); await db.SaveChangesAsync();
+        var candidate = Assert.Single(await HrWorkflowStore.BuildPreview(db, period));
+        Assert.NotNull(candidate.Draft);
+        Assert.Equal(100m, candidate.Draft!.WorkerDayDeduction);
+        Assert.Equal(0m, candidate.Draft.UnpaidLeaveDeduction);
+        Assert.Equal(2500m, candidate.Draft.NetPay);
+        var statutory = HrWorkflowRules.ApplyStatutory(candidate.Draft, new(0, 100m, 0m, 0m, 0m, 0m, 0m, 0m, "Assessment"), "hr");
+        Assert.Equal(2400m, statutory.NetPay);
+        db.HrAttendanceRecords.Add(new HrAttendanceRecord { StaffUserId = "worker", AttendanceDate = period.StartDate, CheckInAt = new DateTime(2025, 9, 1, 1, 0, 0, DateTimeKind.Utc), CheckOutAt = new DateTime(2025, 9, 1, 9, 0, 0, DateTimeKind.Utc) });
+        await db.SaveChangesAsync();
+        Assert.Contains("review credited days", Assert.Single(await HrWorkflowStore.BuildPreview(db, period)).BlockingReason);
+        Assert.NotNull(await HrWorkflowStore.ValidateDraftSource(db, candidate.Draft));
+    }
+
+    [Fact]
+    public void Hr_worker_and_clerical_methods_use_reviewed_days_and_calendar_divisor()
+    {
+        var period = new HrPayPeriod { StartDate = new(2024, 2, 1), EndDate = new(2024, 2, 29), WorkingDays = 20 };
+        var profile = new HrPayrollProfile { StaffUserId = "worker", MonthlyBaseSalary = 2600m, MonthlyPayrollMethod = HrMonthlyPayrollMethod.Worker26 };
+        var leave = new HrLeaveRequest { StaffUserId = "worker", Type = HrLeaveType.UnpaidLeave, Status = HrLeaveStatus.Approved, StartDate = period.StartDate, EndDate = period.StartDate, Days = 1 };
+        HrPayslip Worker(decimal days) => HrRules.GeneratePayslip(profile, period, [leave], [], dayReview: new HrPayrollDayReview { CreditedDays = days });
+        Assert.Equal(2600m, Worker(26).NetPay);
+        Assert.Equal(2500m, Worker(25).NetPay);
+        Assert.Equal(2800m, Worker(28).NetPay);
+        Assert.Equal(0m, Worker(0).NetPay);
+        var clerical = HrRules.GeneratePayslip(profile with { MonthlyPayrollMethod = HrMonthlyPayrollMethod.ClericalCalendar, MonthlyBaseSalary = 2900m }, period, [leave]);
+        Assert.Equal(29, clerical.WorkingDays);
+        Assert.Equal(100m, clerical.UnpaidLeaveDeduction);
+        Assert.Equal(2800m, clerical.NetPay);
+        var fullUnpaid = HrRules.GeneratePayslip(profile with { MonthlyPayrollMethod = HrMonthlyPayrollMethod.ClericalCalendar },
+            period, [leave with { EndDate = period.EndDate, Days = 29 }]);
+        Assert.Equal(0m, fullUnpaid.NetPay);
+    }
+
+    [Fact]
     public async Task Hr_payroll_persistence_blocks_incomplete_hours_and_locked_regeneration()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");

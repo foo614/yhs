@@ -33,6 +33,8 @@ public enum DebtRecoveryStatus { Open, FollowedUp, Closed }
 // without inferring a submitter or past approval decision.
 public enum BrokerCommissionClaimStatus { PendingApproval, Approved, Paid }
 public enum BrokerGrade { Senior, Junior, SuperJunior }
+public enum BrokerMonthlyRestDayReviewStatus { PendingReview, HrReviewed, Confirmed }
+public enum BrokerRestDayDataQuality { Incomplete, ReadyForReview }
 public enum RepairApprovalStatus { Pending, Approved, Rejected }
 public enum SupplierInvoiceAgingStatus { Unmatched, DueSoon, Overdue, Paid }
 public enum HrAttendanceStatus { Present, Late, HalfDay, Absent }
@@ -44,6 +46,7 @@ public enum HrBusinessTripStatus { Pending, Approved, Rejected, Cancelled }
 public enum HrAttendanceReminderType { PendingApproval, UpcomingOutstation, MissingCheckOut }
 public enum HrPayslipStatus { Draft, Generated, PendingFinance, PendingBoss, Published }
 public enum HrEmploymentType { Monthly, Hourly }
+public enum HrMonthlyPayrollMethod { Legacy, Worker26, ClericalCalendar }
 public enum InspectionType { Awalan = 9001, Berkala = 9002, Khas = 9003, BerkalaSemula = 9004, PertukaranHakMilik = 9011 }
 public enum InspectionCompany { YSHengAuto, YSHengAutomotive }
 public enum InspectionStatus { Booked, Completed, Cancelled }
@@ -206,6 +209,31 @@ public sealed record BrokerVehicleDeal
     public Guid VehicleId { get; init; }
     public DateOnly DealDate { get; init; }
     public string? BrokerUserId { get; init; }
+}
+
+public sealed record BrokerMonthlyRestDayReview
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public string BrokerUserId { get; init; } = "";
+    public DateOnly Month { get; init; }
+    public BrokerMonthlyRestDayReviewStatus Status { get; init; } = BrokerMonthlyRestDayReviewStatus.PendingReview;
+    public BrokerRestDayDataQuality DataQuality { get; init; } = BrokerRestDayDataQuality.Incomplete;
+    public string ExpectedWorkDatesJson { get; init; } = "[]";
+    public string DayDetailsJson { get; init; } = "[]";
+    public int? CandidateRestDays { get; init; }
+    public int? ConfirmedRestDays { get; init; }
+    public int SoldCount { get; init; }
+    public decimal BasicSalary { get; init; }
+    public decimal TargetBonus { get; init; }
+    public decimal? RestDayDeduction { get; init; }
+    public decimal? NetBasicSalary { get; init; }
+    public string? ReviewNotes { get; init; }
+    public string? ReviewedByUserId { get; init; }
+    public DateTime? ReviewedAt { get; init; }
+    public string? ConfirmedByUserId { get; init; }
+    public DateTime? ConfirmedAt { get; init; }
+    public int Version { get; init; }
+    public DateTime UpdatedAt { get; init; } = DateTime.UtcNow;
 }
 
 public sealed record BudgetSearch
@@ -1053,6 +1081,7 @@ public sealed record HrLeaveAdjustment
 
 public sealed record HrPayrollProfile
 {
+    public HrMonthlyPayrollMethod MonthlyPayrollMethod { get; init; }
     public Guid Id { get; init; } = Guid.NewGuid();
     public string StaffUserId { get; init; } = "";
     public HrEmploymentType EmploymentType { get; init; } = HrEmploymentType.Monthly;
@@ -1075,8 +1104,28 @@ public sealed record HrPayPeriod
     public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
 }
 
+public sealed record HrPayrollDayReview
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public Guid PayPeriodId { get; init; }
+    public string StaffUserId { get; init; } = "";
+    public decimal CreditedDays { get; init; }
+    public string Notes { get; init; } = "";
+    public string SourceHash { get; init; } = "";
+    public string ReviewedBy { get; init; } = "";
+    public DateTime ReviewedAt { get; init; } = DateTime.UtcNow;
+}
+
 public sealed record HrPayslip
 {
+    public decimal AdminLoanCommission { get; init; }
+    public int AdminLoanClaimCount { get; init; }
+    public HrMonthlyPayrollMethod MonthlyPayrollMethod { get; init; }
+    public decimal? ReviewedCreditedDays { get; init; }
+    public decimal WorkerExtraDayPay { get; init; }
+    public decimal WorkerDayDeduction { get; init; }
+    public string? DayReviewNotes { get; init; }
+    public string? DayReviewSourceHash { get; init; }
     public string? StaffName { get; init; }
     public Guid Id { get; init; } = Guid.NewGuid();
     public string StaffUserId { get; init; } = "";

@@ -1,5 +1,135 @@
 import { test, expect } from "playwright/test";
-import { routes, widths } from "./responsive-check.mjs";
+import { fixtureTemplate, routes, widths } from "./responsive-check.mjs";
+
+for (const width of widths.filter(value => [360, 1440].includes(value))) {
+  test(`clerical loan claim and boss decision at ${width}px`, async ({ page, context }) => {
+    test.skip(!routes.includes("hr-salary"));
+    await page.setViewportSize({ width, height: 960 });
+    const period = { id: "apr", name: "April payroll", startDate: "2025-04-01", endDate: "2025-04-30", workingDays: 26 };
+    let role = "Loan";
+    const rows = [];
+    await context.addInitScript(() => {
+      for (const role of ["Loan", "BossAdmin"]) localStorage.setItem(`ysheng:module-guide:v2:${encodeURIComponent("test-" + role + ":" + role)}:${encodeURIComponent("/hr-salary")}`, "seen");
+    });
+    await context.route("**/api/**", async route => {
+      const req = route.request(), url = new URL(req.url());
+      const reply = json => route.fulfill({ json });
+      if (req.method() === "GET") {
+        if (url.pathname === "/api/auth/me") return reply({ isAuthenticated: true, id: "test-" + role, name: "Synthetic", roles: [role] });
+        if (url.pathname === "/api/hr/payroll-profiles") return reply([{ staffUserId: "test-Loan", employmentType: "Monthly", monthlyPayrollMethod: "ClericalCalendar" }]);
+        if (url.pathname === "/api/hr/pay-periods") return reply([period]);
+        if (url.pathname === "/api/hr/loan-document-claims") return reply(rows);
+        if (url.pathname.endsWith("/loan-document-claims/cases")) {
+          expect(url.searchParams.get("plate")).toBe("TEST123");
+          return reply([{ loanId: "case-id", plate: "TEST123" }]);
+        }
+        return reply(fixtureTemplate[url.pathname] ?? []);
+      }
+      if (req.method() === "POST" && url.pathname === "/api/hr/loan-document-claims") {
+        expect(role).toBe("Loan");
+        expect(req.postDataJSON()).toEqual({ loanId: "case-id", payPeriodId: period.id, preparedAllDocuments: true });
+        rows.push({ id: "claim-1", vehiclePlate: "TEST123", staffName: "Test clerk", payPeriodId: period.id, periodName: period.name, amount: 100, status: "Pending" });
+        return reply({ id: "claim-1" });
+      }
+      if (req.method() === "PUT" && url.pathname.endsWith("/loan-document-claims/claim-1/decision")) {
+        expect(role).toBe("BossAdmin");
+        expect(req.postDataJSON()).toEqual({ approve: true, comment: "Documents checked" });
+        rows[0].status = "Approved";
+        return reply({ id: "claim-1" });
+      }
+      throw Error("Unexpected payroll mutation: " + url.pathname);
+    });
+    const open = async () => {
+      await page.goto("/hr-salary");
+      if (width === 360) {
+        await page.locator(".hrMobileSectionPicker .fullWidth").click();
+        await page.locator(".hrSectionOptions .ant-select-item-option").filter({ hasText: "Loan document claims" }).click();
+      } else {
+        const tab = page.getByRole("tab", { name: /Loan document claims/ }); await tab.focus(); await tab.press("Enter");
+      }
+    };
+    await open();
+    await page.getByRole("textbox", { name: /Vehicle plate/ }).fill("TEST123");
+    await page.getByRole("button", { name: /Find case/ }).click();
+    await page.getByRole("combobox", { name: "Pay period", exact: true }).click();
+    await page.locator(".ant-select-item-option").filter({ hasText: period.name }).click();
+    const submit = page.getByRole("button", { name: /Submit RM100/ });
+    await expect(submit).toBeDisabled();
+    await page.getByRole("checkbox", { name: /I prepared/ }).check();
+    await submit.click(); await expect(page.getByText("Pending", { exact: true })).toBeVisible();
+    role = "BossAdmin"; await open();
+    await page.getByRole("button", { name: "Approve / 核准" }).click();
+    const dlg = page.getByRole("dialog");
+    await dlg.getByRole("textbox").fill("Documents checked");
+    await dlg.getByRole("button", { name: "Confirm / 确认" }).click();
+    await expect(page.getByText("Approved", { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  });
+}
+
+
+for (const width of widths.filter(value => [360, 1440].includes(value))) {
+  test(`HR reviews a broker month and Boss confirms it at ${width}px`, async ({ page, context }) => {
+    test.skip(!routes.includes("hr-salary"));
+    await page.setViewportSize({ width, height: 960 });
+    let role = "HrSalary", status = "PendingReview", version = 0, month;
+    const staff = { id: "synthetic-broker", displayName: "Test broker", roles: ["Sales"], isActive: true };
+    function review() {
+      const day = month + "-02";
+      return { id: "synthetic-review", brokerUserId: staff.id, brokerName: staff.displayName, month, status,
+        version, expectedWorkDates: [day], candidateRestDays: 1, proposedDeduction: 50, basicSalary: 1700, targetBonus: 0,
+        dataQuality: "ReadyForReview", reviewMessage: "Review office attendance.", reviewNotes: "",
+        confirmedRestDays: status === "Confirmed" ? 1 : null,
+        restDayDeduction: status === "Confirmed" ? 50 : null, netBasicSalary: status === "Confirmed" ? 1650 : null,
+        dayDetails: [{ date: day, classification: "CandidateRestDay", excluded: false, hasAttendance: false, explanation: "No attendance recorded for this date." }] };
+    }
+    await context.addInitScript(() => {
+      for (const role of ["HrSalary", "BossAdmin"]) localStorage.setItem(`ysheng:module-guide:v2:${encodeURIComponent("test-" + role + ":" + role)}:${encodeURIComponent("/hr-salary")}`, "seen");
+    });
+    await context.route("**/api/**", async route => {
+      const req = route.request(), url = new URL(req.url());
+      const reply = json => route.fulfill({ json });
+      if (req.method() === "GET") {
+        if (url.pathname === "/api/auth/me") return reply({ id: "test-" + role, isAuthenticated: true, name: "Synthetic", roles: [role] });
+        if (url.pathname === "/api/hr/staff") return reply([staff]);
+        if (url.pathname === "/api/hr/broker-rest-day-reviews") {
+          expect(url.searchParams.get("brokerUserId")).toBe(staff.id);
+          month = url.searchParams.get("month"); return reply(review());
+        }
+        return reply(fixtureTemplate[url.pathname] ?? []);
+      }
+      if (req.method() === "PUT" && url.pathname === `/api/hr/broker-rest-day-reviews/${staff.id}/${month}`) {
+        expect(role).toBe("HrSalary"); expect(req.postDataJSON().version).toBe(0);
+        status = "HrReviewed"; version++; return reply(review());
+      }
+      if (req.method() === "POST" && url.pathname === "/api/hr/broker-rest-day-reviews/synthetic-review/confirm") {
+        expect(role).toBe("BossAdmin"); expect(req.postDataJSON().version).toBe(1);
+        status = "Confirmed"; version++; return reply(review());
+      }
+      throw Error("Unexpected broker review operation: " + url.pathname);
+    });
+    const open = async () => {
+      await page.goto("/hr-salary");
+      if (width === 360) {
+        await page.locator(".hrMobileSectionPicker .fullWidth").click();
+        await page.locator(".hrSectionOptions .ant-select-item-option").filter({ hasText: "Broker month-end" }).click();
+      } else {
+        const tab = page.getByRole("tab", { name: /Broker month-end/ }); await tab.focus(); await tab.press("Enter");
+      }
+    };
+    await open();
+    await expect(page.getByText("No attendance recorded for this date.")).toBeVisible();
+    await expect(page.getByText(/预计扣款.*50\.00/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /Confirm final deduction/i })).toHaveCount(0);
+    await page.getByRole("button", { name: /Save HR review/i }).click();
+    await expect(page.getByText(/HrReviewed/)).toBeVisible();
+    role = "BossAdmin"; await open();
+    await expect(page.getByRole("button", { name: /Save HR review/i })).toHaveCount(0);
+    await page.getByRole("button", { name: /Confirm final deduction/i }).click();
+    await expect(page.getByText(/1,?650\.00/)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  });
+}
 
 // Critical payroll regression: confirmation must never write unselected staff,
 // retry a stale preview automatically, or leave refreshed money/status stale.

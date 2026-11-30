@@ -32,6 +32,7 @@ export type HrLeaveType = "AnnualLeave" | "MedicalLeave" | "EmergencyLeave" | "U
 export type HrLeaveStatus = "Pending" | "Approved" | "Rejected" | "Cancelled";
 export type HrPayslipStatus = "Draft" | "Generated" | "PendingFinance" | "PendingBoss" | "Published";
 export type HrEmploymentType = "Monthly" | "Hourly";
+export type HrMonthlyPayrollMethod = "Legacy" | "Worker26" | "ClericalCalendar";
 export type DocumentCategory = "PurchaseInvoice" | "Voc" | "IdentityCard" | "ApDocument" | "StatusReceipt" | "LoanDocument" | "DeliveryDocument" | "HandoverPhoto" | "SignedHandover" | "Policy" | "RoadTaxReceipt" | "RepairInvoice" | "PaymentReceipt" | "PaymentInvoice" | "MedicalCertificate" | "InspectionReport" | "WindscreenPolicy" | "SettlementEvidence" | "BankSettlementPayment" | "InspectionReceipt" | "InspectionAppointmentConfirmation" | "LoanOriginalDocument" | "LoanEditedDocument";
 export type DocumentOwnershipType = "Seller" | "Buyer" | "Vehicle";
 export type OcrJobStatus = "Queued" | "Analyzing" | "NeedsReview" | "Failed" | "Reviewed";
@@ -1084,6 +1085,45 @@ export type CommissionMonthlySummary = {
   soldCount: number;
   basicSalary: number;
   targetBonus: number;
+  restDayReviewStatus?: "PendingReview" | "HrReviewed" | "Confirmed";
+  restDayDataQuality?: "Incomplete" | "ReadyForReview";
+  confirmedRestDays?: number | null;
+  restDayDeduction?: number | null;
+  netBasicSalary?: number | null;
+  restDayReviewMessage?: string | null;
+};
+
+export type BrokerRestDayDetail = {
+  date: string;
+  classification: string;
+  hasAttendance: boolean;
+  excluded: boolean;
+  explanation: string;
+};
+
+export type BrokerMonthlyRestDayReview = {
+  id: string;
+  brokerUserId: string;
+  brokerName: string;
+  month: string;
+  status: "PendingReview" | "HrReviewed" | "Confirmed";
+  dataQuality: "Incomplete" | "ReadyForReview";
+  version: number;
+  expectedWorkDates: string[];
+  candidateRestDays?: number | null;
+  proposedDeduction?: number | null;
+  confirmedRestDays?: number | null;
+  basicSalary: number;
+  targetBonus: number;
+  restDayDeduction?: number | null;
+  netBasicSalary?: number | null;
+  reviewNotes?: string | null;
+  reviewedByUserId?: string | null;
+  reviewedAt?: string | null;
+  confirmedByUserId?: string | null;
+  confirmedAt?: string | null;
+  dayDetails: BrokerRestDayDetail[];
+  reviewMessage: string;
 };
 
 export type DebtRecoveryCase = {
@@ -1601,6 +1641,7 @@ export type HrLeaveAdjustmentResult = {
 };
 
 export type HrPayrollProfile = {
+  monthlyPayrollMethod?: HrMonthlyPayrollMethod;
   id: string;
   staffUserId: string;
   employmentType: HrEmploymentType;
@@ -1623,6 +1664,13 @@ export type HrPayPeriod = {
 };
 
 export type HrPayslip = {
+  adminLoanCommission?: number;
+  adminLoanClaimCount?: number;
+  monthlyPayrollMethod?: HrMonthlyPayrollMethod;
+  reviewedCreditedDays?: number | null;
+  workerExtraDayPay?: number;
+  workerDayDeduction?: number;
+  dayReviewNotes?: string | null;
   staffName?: string;
   employeeEpf?: number | null;
   employerEpf?: number | null;
@@ -2401,6 +2449,23 @@ export async function getBrokerCommissionMonthly(brokerUserId: string, month: st
   return request<CommissionMonthlySummary>(`/api/broker-commissions/monthly?brokerUserId=${encodeURIComponent(brokerUserId)}&month=${encodeURIComponent(month)}`);
 }
 
+export async function getBrokerRestDayReview(brokerUserId: string, month: string, coverageRange?: { start: string; end: string }): Promise<BrokerMonthlyRestDayReview> {
+  const range = coverageRange ? `&coverageStartDate=${encodeURIComponent(coverageRange.start)}&coverageEndDate=${encodeURIComponent(coverageRange.end)}` : "";
+  return request<BrokerMonthlyRestDayReview>(`/api/hr/broker-rest-day-reviews?brokerUserId=${encodeURIComponent(brokerUserId)}&month=${encodeURIComponent(month)}${range}`);
+}
+
+export async function reviewBrokerRestDays(brokerUserId: string, month: string, input: { reviewNotes?: string; version: number; coverageStartDate?: string; coverageEndDate?: string }): Promise<BrokerMonthlyRestDayReview> {
+  return request<BrokerMonthlyRestDayReview>(`/api/hr/broker-rest-day-reviews/${encodeURIComponent(brokerUserId)}/${encodeURIComponent(month)}`, {
+    method: "PUT", body: JSON.stringify(input)
+  });
+}
+
+export async function confirmBrokerRestDayReview(id: string, version: number): Promise<BrokerMonthlyRestDayReview> {
+  return request<BrokerMonthlyRestDayReview>(`/api/hr/broker-rest-day-reviews/${encodeURIComponent(id)}/confirm`, {
+    method: "POST", body: JSON.stringify({ version })
+  });
+}
+
 export async function createSalesCommissionClaim(input: SalesCommissionClaimCreateInput): Promise<SalesCommissionClaim> {
   return request<SalesCommissionClaim>("/api/sales/commission-claims", {
     method: "POST",
@@ -2733,6 +2798,13 @@ export async function updateHrPayrollProfile(profile: HrPayrollProfile): Promise
     body: JSON.stringify(profile)
   });
 }
+
+export type HrLoanClaim = { id: string; vehiclePlate: string; staffName: string; payPeriodId: string; periodName: string; status: "Pending" | "Approved" | "Rejected"; reviewNote?: string | null; amount: number; eligibilityChanged?: boolean };
+export type HrLoanClaimCase = { loanId: string; plate: string; completedAt?: string | null };
+export const getLoanDocumentClaims = () => request<HrLoanClaim[]>("/api/hr/loan-document-claims");
+export const findLoanClaimCases = (plate: string) => request<HrLoanClaimCase[]>(`/api/hr/loan-document-claims/cases?plate=${encodeURIComponent(plate)}`);
+export const submitLoanDocumentClaim = (loanId: string, payPeriodId: string) => request("/api/hr/loan-document-claims", { method: "POST", body: JSON.stringify({ loanId, payPeriodId, preparedAllDocuments: true }) });
+export const reviewLoanDocumentClaim = (id: string, approve: boolean, comment: string) => request(`/api/hr/loan-document-claims/${id}/decision`, { method: "PUT", body: JSON.stringify({ approve, comment }) });
 
 export async function getHrPayPeriods(): Promise<HrPayPeriod[]> {
   return getWithNetworkFallback("/api/hr/pay-periods", fallbackHrPayPeriods());
@@ -4357,3 +4429,5 @@ export function exportInsuranceMonthlyAutoCountWorkbook(month: string, expectedF
 export function sendInsuranceDocuments(id: string, snapshot: { caseVersion: number; customerPhone: string; attachmentIds: string[] }) { return request<{ items: { id: string; state: string }[]; message: string }>(`/api/insurance/${encodeURIComponent(id)}/send-documents`, { method: "POST", body: JSON.stringify(snapshot) }); }
 
 export function renewInsuranceCase(id: string, version: number) { return request<InsuranceCaseView>(`/api/insurance/${encodeURIComponent(id)}/renew`, { method: "POST", body: JSON.stringify({ version, confirmed: true }) }); }
+
+export const saveHrPayrollDayReview = (periodId: string, staffUserId: string, input: { creditedDays: number; notes: string }) => request(`/api/hr/pay-periods/${periodId}/day-reviews/${encodeURIComponent(staffUserId)}`, { method: "PUT", body: JSON.stringify(input) });

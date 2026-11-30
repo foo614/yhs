@@ -29,13 +29,21 @@ const statusLabels: Record<HrPayslip["status"], string> = { Draft: "Draft / 草�
 function HrEarningsSummary({ slip }: { slip: HrPayslip }) {
   return <Descriptions size="small" layout="vertical" column={{ xs: 1, sm: 2, md: 2, lg: 2, xl: 2, xxl: 2 }} items={[
     { key: "type", label: "Employment / 雇用类型", children: slip.employmentType === "Hourly" ? "Hourly / 时薪" : "Monthly / 月薪" },
-    { key: "days", label: "Working days / 工作天", children: slip.workingDays },
+    { key: "method", label: "Calculation / 计算方式", children: slip.monthlyPayrollMethod === "Worker26" ? "Worker 26-day / 工人26天" : slip.monthlyPayrollMethod === "ClericalCalendar" ? "Clerical calendar days / 文职日历天" : "Existing method / 原方式" },
+    { key: "days", label: "Salary divisor / 计算天数", children: slip.workingDays },
+    ...(slip.monthlyPayrollMethod === "Worker26" ? [
+      { key: "credited", label: "Reviewed credited days / 已核对计薪天数", children: slip.reviewedCreditedDays ?? "–" },
+      { key: "extra", label: "Extra credited-day pay / 额外计薪天数", children: amount(slip.workerExtraDayPay) },
+      { key: "deficit", label: "Credited-day deduction / 计薪天数扣款", children: amount(slip.workerDayDeduction) },
+      { key: "review", label: "Day review / 天数核对", children: slip.dayReviewNotes || "–" }
+    ] : []),
     { key: "rate", label: slip.employmentType === "Hourly" ? "Hourly rate / 时薪" : "Daily salary / 日薪", children: amount(slip.employmentType === "Hourly" ? slip.hourlyRate : slip.dailySalary) },
     { key: "base", label: slip.employmentType === "Hourly" ? `Attendance (${slip.workedHours} hours)` : "Base salary", children: amount(slip.employmentType === "Hourly" ? slip.attendancePay : slip.baseSalary) },
     { key: "ot", label: "Overtime", children: amount(slip.overtimePay) },
     { key: "allowance", label: "Allowances", children: amount(slip.allowances) },
+    ...((slip.adminLoanCommission ?? 0) > 0 ? [{ key: "adminCommission", label: `Admin loan document commission (${slip.adminLoanClaimCount ?? 0}) / 行政贷款文件佣金`, children: amount(slip.adminLoanCommission) }] : []),
     { key: "unpaidDays", label: "Unpaid leave days / 无薪假天数", children: slip.unpaidLeaveDays },
-    { key: "unpaid", label: "Unpaid leave deduction", children: amount(slip.unpaidLeaveDeduction) },
+    { key: "unpaid", label: slip.monthlyPayrollMethod === "Worker26" ? "Unpaid leave included in day review / 无薪假已计入天数核对" : "Unpaid leave deduction / 无薪假扣款", children: amount(slip.unpaidLeaveDeduction) },
     { key: "manual", label: "Other deductions", children: amount(slip.manualDeductions) },
     { key: "gross", label: "Gross pay", children: amount(slip.grossPay) }
   ]} />;

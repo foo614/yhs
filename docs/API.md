@@ -564,6 +564,14 @@ All HR endpoints require authenticated back-office access. Staff can access thei
 | `POST` | `/api/hr/leave-adjustments` | HR/Admin increase or decrease one staff member's AL/MC balance with a reason and audit log. |
 | `GET` | `/api/hr/payroll-profiles` | List payroll profiles scoped to self, or all staff for HR/Admin. |
 | `PUT` | `/api/hr/payroll-profiles/{staffUserId}` | HR/Admin create or update Monthly or Hourly employment profile, salary/rate, allowances, and manual deductions. |
+| `GET` | `/api/hr/broker-rest-day-reviews?brokerUserId=…&month=YYYY-MM` | HR Payroll and Boss Admin inspect individual dates and the proposed deduction. Defaults to the elapsed Malaysia calendar month, including office video days. An optional employment date range covers joiners or leavers. |
+| `PUT` | `/api/hr/broker-rest-day-reviews/{brokerUserId}/{month}` | HR Payroll reviews a closed month. A single punch or pending attendance exception requires resolution before confirmation. |
+| `POST` | `/api/hr/broker-rest-day-reviews/{id}/confirm` | Boss Admin confirms the reviewed deduction. Changed attendance or deal counts require a fresh HR review. Confirmed months preserve the reviewed amounts. |
+| `PUT` | `/api/hr/pay-periods/{id}/day-reviews/{staffUserId}` | HR/Admin record reviewed credited days and their basis for a Worker26 employee. |
+| `GET` | `/api/hr/loan-document-claims` | Staff see their own special document claims. Boss Admin sees all claims. |
+| `GET` | `/api/hr/loan-document-claims/cases?plate=…` | Clerical payroll staff look up an exact plate for a completed loan and a matching sale. |
+| `POST` | `/api/hr/loan-document-claims` | Clerical staff submit one RM100 claim for preparing the full set of documents on a successful loan and deal. |
+| `PUT` | `/api/hr/loan-document-claims/{id}/decision` | Boss Admin approves or rejects the claim and records a comment before payroll preparation. |
 | `GET` | `/api/hr/pay-periods` | List pay periods and configured working days. |
 | `POST` | `/api/hr/pay-periods` | HR/Admin create a working-day pay period. |
 | `GET` | `/api/hr/payslips` | HR/Admin/Finance list payroll for review; other staff see only their own published or legacy slips. |

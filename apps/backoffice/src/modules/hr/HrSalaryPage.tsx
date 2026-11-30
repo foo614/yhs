@@ -1,3 +1,5 @@
+import { HrLoanClaims } from "./HrLoanClaims";
+import { HrWorkerDayReview } from "./HrWorkerDayReview";
 import { staffAttendanceReview } from "./attendanceReview";
 import { exportAttendanceReview } from "./attendanceReviewExport";
 import { FieldHelp, fieldTooltip } from "../shared/FieldHelp";
@@ -6,6 +8,7 @@ import { HrAttendanceWorkflow, malaysiaDate, malaysiaTime } from "./HrAttendance
 import { HrPayrollReview, hasCompleteStatutory, payrollAmountLabel, statutoryFields } from "./HrPayrollReview";
 import { getHrAttendanceDashboard, getHrCheckOutPreview, previewHrPayslips } from "../../api";
 import type { HrCheckOutInput } from "../../api";
+import { BrokerRestDayReviewPanel } from "./BrokerRestDayReviewPanel";
 ﻿import { ClockCircleOutlined, UploadOutlined } from "@ant-design/icons";
 import { QrcodeOutlined, ReloadOutlined } from "@ant-design/icons";
 import { QRCodeSVG } from "qrcode.react";
@@ -641,7 +644,8 @@ export function HrSalaryPage({
       if (recalculateStaffId) {
         const candidate = candidates.find(item => item.staffUserId === recalculateStaffId);
         if (!candidate || candidate.action !== "Recalculate" || !candidate.previewToken) {
-          setPreviewError(candidate?.blockingReason || "This payslip cannot be recalculated. Refresh the list. / 此薪资单无法重新计算，请刷新列表。");
+          if (candidate) { setPayrollPreview([candidate]); setPreviewReviewing(false); }
+          else setPreviewError("This payslip cannot be recalculated. Refresh the list. / 此薪资单无法重新计算，请刷新列表。");
           return;
         }
         setPayrollPreview([candidate]); setPreviewSelections({ [candidate.staffUserId]: "Recalculate" });
@@ -1088,6 +1092,8 @@ export function HrSalaryPage({
     </div>
   );
 
+  const canClaimLoanDocuments = payrollProfiles.some(profile => profile.staffUserId === currentUser?.id &&
+    profile.employmentType === "Monthly" && profile.monthlyPayrollMethod === "ClericalCalendar");
   const sectionItems: NonNullable<TabsProps["items"]> = [
           {
             key: "attendance",
@@ -1475,6 +1481,14 @@ export function HrSalaryPage({
               </Space>
             )
           },
+          ...(isHrManager ? [{
+            key: "brokerMonthEnd", label: "Broker month-end / 经纪人月结",
+            children: <BrokerRestDayReviewPanel currentUser={currentUser} staffUsers={staffUsers} />
+          }] : []),
+          ...(canClaimLoanDocuments || isBossAdmin ? [{
+            key: "loanCommission", label: "Loan document claims / 贷款文件佣金",
+            children: <HrLoanClaims key={currentUser?.id} canClaim={canClaimLoanDocuments} isBoss={isBossAdmin} periods={payPeriods} />
+          }] : []),
           {
             key: "payroll",
             label: tabLabel("Pay Slip / 薪资单", payslips.length),
@@ -1487,6 +1501,7 @@ export function HrSalaryPage({
                         <Form.Item name="id" hidden><Input /></Form.Item>
                         <Form.Item name="staffUserId" label="Staff / 员工" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={staffOptions} onChange={value => { payrollProfileForm.resetFields(); payrollProfileForm.setFieldsValue(payrollProfiles.find(profile => profile.staffUserId === value) || { staffUserId: value }); }} /></Form.Item>
                         <Form.Item name="employmentType" label="Employment type / 雇用类型" rules={[{ required: true }]}><Select options={[{ value: "Monthly", label: "Monthly / 月薪" }, { value: "Hourly", label: "Hourly / 时薪" }]} /></Form.Item>
+                        <Form.Item noStyle shouldUpdate={(previous, current) => previous.employmentType !== current.employmentType}>{({ getFieldValue }) => getFieldValue("employmentType") !== "Hourly" && <Form.Item name="monthlyPayrollMethod" label="Monthly calculation / 月薪计算方式" rules={[{ required: true }]}><Select options={[{ value: "Worker26", label: "Worker (mechanic / car wash): 26-day basis / 工人：26天" }, { value: "ClericalCalendar", label: "Clerical: calendar days / 文职：日历天" }, { value: "Legacy", label: "Existing period working days / 原工作天数" }]} /></Form.Item>}</Form.Item>
                         <Form.Item name="monthlyBaseSalary" label="Base / 底薪"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
                         <Form.Item name="hourlyRate" label="Hourly rate / 时薪"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
                         <Form.Item name="overtimeHours" label="OT Hours / 加班小时"><InputNumber className="fullWidth" min={0} /></Form.Item>
@@ -1647,6 +1662,7 @@ export function HrSalaryPage({
                 return next;
               })}>{candidate.staffName || "Employee / 员工"}</Checkbox>
               {candidate.blockingReason && <Typography.Paragraph type="warning">{candidate.blockingReason}</Typography.Paragraph>}
+              {(!candidate.blockingReason || candidate.blockingReason.includes("HR must review credited days")) && previewGeneratePeriodId && payrollProfiles.find(profile => profile.staffUserId === candidate.staffUserId)?.monthlyPayrollMethod === "Worker26" && payPeriods.find(period => period.id === previewGeneratePeriodId) && <HrWorkerDayReview period={payPeriods.find(period => period.id === previewGeneratePeriodId)!} staffUserId={candidate.staffUserId} attendance={attendance} leaves={leaveRequests} holidays={publicHolidays} trips={businessTrips} onSaved={() => loadPayrollPreview(candidate.existingPayslip ? candidate.staffUserId : undefined)} />}
               {candidate.draft && <Typography.Paragraph type="secondary">Gross / 应发: {money(candidate.draft.grossPay)} · Provisional / 暂算: {money(candidate.draft.netPay)}</Typography.Paragraph>}
             </div>)}
           </Space>
@@ -1659,6 +1675,7 @@ export function HrSalaryPage({
             const currentItems = candidate.existingPayslip ? payrollReviewItems(candidate.existingPayslip) : undefined;
             return <div key={candidate.staffUserId} style={{ marginTop: 16 }}>
               <Typography.Title level={5}>{candidate.staffName || "Employee / 员工"}</Typography.Title>
+              {candidate.draft?.monthlyPayrollMethod === "Worker26" && previewGeneratePeriodId && payPeriods.find(period => period.id === previewGeneratePeriodId) && <HrWorkerDayReview period={payPeriods.find(period => period.id === previewGeneratePeriodId)!} staffUserId={candidate.staffUserId} attendance={attendance} leaves={leaveRequests} holidays={publicHolidays} trips={businessTrips} onSaved={() => loadPayrollPreview(candidate.existingPayslip ? candidate.staffUserId : undefined)} />}
               <Descriptions bordered size="small" layout="vertical" column={{ xs: 1, sm: 2, md: 2, lg: 2, xl: 2, xxl: 2 }} items={payrollReviewItems(proposed).map((item, index) => ({
                 ...item,
                 children: currentItems ? <><Typography.Text type="secondary">Current / 当前: {currentItems[index].children}</Typography.Text><br /><Typography.Text strong>Proposed / 建议: {item.children}</Typography.Text></> : item.children
@@ -1812,6 +1829,7 @@ function profileFromValues(values: Record<string, unknown>): HrPayrollProfile {
     staffUserId: String(values.staffUserId || ""),
     monthlyBaseSalary: Number(values.monthlyBaseSalary ?? 0),
     employmentType: values.employmentType === "Hourly" ? "Hourly" : "Monthly",
+    monthlyPayrollMethod: values.employmentType === "Hourly" ? "Legacy" : values.monthlyPayrollMethod === "Worker26" ? "Worker26" : values.monthlyPayrollMethod === "ClericalCalendar" ? "ClericalCalendar" : "Legacy",
     hourlyRate: Number(values.hourlyRate ?? 0),
     overtimeHours: Number(values.overtimeHours ?? 0),
     overtimeRate: Number(values.overtimeRate ?? 0),
@@ -1922,7 +1940,12 @@ function money(value?: number) {
 function payrollReviewItems(slip: HrPayslip) {
   return [
     { key: "type", label: "Employment / 雇用类型", children: slip.employmentType === "Hourly" ? "Hourly / 时薪" : "Monthly / 月薪" },
-    { key: "days", label: "Working days / 工作天", children: String(slip.workingDays) },
+    { key: "method", label: "Calculation / 计算方式", children: slip.monthlyPayrollMethod === "Worker26" ? "Worker 26-day / 工人26天" : slip.monthlyPayrollMethod === "ClericalCalendar" ? "Clerical calendar days / 文职日历天" : "Existing method / 原方式" },
+    { key: "days", label: "Salary divisor / 计算天数", children: String(slip.workingDays) },
+    { key: "credited", label: "Reviewed credited days / 已核对计薪天数", children: slip.reviewedCreditedDays == null ? "–" : String(slip.reviewedCreditedDays) },
+    { key: "workerExtra", label: "Extra credited days / 额外计薪天数", children: money(slip.workerExtraDayPay ?? 0) },
+    { key: "workerDeduction", label: "Credited-day deficit / 计薪天数不足", children: money(slip.workerDayDeduction ?? 0) },
+    { key: "dayNotes", label: "Day review / 天数核对", children: slip.dayReviewNotes || "–" },
     { key: "base", label: "Base salary / 底薪", children: money(slip.baseSalary) },
     { key: "daily", label: "Daily salary / 日薪", children: money(slip.dailySalary) },
     { key: "hours", label: "Hours / 工作小时", children: String(slip.workedHours) },
@@ -1930,6 +1953,7 @@ function payrollReviewItems(slip: HrPayslip) {
     { key: "attendance", label: "Attendance pay / 出勤薪资", children: money(slip.attendancePay) },
     { key: "ot", label: "Overtime / 加班费", children: money(slip.overtimePay) },
     { key: "allowances", label: "Allowances / 津贴", children: money(slip.allowances) },
+    { key: "adminCommission", label: `Admin loan document commission (${slip.adminLoanClaimCount ?? 0}) / 行政贷款文件佣金`, children: money(slip.adminLoanCommission ?? 0) },
     { key: "unpaidDays", label: "Unpaid leave days / 无薪假天数", children: String(slip.unpaidLeaveDays) },
     { key: "unpaid", label: "Unpaid leave deduction / 无薪假扣款", children: money(slip.unpaidLeaveDeduction) },
     { key: "manual", label: "Manual deductions / 手动扣款", children: money(slip.manualDeductions) },

@@ -212,6 +212,8 @@ export function SalesCommissionClaimsPanel({ currentUser }: { currentUser: Curre
               <span><strong>{salarySummary.soldCount}</strong>Sold cars / 已成交车辆</span>
               <span><strong>{formatMoney(salarySummary.basicSalary)}</strong>Basic salary / 底薪</span>
               <span><strong>{formatMoney(salarySummary.targetBonus)}</strong>Target bonus / 目标奖金</span>
+              {salarySummary.restDayReviewStatus === "Confirmed" ? <><span><strong>{salarySummary.confirmedRestDays ?? 0}</strong>Confirmed rest days / 已确认休息日</span><span><strong>{formatMoney(salarySummary.restDayDeduction)}</strong>Rest-day deduction / 休息日扣减</span><span><strong>{formatMoney(salarySummary.netBasicSalary)}</strong>Net basic salary / 底薪净额</span></> : <Typography.Text type="warning">Rest-day review pending or incomplete; no deduction applied. / 休息日审核待完成或资料不完整，暂不扣减。</Typography.Text>}
+              {salarySummary.restDayReviewStatus === "Confirmed" && <Typography.Text type="secondary">{salarySummary.restDayReviewMessage}</Typography.Text>}
             </> : <Typography.Text type="secondary">No salary summary for this month. / 本月没有底薪摘要。</Typography.Text>}
           </div>
           {salaryLoadError && <Typography.Text type="secondary">{salaryLoadError}</Typography.Text>}

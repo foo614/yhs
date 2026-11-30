@@ -362,6 +362,11 @@ public sealed class ApiDocumentationTests
             foreach (Match match in Regex.Matches(source, @"api\.Map(?:Get|Post|Put|Delete)\(""(?<path>/[^""]+)"""))
                 mappedRoutes.Add(NormalizeRoute($"/api{match.Groups["path"].Value}"));
         }
+        Assert.Contains("hr.MapLoanCommissionClaims()", program);
+        var loanClaims = File.ReadAllText(Path.Combine(root, "services", "api", "src", "YSHeng.Api", "Features", "HrLoanCommissionClaims.cs"));
+        foreach (Match match in Regex.Matches(loanClaims, @"hr\.Map(?:Get|Post|Put|Delete)\(""(?<path>/[^""]+)"""))
+            mappedRoutes.Add(NormalizeRoute($"/api/hr{match.Groups["path"].Value}"));
+
         var implicitIdentityRoutes = new HashSet<string> { NormalizeRoute("/api/auth/login") };
 
         var missing = documentedPaths
