@@ -268,4 +268,3 @@ public static class HrLoanCommissionClaims
         return Results.Ok(new { saved.Id, saved.Status });
     }
 }
-
