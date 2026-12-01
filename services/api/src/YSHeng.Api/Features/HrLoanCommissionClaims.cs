@@ -25,11 +25,11 @@ public static class HrLoanCommissionClaims
     internal static IQueryable<CaseOption> QualifyingCases(AppDbContext db) =>
         from loan in db.LoanApplications.AsNoTracking()
         join car in db.Vehicles.AsNoTracking() on loan.VehicleId equals car.Id
-        where loan.IsSpecialCase && (loan.Status == LoanStatus.Done || loan.Status == LoanStatus.Approved) &&
-              ((car.CustomerId == loan.CustomerId && (car.Status == VehicleStatus.Sold ||
+        where loan.IsSpecialCase && (loan.Status == LoanStatus.Approved ||
+              (loan.Status == LoanStatus.Done && ((car.CustomerId == loan.CustomerId && (car.Status == VehicleStatus.Sold ||
                     db.BrokerVehicleDeals.Any(deal => deal.VehicleId == car.Id))) ||
                db.Leads.Any(lead => lead.VehicleId == car.Id && lead.CustomerId == loan.CustomerId &&
-                    lead.Status == LeadStatus.Closed && lead.ClosureOutcome == LeadClosureOutcome.Sold))
+                    lead.Status == LeadStatus.Closed && lead.ClosureOutcome == LeadClosureOutcome.Sold))))
         select new CaseOption { LoanId = loan.Id, Plate = car.PlateNumber, CompletedAt = loan.LastUpdatedAt };
 
     internal static IQueryable<Guid> IneligibleApprovedClaims(AppDbContext db, Guid periodId)
