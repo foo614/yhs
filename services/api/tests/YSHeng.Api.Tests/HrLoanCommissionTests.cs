@@ -47,6 +47,12 @@ public sealed class HrLoanCommissionTests
         Assert.Equal(125m, claim.Amount);
         var preview = Assert.Single(await HrWorkflowStore.BuildPreview(db, period));
         Assert.Equal(125m, preview.Draft!.AdminLoanCommission);
+        Assert.Equal(HrLoanClaimStatus.Approved, Assert.Single(await HrLoanCommissionClaims.ReviewCandidates(db, period.Id)).Status);
+        var nextPeriod = new HrPayPeriod { Name = "Next payroll", StartDate = new(2025, 7, 1), EndDate = new(2025, 7, 31), WorkingDays = 27 };
+        db.HrPayPeriods.Add(nextPeriod);
+        db.DocumentBlobs.Add(new DocumentBlob { VehicleId = car.Id, LoanApplicationId = loan.Id, Category = FileCategory.LoanEditedDocument, UploadedBy = "clerk", UploadedAt = new DateTime(2025, 7, 10), FileName = "bank-lou-v2.pdf", MimeType = "application/pdf", Content = [2] });
+        await db.SaveChangesAsync();
+        Assert.Empty(await HrLoanCommissionClaims.ReviewCandidates(db, nextPeriod.Id));
     }
 
     [Fact]

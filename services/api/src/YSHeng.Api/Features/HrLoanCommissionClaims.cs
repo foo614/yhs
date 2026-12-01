@@ -11,6 +11,8 @@ public static class HrLoanCommissionClaims
     public sealed record Decision(bool Approve, string? Comment, decimal? Amount = null);
     public sealed record SpecialCaseDecision(bool Enabled);
     public sealed record CandidateDecision(Guid PayPeriodId, bool Approve, string? Comment, decimal? Amount = null, string? StaffUserId = null);
+    public sealed record CandidateUploader(string StaffUserId, string StaffName);
+    public sealed record CandidateBankVersion(Guid BankOptionId, string BankName, Guid DocumentId, string Version);
     public sealed class CaseOption
     {
         public Guid LoanId { get; init; }
@@ -27,6 +29,8 @@ public static class HrLoanCommissionClaims
         public int UploadCount { get; init; }
         public IReadOnlyList<string> UploadFileNames { get; init; } = [];
         public IReadOnlyList<string> BankNames { get; init; } = [];
+        public IReadOnlyList<CandidateUploader> Uploaders { get; init; } = [];
+        public IReadOnlyList<CandidateBankVersion> BankVersions { get; init; } = [];
         public Guid? ClaimId { get; init; }
         public HrLoanClaimStatus? Status { get; init; }
         public decimal Amount { get; init; }
@@ -58,8 +62,8 @@ public static class HrLoanCommissionClaims
     {
         var period = await db.HrPayPeriods.AsNoTracking().FirstOrDefaultAsync(item => item.Id == periodId);
         if (period is null) return [];
-        var start = period.StartDate.ToDateTime(TimeOnly.MinValue);
-        var end = period.EndDate.AddDays(1).ToDateTime(TimeOnly.MinValue);
+        var start = new DateTimeOffset(period.StartDate.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(8)).UtcDateTime;
+        var end = new DateTimeOffset(period.EndDate.AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(8)).UtcDateTime;
         var documents = await db.DocumentBlobs.AsNoTracking().Where(item => item.LoanApplicationId.HasValue &&
             (item.Category == FileCategory.LoanDocument || item.Category == FileCategory.LoanOriginalDocument || item.Category == FileCategory.LoanEditedDocument) &&
             item.UploadedAt >= start && item.UploadedAt < end).ToListAsync();
@@ -71,31 +75,43 @@ public static class HrLoanCommissionClaims
         var users = await db.Users.AsNoTracking().ToListAsync();
         var profiles = await db.HrPayrollProfiles.AsNoTracking().Where(item => item.EmploymentType == HrEmploymentType.Monthly && item.MonthlyPayrollMethod == HrMonthlyPayrollMethod.ClericalCalendar).ToDictionaryAsync(item => item.StaffUserId);
         var banks = await db.LoanBankOptions.AsNoTracking().Where(item => loanIds.Contains(item.LoanApplicationId)).ToListAsync();
-        var claims = await db.HrLoanCommissionClaims.AsNoTracking().Where(item => item.PayPeriodId == periodId && loanIds.Contains(item.LoanId)).ToListAsync();
+        var claims = await db.HrLoanCommissionClaims.AsNoTracking().Where(item => loanIds.Contains(item.LoanId)).ToListAsync();
         var result = new List<ReviewCandidateRow>();
         foreach (var loan in loans)
         {
             if (!vehicles.TryGetValue(loan.VehicleId, out var vehicle)) continue;
+            if (claims.Any(item => item.LoanId == loan.Id && item.PayPeriodId != periodId && item.Status != HrLoanClaimStatus.Pending)) continue;
             var related = documents.Where(item => item.LoanApplicationId == loan.Id).ToList();
             var uploaderGroups = related.GroupBy(item => users.FirstOrDefault(user => user.Id == item.UploadedBy || user.UserName == item.UploadedBy || user.Email == item.UploadedBy)?.Id ?? item.UploadedBy)
                 .Where(group => profiles.ContainsKey(group.Key)).OrderByDescending(group => group.Count()).ThenBy(group => group.Key).ToList();
             if (uploaderGroups.Count == 0) continue;
-            var claim = claims.FirstOrDefault(item => item.LoanId == loan.Id);
-            var chosen = claim is null ? uploaderGroups[0] : uploaderGroups.FirstOrDefault(group => group.Key == claim.StaffUserId) ?? uploaderGroups[0];
-            var uploader = users.FirstOrDefault(user => user.Id == chosen.Key);
+            var claim = claims.FirstOrDefault(item => item.LoanId == loan.Id && item.PayPeriodId == periodId);
+            var assigned = loan.TakenByUserId is not null ? uploaderGroups.FirstOrDefault(group => group.Key == loan.TakenByUserId) : null;
+            var chosen = claim is not null ? uploaderGroups.FirstOrDefault(group => group.Key == claim.StaffUserId) : assigned;
+            chosen ??= uploaderGroups.Count == 1 ? uploaderGroups[0] : null;
+            var uploaders = uploaderGroups.Select(group => new CandidateUploader(group.Key, users.FirstOrDefault(user => user.Id == group.Key)?.DisplayName ?? group.Key)).ToList();
+            var staffId = claim?.StaffUserId ?? chosen?.Key ?? "";
+            var uploader = chosen is null ? null : users.FirstOrDefault(user => user.Id == chosen.Key);
             var uploadIds = related.Select(item => item.Id).ToHashSet();
-            var bankNames = banks.Where(bank => (bank.LouDocumentId.HasValue && uploadIds.Contains(bank.LouDocumentId.Value)) ||
-                (bank.EditedLouDocumentId.HasValue && uploadIds.Contains(bank.EditedLouDocumentId.Value))).Select(bank => bank.BankName).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name).ToList();
+            var bankVersions = new List<CandidateBankVersion>();
+            foreach (var bank in banks.Where(bank => (bank.LouDocumentId.HasValue && uploadIds.Contains(bank.LouDocumentId.Value)) ||
+                (bank.EditedLouDocumentId.HasValue && uploadIds.Contains(bank.EditedLouDocumentId.Value))))
+            {
+                if (bank.LouDocumentId is { } original && uploadIds.Contains(original)) bankVersions.Add(new(bank.Id, bank.BankName, original, "Original"));
+                if (bank.EditedLouDocumentId is { } edited && uploadIds.Contains(edited)) bankVersions.Add(new(bank.Id, bank.BankName, edited, "Edited"));
+            }
+            var bankNames = bankVersions.Select(item => item.BankName).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name).ToList();
             result.Add(new ReviewCandidateRow { LoanId = loan.Id, PayPeriodId = periodId, Plate = vehicle.PlateNumber,
-                StaffUserId = claim?.StaffUserId ?? chosen.Key, StaffName = uploader?.DisplayName ?? claim?.StaffUserId ?? chosen.Key,
+                StaffUserId = staffId, StaffName = uploader?.DisplayName ?? (staffId.Length == 0 ? "Select uploader" : staffId),
                 UploadCount = related.Count, UploadFileNames = related.Select(item => item.FileName).OrderBy(name => name).ToList(), BankNames = bankNames,
+                Uploaders = uploaders, BankVersions = bankVersions,
                 ClaimId = claim?.Id, Status = claim?.Status, Amount = claim?.Amount ?? PerCase });
         }
         return result.OrderBy(item => item.StaffName).ThenBy(item => item.Plate).ToList();
     }
 
     internal static async Task<List<ReviewCandidateRow>> UnresolvedCandidates(AppDbContext db, Guid periodId, string? staffUserId = null) =>
-        (await ReviewCandidates(db, periodId)).Where(item => (staffUserId is null || item.StaffUserId == staffUserId) && (item.Status is null or HrLoanClaimStatus.Pending)).ToList();
+        (await ReviewCandidates(db, periodId)).Where(item => (staffUserId is null || item.StaffUserId.Length == 0 || item.StaffUserId == staffUserId) && (item.Status is null or HrLoanClaimStatus.Pending)).ToList();
 
     public static async Task<bool> HasInvalidApprovedClaim(AppDbContext db, HrPayslip slip)
     {
@@ -203,6 +219,8 @@ public static class HrLoanCommissionClaims
         var period = await db.HrPayPeriods.FindAsync(decision.PayPeriodId);
         if (period is null) return Results.NotFound();
         var staffId = decision.StaffUserId ?? candidate.StaffUserId;
+        if (string.IsNullOrWhiteSpace(staffId) || !candidate.Uploaders.Any(item => item.StaffUserId == staffId))
+            return Results.BadRequest(new ApiError("Select the staff member whose uploaded loan documents support this case."));
         if (!await IsClerical(db, staffId)) return Results.Conflict(new ApiError("The uploaded-by staff member has no clerical payroll profile."));
         if (await HrWorkflowStore.HasLockedPayrollRange(db, staffId, period.StartDate, period.EndDate))
             return Results.Conflict(new ApiError("This pay period is locked."));
