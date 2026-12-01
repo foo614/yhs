@@ -503,6 +503,7 @@ public sealed record LoanApplication
     public Guid VehicleId { get; init; }
     public Guid CustomerId { get; init; }
     public LoanStatus Status { get; init; } = LoanStatus.Draft;
+    public bool IsSpecialCase { get; init; }
     public bool LouApproved { get; init; }
     public bool LouDone { get; init; }
     public Guid? FinalLouDocumentId { get; init; }

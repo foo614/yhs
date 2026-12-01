@@ -12,6 +12,7 @@ public sealed record HrLoanCommissionClaim
     // Legacy claims predate the explicit marker and remain eligible. New claims
     // must be submitted through the special-case flow.
     public bool IsSpecialCase { get; init; } = true;
+    public decimal Amount { get; init; } = 100m;
     public HrLoanClaimStatus Status { get; init; }
     public DateTime SubmittedAt { get; init; } = DateTime.UtcNow;
     public DateTime? ReviewedAt { get; init; }

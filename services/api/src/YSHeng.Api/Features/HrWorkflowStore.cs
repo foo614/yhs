@@ -31,10 +31,11 @@ public static class HrWorkflowStore
         if (await HrLoanCommissionClaims.HasInvalidApprovedClaim(db, slip))
             return "A loan or sale changed after commission approval. Ask Boss Admin to review the affected claim.";
         var claimStatuses = await db.HrLoanCommissionClaims.AsNoTracking()
-            .Where(item => item.StaffUserId == slip.StaffUserId && item.PayPeriodId == period.Id && item.IsSpecialCase)
-            .Select(item => item.Status).ToListAsync();
-        if (claimStatuses.Contains(HrLoanClaimStatus.Pending)) return "Ask Boss Admin to review pending loan document commission claims.";
-        current = HrLoanCommissionClaims.IncludeApproved(current, claimStatuses.Count(status => status == HrLoanClaimStatus.Approved));
+            .Where(item => item.StaffUserId == slip.StaffUserId && item.PayPeriodId == period.Id && item.IsSpecialCase &&
+                db.LoanApplications.Any(loan => loan.Id == item.LoanId && loan.IsSpecialCase))
+            .Select(item => new { item.Status, item.Amount }).ToListAsync();
+        if (claimStatuses.Any(item => item.Status == HrLoanClaimStatus.Pending)) return "Ask Boss Admin to review pending loan document commission claims.";
+        current = HrLoanCommissionClaims.IncludeApproved(current, claimStatuses.Where(item => item.Status == HrLoanClaimStatus.Approved).Select(item => item.Amount));
         if (current.AdminLoanClaimCount != slip.AdminLoanClaimCount || current.AdminLoanCommission != slip.AdminLoanCommission)
             return "Approved loan document commissions changed. Regenerate payroll and review statutory amounts.";
         if (current.EmploymentType != slip.EmploymentType || current.MonthlyPayrollMethod != slip.MonthlyPayrollMethod || current.WorkerExtraDayPay != slip.WorkerExtraDayPay || current.WorkerDayDeduction != slip.WorkerDayDeduction || current.WorkingDays != slip.WorkingDays || current.DailySalary != slip.DailySalary || current.UnpaidLeaveDays != slip.UnpaidLeaveDays || current.BaseSalary != slip.BaseSalary || current.HourlyRate != slip.HourlyRate || current.WorkedHours != slip.WorkedHours || current.OvertimePay != slip.OvertimePay || current.Allowances != slip.Allowances || current.ManualDeductions != slip.ManualDeductions || current.UnpaidLeaveDeduction != slip.UnpaidLeaveDeduction || current.GrossPay != slip.GrossPay)
@@ -67,8 +68,9 @@ public static class HrWorkflowStore
                                       where other.Id != period.Id && other.StartDate <= period.EndDate && other.EndDate >= period.StartDate
                                       select slip.StaffUserId).Distinct().ToListAsync();
         var invalidClaimIds = await HrLoanCommissionClaims.IneligibleApprovedClaims(db, period.Id).ToHashSetAsync();
-        var claims = await db.HrLoanCommissionClaims.AsNoTracking().Where(item => item.PayPeriodId == period.Id && item.IsSpecialCase && item.Status != HrLoanClaimStatus.Rejected)
-            .OrderBy(item => item.Id).Select(item => new { item.Id, item.StaffUserId, item.Status }).ToListAsync();
+        var claims = await db.HrLoanCommissionClaims.AsNoTracking().Where(item => item.PayPeriodId == period.Id && item.IsSpecialCase && item.Status != HrLoanClaimStatus.Rejected &&
+                db.LoanApplications.Any(loan => loan.Id == item.LoanId && loan.IsSpecialCase))
+            .OrderBy(item => item.Id).Select(item => new { item.Id, item.StaffUserId, item.Status, item.Amount }).ToListAsync();
         var result = new List<HrPayrollCandidate>();
         var today = HrWorkflowRules.LocalDate(DateTime.UtcNow);
         foreach (var profile in profiles)
@@ -107,7 +109,7 @@ public static class HrWorkflowStore
             {
                 StaffName = staffName, Status = HrPayslipStatus.Draft, Version = (old?.Version ?? 0) + 1
             };
-            draft = HrLoanCommissionClaims.IncludeApproved(draft, staffClaims.Count(item => item.Status == HrLoanClaimStatus.Approved));
+            draft = HrLoanCommissionClaims.IncludeApproved(draft, staffClaims.Where(item => item.Status == HrLoanClaimStatus.Approved).Select(item => item.Amount));
             // Bind confirmation to the reviewed inputs and original record, not volatile draft IDs/timestamps.
             var token = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
             {

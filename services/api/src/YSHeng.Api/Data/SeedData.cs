@@ -828,10 +828,11 @@ public static class SeedData
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "AdminLoanClaimCount" integer NOT NULL DEFAULT 0;
             CREATE TABLE IF NOT EXISTS "HrLoanCommissionClaims" (
                 "Id" uuid PRIMARY KEY, "LoanId" uuid NOT NULL, "VehiclePlate" text NOT NULL,
-                "StaffUserId" text NOT NULL, "PayPeriodId" uuid NOT NULL, "Status" integer NOT NULL, "IsSpecialCase" boolean NOT NULL DEFAULT TRUE,
+                "StaffUserId" text NOT NULL, "PayPeriodId" uuid NOT NULL, "Status" integer NOT NULL, "IsSpecialCase" boolean NOT NULL DEFAULT TRUE, "Amount" numeric NOT NULL DEFAULT 100,
                 "SubmittedAt" timestamptz NOT NULL, "ReviewedAt" timestamptz NULL, "ReviewedBy" text NULL, "ReviewNote" text NULL
             );
             ALTER TABLE "HrLoanCommissionClaims" ADD COLUMN IF NOT EXISTS "IsSpecialCase" boolean NOT NULL DEFAULT TRUE;
+            ALTER TABLE "HrLoanCommissionClaims" ADD COLUMN IF NOT EXISTS "Amount" numeric NOT NULL DEFAULT 100;
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_HrLoanCommissionClaims_LoanId" ON "HrLoanCommissionClaims" ("LoanId") WHERE "Status" <> 2;
             CREATE INDEX IF NOT EXISTS "IX_HrLoanCommissionClaims_PayPeriodId_StaffUserId" ON "HrLoanCommissionClaims" ("PayPeriodId", "StaffUserId");
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "EmployerSocso" numeric NULL;
@@ -1726,6 +1727,7 @@ public static class SeedData
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "RequiresExplicitOriginal" boolean NOT NULL DEFAULT false;
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "LastUpdatedAt" timestamp with time zone NULL;
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "BankSubmittedAt" timestamp with time zone NULL;
+            ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "IsSpecialCase" boolean NOT NULL DEFAULT TRUE;
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "LoanAmount" numeric NULL;
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "LoanBank" text NULL;
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "InterestRate" numeric NULL;

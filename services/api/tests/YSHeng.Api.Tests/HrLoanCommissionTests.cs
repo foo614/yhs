@@ -31,15 +31,18 @@ public sealed class HrLoanCommissionTests
         var profile = new HrPayrollProfile { StaffUserId = "clerk", MonthlyBaseSalary = 2600m, MonthlyPayrollMethod = HrMonthlyPayrollMethod.ClericalCalendar };
         var buyer = new Customer { Name = "Test buyer" };
         var car = new Vehicle { PlateNumber = "CASE1234", CustomerId = buyer.Id, Status = VehicleStatus.Sold };
-        var loan = new LoanApplication { VehicleId = car.Id, CustomerId = buyer.Id, Status = LoanStatus.Done };
+        var loan = new LoanApplication { VehicleId = car.Id, CustomerId = buyer.Id, Status = LoanStatus.Done, IsSpecialCase = true };
         var otherBuyer = new Customer { Name = "Different test buyer" };
         var wrongBuyerLoan = loan with { Id = Guid.NewGuid(), CustomerId = otherBuyer.Id };
-        db.AddRange(new AppUser { Id = "clerk", DisplayName = "Test clerk" }, buyer, otherBuyer, car, loan, wrongBuyerLoan, profile, period);
+        db.AddRange(new AppUser { Id = "clerk", UserName = "clerk", Email = "clerk@example.test", DisplayName = "Test clerk" }, buyer, otherBuyer, car, loan, wrongBuyerLoan, profile, period,
+            new DocumentBlob { VehicleId = car.Id, LoanApplicationId = loan.Id, Category = FileCategory.LoanDocument, UploadedBy = "clerk", UploadedAt = new DateTime(2025, 6, 15), FileName = "loan.pdf", MimeType = "application/pdf", Content = [1] });
         await db.SaveChangesAsync();
+        Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.ForbidHttpResult>(await HrLoanCommissionClaims.ToggleSpecialCase(wrongBuyerLoan.Id, new(true), db, clerk));
+        Assert.Equal(200, Status(await HrLoanCommissionClaims.ToggleSpecialCase(wrongBuyerLoan.Id, new(true), db, boss)));
+        Assert.True((await db.LoanApplications.FindAsync(wrongBuyerLoan.Id))!.IsSpecialCase);
         HrLoanCommissionClaims.Submission input = new(loan.Id, period.Id, true, true);
         Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.ForbidHttpResult>(await HrLoanCommissionClaims.Submit(input, db, Actor("other", "Finance")));
         Assert.Equal(400, Status(await HrLoanCommissionClaims.Submit(input with { LoanId = wrongBuyerLoan.Id }, db, clerk)));
-        Assert.Equal(400, Status(await HrLoanCommissionClaims.Submit(input with { IsSpecialCase = false }, db, clerk)));
         var initial = Assert.Single(await HrWorkflowStore.BuildPreview(db, period));
         Assert.Equal(2600m, initial.Draft!.GrossPay);
         Assert.Equal(200, Status(await HrLoanCommissionClaims.Submit(input, db, clerk)));
@@ -58,6 +61,9 @@ public sealed class HrLoanCommissionTests
         Assert.Equal(100m, after.Draft.AdminLoanCommission);
         Assert.Equal(2700m, after.Draft.GrossPay);
         Assert.Equal(2700m, after.Draft.NetPay);
+        Assert.Equal(100m, claim.Amount);
+        var adjusted = HrLoanCommissionClaims.IncludeApproved(after.Draft, new[] { 125m, 75m });
+        Assert.Equal(200m, adjusted.AdminLoanCommission);
         Assert.Null(await HrWorkflowStore.ValidateDraftSource(db, after.Draft));
         Assert.True(claim.IsSpecialCase);
         Assert.False(await HrLoanCommissionClaims.HasInvalidApprovedClaim(db, after.Draft));
