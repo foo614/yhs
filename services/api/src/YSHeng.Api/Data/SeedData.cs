@@ -828,9 +828,10 @@ public static class SeedData
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "AdminLoanClaimCount" integer NOT NULL DEFAULT 0;
             CREATE TABLE IF NOT EXISTS "HrLoanCommissionClaims" (
                 "Id" uuid PRIMARY KEY, "LoanId" uuid NOT NULL, "VehiclePlate" text NOT NULL,
-                "StaffUserId" text NOT NULL, "PayPeriodId" uuid NOT NULL, "Status" integer NOT NULL,
+                "StaffUserId" text NOT NULL, "PayPeriodId" uuid NOT NULL, "Status" integer NOT NULL, "IsSpecialCase" boolean NOT NULL DEFAULT TRUE,
                 "SubmittedAt" timestamptz NOT NULL, "ReviewedAt" timestamptz NULL, "ReviewedBy" text NULL, "ReviewNote" text NULL
             );
+            ALTER TABLE "HrLoanCommissionClaims" ADD COLUMN IF NOT EXISTS "IsSpecialCase" boolean NOT NULL DEFAULT TRUE;
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_HrLoanCommissionClaims_LoanId" ON "HrLoanCommissionClaims" ("LoanId") WHERE "Status" <> 2;
             CREATE INDEX IF NOT EXISTS "IX_HrLoanCommissionClaims_PayPeriodId_StaffUserId" ON "HrLoanCommissionClaims" ("PayPeriodId", "StaffUserId");
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "EmployerSocso" numeric NULL;

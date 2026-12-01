@@ -31,7 +31,7 @@ public static class HrWorkflowStore
         if (await HrLoanCommissionClaims.HasInvalidApprovedClaim(db, slip))
             return "A loan or sale changed after commission approval. Ask Boss Admin to review the affected claim.";
         var claimStatuses = await db.HrLoanCommissionClaims.AsNoTracking()
-            .Where(item => item.StaffUserId == slip.StaffUserId && item.PayPeriodId == period.Id)
+            .Where(item => item.StaffUserId == slip.StaffUserId && item.PayPeriodId == period.Id && item.IsSpecialCase)
             .Select(item => item.Status).ToListAsync();
         if (claimStatuses.Contains(HrLoanClaimStatus.Pending)) return "Ask Boss Admin to review pending loan document commission claims.";
         current = HrLoanCommissionClaims.IncludeApproved(current, claimStatuses.Count(status => status == HrLoanClaimStatus.Approved));
@@ -67,7 +67,7 @@ public static class HrWorkflowStore
                                       where other.Id != period.Id && other.StartDate <= period.EndDate && other.EndDate >= period.StartDate
                                       select slip.StaffUserId).Distinct().ToListAsync();
         var invalidClaimIds = await HrLoanCommissionClaims.IneligibleApprovedClaims(db, period.Id).ToHashSetAsync();
-        var claims = await db.HrLoanCommissionClaims.AsNoTracking().Where(item => item.PayPeriodId == period.Id && item.Status != HrLoanClaimStatus.Rejected)
+        var claims = await db.HrLoanCommissionClaims.AsNoTracking().Where(item => item.PayPeriodId == period.Id && item.IsSpecialCase && item.Status != HrLoanClaimStatus.Rejected)
             .OrderBy(item => item.Id).Select(item => new { item.Id, item.StaffUserId, item.Status }).ToListAsync();
         var result = new List<HrPayrollCandidate>();
         var today = HrWorkflowRules.LocalDate(DateTime.UtcNow);

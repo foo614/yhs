@@ -7,7 +7,7 @@ namespace YSHeng.Api.Features;
 public static class HrLoanCommissionClaims
 {
     public const decimal PerCase = 100m;
-    public sealed record Submission(Guid LoanId, Guid PayPeriodId, bool PreparedAllDocuments);
+    public sealed record Submission(Guid LoanId, Guid PayPeriodId, bool PreparedAllDocuments, bool IsSpecialCase = true);
     public sealed record Decision(bool Approve, string? Comment);
     public sealed class CaseOption
     {
@@ -34,7 +34,7 @@ public static class HrLoanCommissionClaims
     internal static IQueryable<Guid> IneligibleApprovedClaims(AppDbContext db, Guid periodId)
     {
         var qualifying = QualifyingCases(db);
-        return db.HrLoanCommissionClaims.Where(claim => claim.PayPeriodId == periodId && claim.Status == HrLoanClaimStatus.Approved &&
+        return db.HrLoanCommissionClaims.Where(claim => claim.PayPeriodId == periodId && claim.IsSpecialCase && claim.Status == HrLoanClaimStatus.Approved &&
             !qualifying.Any(loan => loan.LoanId == claim.LoanId)).Select(claim => claim.Id);
     }
 
@@ -65,7 +65,7 @@ public static class HrLoanCommissionClaims
                 join staff in db.Users on claim.StaffUserId equals staff.Id
                 orderby claim.SubmittedAt descending
                 select new { claim.Id, claim.VehiclePlate, StaffName = staff.DisplayName, claim.PayPeriodId, PeriodName = period.Name,
-                    claim.Status, claim.SubmittedAt, claim.ReviewNote, claim.ReviewedAt, Amount = PerCase,
+                    claim.Status, claim.IsSpecialCase, claim.SubmittedAt, claim.ReviewNote, claim.ReviewedAt, Amount = PerCase,
                     EligibilityChanged = claim.Status == HrLoanClaimStatus.Approved && !qualifying.Any(loan => loan.LoanId == claim.LoanId) &&
                         !db.HrPayslips.Any(slip => slip.PayPeriodId == period.Id && slip.StaffUserId == claim.StaffUserId && slip.Status == HrPayslipStatus.Published) }).ToListAsync());
         });
@@ -85,6 +85,7 @@ public static class HrLoanCommissionClaims
     {
         var me = StaffIdentity.CurrentUserId(context);
         if (!await IsClerical(db, me)) return Results.Forbid();
+        if (!request.IsSpecialCase) return Results.BadRequest(new ApiError("Mark this loan as a special case before submitting the commission review."));
         if (!request.PreparedAllDocuments) return Results.BadRequest(new ApiError("Confirm you prepared the complete loan documentation."));
         var loan = await QualifyingCases(db).FirstOrDefaultAsync(item => item.LoanId == request.LoanId);
         if (loan is null) return Results.BadRequest(new ApiError("Select a completed loan with a recorded sale to the same buyer."));
@@ -94,7 +95,7 @@ public static class HrLoanCommissionClaims
             return Results.Conflict(new ApiError("Payroll is locked for this period. Choose an open pay period."));
         if (await db.HrLoanCommissionClaims.AnyAsync(item => item.LoanId == loan.LoanId && item.Status != HrLoanClaimStatus.Rejected))
             return Results.Conflict(new ApiError("There is already a claim for this loan."));
-        var claim = new HrLoanCommissionClaim { LoanId = loan.LoanId, VehiclePlate = loan.Plate, StaffUserId = me, PayPeriodId = period.Id };
+        var claim = new HrLoanCommissionClaim { LoanId = loan.LoanId, VehiclePlate = loan.Plate, StaffUserId = me, PayPeriodId = period.Id, IsSpecialCase = true };
         db.HrLoanCommissionClaims.Add(claim);
         ApiAudit.Add(db, context.User, "hr.loanDocumentClaim.submitted", nameof(HrLoanCommissionClaim), claim.Id);
         await db.SaveChangesAsync();
