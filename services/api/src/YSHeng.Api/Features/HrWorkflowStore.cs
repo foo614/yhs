@@ -14,6 +14,8 @@ public static class HrWorkflowStore
         if (period.EndDate >= HrWorkflowRules.LocalDate(DateTime.UtcNow)) return "Submit payroll after the pay period has ended so attendance is complete.";
         var profile = await db.HrPayrollProfiles.AsNoTracking().FirstOrDefaultAsync(item => item.StaffUserId == slip.StaffUserId);
         if (profile is null) return "The payroll profile no longer exists.";
+        if (await HrLoanCommissionClaims.UnresolvedCandidates(db, period.Id, slip.StaffUserId) is { Count: > 0 })
+            return "Boss Admin must review special loan document cases before generating payroll.";
         if (await db.HrAttendanceCorrections.AnyAsync(item => item.StaffUserId == slip.StaffUserId && item.Status == HrCorrectionStatus.Pending && item.AttendanceDate >= period.StartDate && item.AttendanceDate <= period.EndDate)) return "Resolve pending attendance corrections before submitting.";
         var leaves = await db.HrLeaveRequests.AsNoTracking().Where(item => item.StaffUserId == slip.StaffUserId && item.StartDate <= period.EndDate && item.EndDate >= period.StartDate).ToListAsync();
         if (leaves.Any(item => item.Type == HrLeaveType.UnpaidLeave && item.Status == HrLeaveStatus.Approved && (item.StartDate < period.StartDate || item.EndDate > period.EndDate))) return "Resolve cross-period unpaid leave before submitting payroll.";
@@ -31,8 +33,7 @@ public static class HrWorkflowStore
         if (await HrLoanCommissionClaims.HasInvalidApprovedClaim(db, slip))
             return "A loan or sale changed after commission approval. Ask Boss Admin to review the affected claim.";
         var claimStatuses = await db.HrLoanCommissionClaims.AsNoTracking()
-            .Where(item => item.StaffUserId == slip.StaffUserId && item.PayPeriodId == period.Id && item.IsSpecialCase &&
-                db.LoanApplications.Any(loan => loan.Id == item.LoanId && loan.IsSpecialCase))
+            .Where(item => item.StaffUserId == slip.StaffUserId && item.PayPeriodId == period.Id && item.IsSpecialCase)
             .Select(item => new { item.Status, item.Amount }).ToListAsync();
         if (claimStatuses.Any(item => item.Status == HrLoanClaimStatus.Pending)) return "Ask Boss Admin to review pending loan document commission claims.";
         current = HrLoanCommissionClaims.IncludeApproved(current, claimStatuses.Where(item => item.Status == HrLoanClaimStatus.Approved).Select(item => item.Amount));
@@ -68,8 +69,8 @@ public static class HrWorkflowStore
                                       where other.Id != period.Id && other.StartDate <= period.EndDate && other.EndDate >= period.StartDate
                                       select slip.StaffUserId).Distinct().ToListAsync();
         var invalidClaimIds = await HrLoanCommissionClaims.IneligibleApprovedClaims(db, period.Id).ToHashSetAsync();
-        var claims = await db.HrLoanCommissionClaims.AsNoTracking().Where(item => item.PayPeriodId == period.Id && item.IsSpecialCase && item.Status != HrLoanClaimStatus.Rejected &&
-                db.LoanApplications.Any(loan => loan.Id == item.LoanId && loan.IsSpecialCase))
+        var unresolvedCandidates = await HrLoanCommissionClaims.UnresolvedCandidates(db, period.Id);
+        var claims = await db.HrLoanCommissionClaims.AsNoTracking().Where(item => item.PayPeriodId == period.Id && item.IsSpecialCase && item.Status != HrLoanClaimStatus.Rejected)
             .OrderBy(item => item.Id).Select(item => new { item.Id, item.StaffUserId, item.Status, item.Amount }).ToListAsync();
         var result = new List<HrPayrollCandidate>();
         var today = HrWorkflowRules.LocalDate(DateTime.UtcNow);
@@ -77,6 +78,7 @@ public static class HrWorkflowStore
         {
             var old = existing.FirstOrDefault(item => item.StaffUserId == profile.StaffUserId);
             var staffClaims = claims.Where(item => item.StaffUserId == profile.StaffUserId).ToList();
+            var staffCandidates = unresolvedCandidates.Where(item => item.StaffUserId == profile.StaffUserId).ToList();
             var hasStaff = staffNames.TryGetValue(profile.StaffUserId, out var staffName);
             staffName ??= old?.StaffName ?? profile.StaffUserId;
             var staffLeaves = leaves.Where(item => item.StaffUserId == profile.StaffUserId).OrderBy(item => item.Id).ToList();
@@ -87,6 +89,7 @@ public static class HrWorkflowStore
             string? reason = old is not null && IsLocked(old, period, today)
                 ? old.Status == HrPayslipStatus.Generated ? "This finalized legacy payslip is locked." : "This payslip is under review or published and cannot be recalculated."
                 : staffClaims.Any(item => invalidClaimIds.Contains(item.Id)) ? "A loan or sale changed after commission approval. Ask Boss Admin to review the affected claim."
+                : staffCandidates.Count > 0 ? "Boss Admin must review special loan document cases before preparing payroll."
                 : staffClaims.Any(item => item.Status == HrLoanClaimStatus.Pending) ? "Ask Boss Admin to review pending loan document commission claims."
                 : !hasStaff ? "The payroll profile references a missing staff account."
                 : overlappingStaff.Contains(profile.StaffUserId) ? "An overlapping period already contains payroll for this staff member."

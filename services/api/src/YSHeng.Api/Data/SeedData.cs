@@ -1727,7 +1727,7 @@ public static class SeedData
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "RequiresExplicitOriginal" boolean NOT NULL DEFAULT false;
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "LastUpdatedAt" timestamp with time zone NULL;
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "BankSubmittedAt" timestamp with time zone NULL;
-            ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "IsSpecialCase" boolean NOT NULL DEFAULT TRUE;
+            ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "IsSpecialCase" boolean NOT NULL DEFAULT FALSE;
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "LoanAmount" numeric NULL;
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "LoanBank" text NULL;
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "InterestRate" numeric NULL;
