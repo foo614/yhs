@@ -2806,7 +2806,8 @@ export type HrLoanClaimCase = { loanId: string; plate: string; completedAt?: str
 export const getLoanDocumentClaims = () => request<HrLoanClaim[]>("/api/hr/loan-document-claims");
 export const findLoanClaimCases = (plate: string) => request<HrLoanClaimCase[]>(`/api/hr/loan-document-claims/cases?plate=${encodeURIComponent(plate)}`);
 export const submitLoanDocumentClaim = (loanId: string, payPeriodId: string, isSpecialCase = false) => request("/api/hr/loan-document-claims", { method: "POST", body: JSON.stringify({ loanId, payPeriodId, preparedAllDocuments: true, isSpecialCase }) });
-export const reviewLoanDocumentClaim = (id: string, approve: boolean, comment: string) => request(`/api/hr/loan-document-claims/${id}/decision`, { method: "PUT", body: JSON.stringify({ approve, comment }) });
+export const toggleLoanSpecialCase = (loanId: string, enabled: boolean) => request(`/api/hr/loan-document-claims/cases/${encodeURIComponent(loanId)}/special-case`, { method: "PUT", body: JSON.stringify({ enabled }) });
+export const reviewLoanDocumentClaim = (id: string, approve: boolean, comment: string, amount?: number) => request(`/api/hr/loan-document-claims/${id}/decision`, { method: "PUT", body: JSON.stringify({ approve, comment, ...(amount == null ? {} : { amount }) }) });
 
 export async function getHrPayPeriods(): Promise<HrPayPeriod[]> {
   return getWithNetworkFallback("/api/hr/pay-periods", fallbackHrPayPeriods());

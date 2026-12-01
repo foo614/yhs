@@ -16,6 +16,8 @@ export function HrLoanClaims({ canClaim, isBoss, periods }: Props) {
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewAmounts, setReviewAmounts] = useState<Record<string, number>>({});
   const [reviewExcluded, setReviewExcluded] = useState<Set<string>>(new Set());
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewError, setReviewError] = useState("");
   const [searched, setSearched] = useState(false);
   const [decision, setDecision] = useState<{ claim: HrLoanClaim; approve: boolean }>();
   const [comment, setComment] = useState("");
@@ -74,6 +76,7 @@ export function HrLoanClaims({ canClaim, isBoss, periods }: Props) {
       {isBoss && <Button onClick={() => {
         setReviewAmounts(Object.fromEntries(visibleClaims.filter(claim => claim.isSpecialCase).map(claim => [claim.id, claim.amount])));
         setReviewExcluded(new Set());
+        setReviewError("");
         setReviewOpen(true);
       }}>Review special cases before payslip / 出工资单前审核特殊个案</Button>}
     </Space>}
@@ -99,8 +102,25 @@ export function HrLoanClaims({ canClaim, isBoss, periods }: Props) {
         <Input.TextArea aria-label="Review comment" value={comment} maxLength={1000} onChange={e => setComment(e.target.value)} />
       </Form.Item></Form>
     </Modal>
-    <Modal centered width={dialogWidths.data} mask={{ closable: false }} open={reviewOpen} onCancel={() => setReviewOpen(false)} okText="Confirm review / 确认审核" onOk={() => setReviewOpen(false)} title="Special cases before payslip / 出工资单前特殊个案">
+    <Modal centered width={dialogWidths.data} mask={{ closable: false }} open={reviewOpen} onCancel={() => !reviewBusy && setReviewOpen(false)} okText="Confirm review / 确认审核" confirmLoading={reviewBusy} closable={!reviewBusy} onOk={async () => {
+      setReviewBusy(true); setReviewError("");
+      try {
+        for (const claim of visibleClaims.filter(item => item.isSpecialCase)) {
+          const excluded = reviewExcluded.has(claim.id);
+          if (excluded || claim.status === "Pending") {
+            await reviewLoanDocumentClaim(claim.id, !excluded, excluded ? "Excluded from this payslip review." : "Special-case loan commission reviewed before payslip generation.", excluded ? 0 : reviewAmounts[claim.id] ?? claim.amount);
+          } else if (!excluded && (reviewAmounts[claim.id] ?? claim.amount) !== claim.amount) {
+            await reviewLoanDocumentClaim(claim.id, true, "Approved amount updated during payslip review.", reviewAmounts[claim.id] ?? claim.amount);
+          }
+        }
+        await refresh();
+        setReviewOpen(false);
+      } catch (cause) {
+        setReviewError(humanizeApiError(cause, "The special-case review could not be saved."));
+      } finally { setReviewBusy(false); }
+    }} title="Special cases before payslip / 出工资单前特殊个案">
       <Space direction="vertical" style={{ width: "100%" }}>
+        {reviewError && <Alert type="error" showIcon message={reviewError} />}
         <Typography.Text>Estimated confirmed amount / 预计确认金额: RM {visibleClaims.filter(claim => claim.isSpecialCase && claim.status === "Approved" && !reviewExcluded.has(claim.id)).reduce((sum, claim) => sum + (reviewAmounts[claim.id] ?? claim.amount), 0)}</Typography.Text>
         <List dataSource={visibleClaims.filter(claim => claim.isSpecialCase)} locale={{ emptyText: "No special cases / 没有特殊个案" }} renderItem={claim => <List.Item>
           <Space direction="vertical" style={{ width: "100%" }}>

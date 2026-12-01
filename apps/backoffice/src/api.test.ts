@@ -101,6 +101,8 @@ import {
   getLoanDocumentCheckStrict,
   getEligibleLoanBuyerVehicles,
   getLoans,
+  toggleLoanSpecialCase,
+  reviewLoanDocumentClaim,
   getOperationsCalendar,
   getOwners,
   getPayments,
@@ -235,6 +237,13 @@ function mockEmptyFetch(ok = true, status = ok ? 200 : 500) {
 }
 
 describe("backoffice api client", () => {
+  it("persists the Boss special-case marker and amount during claim review", async () => {
+    const fetchMock = mockFetch({ status: "Approved" });
+    await toggleLoanSpecialCase("loan-1", true);
+    await reviewLoanDocumentClaim("claim-1", true, "Reviewed before payslip", 75);
+    expect(fetchMock.mock.calls[0]).toEqual(["http://localhost:5000/api/hr/loan-document-claims/cases/loan-1/special-case", expect.objectContaining({ method: "PUT", credentials: "include", body: JSON.stringify({ enabled: true }) })]);
+    expect(fetchMock.mock.calls[1]).toEqual(["http://localhost:5000/api/hr/loan-document-claims/claim-1/decision", expect.objectContaining({ method: "PUT", credentials: "include", body: JSON.stringify({ approve: true, comment: "Reviewed before payslip", amount: 75 }) })]);
+  });
   const financeRegisters = [
     ["daily spends", getDailySpends, "/api/daily-spends"],
     ["broker commissions", getBrokerCommissions, "/api/broker-commissions"],
