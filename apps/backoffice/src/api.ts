@@ -2803,11 +2803,37 @@ export async function updateHrPayrollProfile(profile: HrPayrollProfile): Promise
 export type HrLoanClaimDocumentRef = { id?: string; fileName?: string; uploadedAt?: string | null; reference?: string | null };
 export type HrLoanClaim = { id: string; loanId?: string; vehiclePlate: string; staffName: string; payPeriodId: string; periodName: string; status: "Pending" | "Approved" | "Rejected"; reviewNote?: string | null; amount: number; isSpecialCase?: boolean; documentRefs?: HrLoanClaimDocumentRef[]; eligibilityChanged?: boolean };
 export type HrLoanClaimCase = { loanId: string; plate: string; completedAt?: string | null };
+export type HrLoanCandidateUploader = { staffUserId: string; staffName: string };
+export type HrLoanCandidateBankVersion = { bankOptionId: string; bankName: string; documentId: string; version: string };
+export type HrLoanReviewCandidate = {
+  loanId: string;
+  payPeriodId: string;
+  plate: string;
+  staffUserId: string;
+  staffName: string;
+  uploadCount: number;
+  uploadFileNames: string[];
+  bankNames: string[];
+  uploaders: HrLoanCandidateUploader[];
+  bankVersions: HrLoanCandidateBankVersion[];
+  claimId?: string | null;
+  status?: "Pending" | "Approved" | "Rejected" | null;
+  amount: number;
+};
+export type HrLoanCandidateDecision = {
+  payPeriodId: string;
+  approve: boolean;
+  comment: string;
+  amount?: number;
+  staffUserId?: string;
+};
 export const getLoanDocumentClaims = () => request<HrLoanClaim[]>("/api/hr/loan-document-claims");
 export const findLoanClaimCases = (plate: string) => request<HrLoanClaimCase[]>(`/api/hr/loan-document-claims/cases?plate=${encodeURIComponent(plate)}`);
 export const submitLoanDocumentClaim = (loanId: string, payPeriodId: string, isSpecialCase = false) => request("/api/hr/loan-document-claims", { method: "POST", body: JSON.stringify({ loanId, payPeriodId, preparedAllDocuments: true, isSpecialCase }) });
 export const toggleLoanSpecialCase = (loanId: string, enabled: boolean) => request(`/api/hr/loan-document-claims/cases/${encodeURIComponent(loanId)}/special-case`, { method: "PUT", body: JSON.stringify({ enabled }) });
 export const reviewLoanDocumentClaim = (id: string, approve: boolean, comment: string, amount?: number) => request(`/api/hr/loan-document-claims/${id}/decision`, { method: "PUT", body: JSON.stringify({ approve, comment, ...(amount == null ? {} : { amount }) }) });
+export const getHrLoanReviewCandidates = (payPeriodId: string) => request<HrLoanReviewCandidate[]>(`/api/hr/loan-document-claims/review-candidates?payPeriodId=${encodeURIComponent(payPeriodId)}`);
+export const reviewHrLoanCandidate = (loanId: string, decision: HrLoanCandidateDecision) => request(`/api/hr/loan-document-claims/review-candidates/${encodeURIComponent(loanId)}`, { method: "POST", body: JSON.stringify(decision) });
 
 export async function getHrPayPeriods(): Promise<HrPayPeriod[]> {
   return getWithNetworkFallback("/api/hr/pay-periods", fallbackHrPayPeriods());

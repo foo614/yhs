@@ -1,4 +1,3 @@
-import { HrLoanClaims } from "./HrLoanClaims";
 import { HrWorkerDayReview } from "./HrWorkerDayReview";
 import { staffAttendanceReview } from "./attendanceReview";
 import { exportAttendanceReview } from "./attendanceReviewExport";
@@ -6,7 +5,7 @@ import { FieldHelp, fieldTooltip } from "../shared/FieldHelp";
 import { dialogWidths } from "../shared/dialogSizing";
 import { HrAttendanceWorkflow, malaysiaDate, malaysiaTime } from "./HrAttendanceWorkflow";
 import { HrPayrollReview, hasCompleteStatutory, payrollAmountLabel, statutoryFields } from "./HrPayrollReview";
-import { getHrAttendanceDashboard, getHrCheckOutPreview, previewHrPayslips } from "../../api";
+import { getHrAttendanceDashboard, getHrCheckOutPreview, getHrLoanReviewCandidates, humanizeApiError, previewHrPayslips, reviewHrLoanCandidate } from "../../api";
 import type { HrCheckOutInput } from "../../api";
 import { BrokerRestDayReviewPanel } from "./BrokerRestDayReviewPanel";
 ﻿import { ClockCircleOutlined, UploadOutlined } from "@ant-design/icons";
@@ -24,7 +23,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { TabsProps } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import type { TablePaginationConfig } from "antd/es/table/interface";
-import { getHrMedicalCertificateContent, humanizeApiError, previewHrLeaveRequest, staffRoleValues } from "../../api";
+import { getHrMedicalCertificateContent, previewHrLeaveRequest, staffRoleValues } from "../../api";
 import { MissingUploadReminder } from "../shared/MissingUploadReminder";
 import { formatMoneyInput, parseMoneyInput } from "../../money";
 import "./HrSalaryPage.css";
@@ -57,6 +56,7 @@ import type {
   HrLeaveStatus,
   HrLeaveType,
   HrPayPeriod,
+  HrLoanReviewCandidate,
   HrPayrollCandidate,
   HrPayslipSelection,
   HrPayrollProfile,
@@ -211,6 +211,12 @@ export function businessTripSearchText(trip: HrBusinessTrip, staffDisplayName: s
 export const leavePolicyTableConfig = {
   pagination: false
 } as const;
+
+export function payrollSelectionsFromPreview(candidates: HrPayrollCandidate[], selected: Record<string, "Prepare" | "Recalculate">): HrPayslipSelection[] {
+  return candidates
+    .filter(candidate => selected[candidate.staffUserId] && candidate.previewToken && candidate.action === selected[candidate.staffUserId])
+    .map(candidate => ({ staffUserId: candidate.staffUserId, action: candidate.action!, previewToken: candidate.previewToken! }));
+}
 
 export function attendanceDashboardMetricValue(value: number | null | undefined) {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
@@ -480,6 +486,9 @@ export function HrSalaryPage({
   const [clockError, setClockError] = useState("");
   const [clockBusy, setClockBusy] = useState(false);
   const [payrollPreview, setPayrollPreview] = useState<HrPayrollCandidate[]>([]);
+  const [loanReviewCandidates, setLoanReviewCandidates] = useState<HrLoanReviewCandidate[]>([]);
+  const [loanReviewInputs, setLoanReviewInputs] = useState<Record<string, { approve: boolean; amount: number; staffUserId: string; comment: string }>>({});
+  const [loanReviewError, setLoanReviewError] = useState("");
   const [previewError, setPreviewError] = useState("");
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewGeneratePeriodId, setPreviewGeneratePeriodId] = useState<string>();
@@ -631,16 +640,26 @@ export function HrSalaryPage({
   };
   const closePayrollPreview = () => {
     previewRequestRef.current += 1;
-    setPreviewGeneratePeriodId(undefined); setPayrollPreview([]); setPreviewSelections({}); setPreviewError(""); setPreviewBusy(false);
+    setPreviewGeneratePeriodId(undefined); setPayrollPreview([]); setPreviewSelections({}); setLoanReviewCandidates([]); setLoanReviewInputs({}); setLoanReviewError(""); setPreviewError(""); setPreviewBusy(false);
   };
   const loadPayrollPreview = async (recalculateStaffId?: string) => {
     if (!isHrManager || !selectedPayslipPeriodId) return;
     const periodId = selectedPayslipPeriodId;
     const requestId = ++previewRequestRef.current;
-    setPreviewBusy(true); setPreviewError(""); setPayrollNotice(""); setPayrollPreview([]); setPreviewSelections({}); setPreviewReviewing(Boolean(recalculateStaffId)); setPreviewGeneratePeriodId(periodId);
+    setPreviewBusy(true); setPreviewError(""); setLoanReviewError(""); setPayrollNotice(""); setPayrollPreview([]); setPreviewSelections({}); setLoanReviewCandidates([]); setLoanReviewInputs({}); setPreviewReviewing(Boolean(recalculateStaffId)); setPreviewGeneratePeriodId(periodId);
     try {
-      const candidates = await previewHrPayslips(periodId);
+      const [candidates, reviewCandidates] = await Promise.all([
+        previewHrPayslips(periodId),
+        isBossAdmin ? getHrLoanReviewCandidates(periodId) : Promise.resolve([] as HrLoanReviewCandidate[])
+      ]);
       if (previewRequestRef.current !== requestId) return;
+      setLoanReviewCandidates(reviewCandidates);
+      setLoanReviewInputs(Object.fromEntries(reviewCandidates.map(candidate => [candidate.loanId, {
+        approve: candidate.status !== "Rejected",
+        amount: candidate.amount || 100,
+        staffUserId: candidate.staffUserId,
+        comment: candidate.status === "Rejected" ? "Excluded from this payslip." : "Reviewed before payslip generation."
+      }])));
       if (recalculateStaffId) {
         const candidate = candidates.find(item => item.staffUserId === recalculateStaffId);
         if (!candidate || candidate.action !== "Recalculate" || !candidate.previewToken) {
@@ -662,6 +681,63 @@ export function HrSalaryPage({
     const period = payPeriods.find(item => item.id === slip.payPeriodId);
     return slip.status === "Generated" && Boolean(period && (period.endDate >= today || malaysiaDate(new Date(slip.generatedAt)) <= period.endDate));
   };
+
+  const reviewAndGeneratePayslips = async () => {
+    if (!previewGeneratePeriodId || preparingPayslips) return;
+    const selectedStaffIds = new Set(Object.keys(previewSelections));
+    const selectedReviewCandidates = loanReviewCandidates.filter(candidate => selectedStaffIds.has(candidate.staffUserId) || candidate.uploaders.some(uploader => selectedStaffIds.has(uploader.staffUserId)));
+    const unresolved = selectedReviewCandidates.filter(candidate => candidate.status !== "Approved" && candidate.status !== "Rejected");
+    const invalid = unresolved.find(candidate => {
+      const input = loanReviewInputs[candidate.loanId];
+      const staffUserId = input?.staffUserId || candidate.uploaders.find(uploader => selectedStaffIds.has(uploader.staffUserId))?.staffUserId || "";
+      return !staffUserId || !input?.comment.trim() || input.amount < 0 || input.amount > 10000;
+    });
+    if (invalid) {
+      setLoanReviewError(`Complete the Boss review for ${invalid.plate} before generating payslips. / 生成薪资单前请完成 ${invalid.plate} 的老板审核。`);
+      return;
+    }
+    setPreparingPayslips(true);
+    setPreviewError("");
+    setLoanReviewError("");
+    try {
+      // Refresh first so a retry after a partial failure skips decisions that were already saved.
+      const latestCandidates = isBossAdmin ? await getHrLoanReviewCandidates(previewGeneratePeriodId) : [];
+      const latestByLoan = new Map(latestCandidates.map(candidate => [candidate.loanId, candidate]));
+      setLoanReviewCandidates(latestCandidates);
+      for (const candidate of selectedReviewCandidates) {
+        const latest = latestByLoan.get(candidate.loanId) ?? candidate;
+        if (latest.status === "Approved" || latest.status === "Rejected") continue;
+        const input = loanReviewInputs[candidate.loanId];
+        const staffUserId = input.staffUserId || latest.uploaders.find(uploader => selectedStaffIds.has(uploader.staffUserId))?.staffUserId || "";
+        await reviewHrLoanCandidate(candidate.loanId, {
+          payPeriodId: previewGeneratePeriodId,
+          approve: input.approve,
+          comment: input.comment.trim(),
+          ...(input.approve ? { amount: input.amount } : { amount: 0 }),
+          staffUserId
+        });
+      }
+
+      // Review decisions change the payroll calculation. Always obtain fresh tokens before POSTing generation.
+      const refreshed = await previewHrPayslips(previewGeneratePeriodId);
+      setPayrollPreview(Object.values(previewSelections).includes("Recalculate")
+        ? refreshed.filter(candidate => selectedStaffIds.has(candidate.staffUserId))
+        : refreshed.filter(candidate => !candidate.existingPayslip));
+      const selections = payrollSelectionsFromPreview(refreshed, previewSelections);
+      if (!selections.length || selections.length !== selectedStaffIds.size) {
+        throw new Error("Payroll changed after review. Refresh the preview and review the changes before confirming. / 审核后薪资资料已改变，请刷新预览并重新核对。");
+      }
+      await onGeneratePayslips(previewGeneratePeriodId, selections);
+      closePayrollPreview();
+    } catch (error) {
+      const message = error instanceof Error && error.message ? error.message : humanizeApiError(error);
+      setLoanReviewError(`${message} The review remains open so you can retry safely. / 审核窗口仍会保留，方便安全重试。`);
+      try { await onWorkflowChanged?.(); } catch { /* Keep the original save error visible. */ }
+    } finally {
+      setPreparingPayslips(false);
+    }
+  };
+  const selectedLoanReviewCandidates = loanReviewCandidates.filter(candidate => previewSelections[candidate.staffUserId] || candidate.uploaders.some(uploader => previewSelections[uploader.staffUserId]));
 
   const updateRecordFilter = (list: HrRecordListKey, key: keyof HrRecordFilters, value?: string) => {
     setRecordFilters((current) => ({
@@ -1092,8 +1168,6 @@ export function HrSalaryPage({
     </div>
   );
 
-  const canClaimLoanDocuments = payrollProfiles.some(profile => profile.staffUserId === currentUser?.id &&
-    profile.employmentType === "Monthly" && profile.monthlyPayrollMethod === "ClericalCalendar");
   const sectionItems: NonNullable<TabsProps["items"]> = [
           {
             key: "attendance",
@@ -1485,10 +1559,6 @@ export function HrSalaryPage({
             key: "brokerMonthEnd", label: "Broker month-end / 经纪人月结",
             children: <BrokerRestDayReviewPanel currentUser={currentUser} staffUsers={staffUsers} />
           }] : []),
-          ...(canClaimLoanDocuments || isBossAdmin ? [{
-            key: "loanCommission", label: "Loan document claims / 贷款文件佣金",
-            children: <HrLoanClaims key={currentUser?.id} canClaim={canClaimLoanDocuments} isBoss={isBossAdmin} periods={payPeriods} />
-          }] : []),
           {
             key: "payroll",
             label: tabLabel("Pay Slip / 薪资单", payslips.length),
@@ -1630,33 +1700,20 @@ export function HrSalaryPage({
           <Button disabled={preparingPayslips} onClick={closePayrollPreview}>Cancel / 取消</Button>
           {previewReviewing && !Object.values(previewSelections).includes("Recalculate") && <Button disabled={preparingPayslips} onClick={() => setPreviewReviewing(false)}>Back to selection / 返回选择</Button>}
           {!previewReviewing ? <Button type="primary" disabled={previewBusy || Boolean(previewError) || Object.keys(previewSelections).length === 0} onClick={() => setPreviewReviewing(true)}>Review selected / 核对所选 ({Object.keys(previewSelections).length})</Button> :
-            <Button type="primary" loading={preparingPayslips} disabled={previewBusy || Boolean(previewError) || Object.keys(previewSelections).length === 0} onClick={async () => {
-              if (!previewGeneratePeriodId || preparingPayslips) return;
-              const selections = payrollPreview.filter(candidate => previewSelections[candidate.staffUserId] && candidate.previewToken && candidate.action === previewSelections[candidate.staffUserId])
-                .map(candidate => ({ staffUserId: candidate.staffUserId, action: candidate.action!, previewToken: candidate.previewToken! }));
-              if (!selections.length || selections.length !== Object.keys(previewSelections).length) return;
-              setPreparingPayslips(true);
-              try {
-                await onGeneratePayslips(previewGeneratePeriodId, selections);
-                closePayrollPreview();
-              } catch (error) {
-                closePayrollPreview();
-                setPayrollNotice(`${humanizeApiError(error)} Review a fresh preview before trying again. / 请重新预览并核对后再试。`);
-                try { await onWorkflowChanged?.(); } catch { /* Keep the original save error visible. */ }
-              } finally { setPreparingPayslips(false); }
-            }}>{Object.values(previewSelections).includes("Recalculate") ? "Confirm recalculation / 确认重新计算" : "Confirm & prepare drafts / 确认生成草稿"} ({Object.keys(previewSelections).length})</Button>}
+            <Button type="primary" loading={preparingPayslips} disabled={previewBusy || Boolean(previewError) || Object.keys(previewSelections).length === 0} onClick={() => void reviewAndGeneratePayslips()}>{Object.values(previewSelections).includes("Recalculate") ? "Confirm recalculation / 确认重新计算" : "Confirm & prepare drafts / 确认生成草稿"} ({Object.keys(previewSelections).length})</Button>}
         </Space>}
       >
         <Typography.Paragraph strong>{payPeriods.find(item => item.id === previewGeneratePeriodId)?.name} · {payPeriods.find(item => item.id === previewGeneratePeriodId)?.workingDays} working days / 工作天</Typography.Paragraph>
         {previewError && <Alert type="error" showIcon message={previewError} />}
+        {loanReviewError && <Alert type="error" showIcon message={loanReviewError} />}
         {previewBusy && <Typography.Paragraph>Loading current payroll data… / 正在读取当前薪资资料…</Typography.Paragraph>}
         {!previewReviewing && !previewBusy && !previewError && <>
 
           {payrollPreview.length === 0 && <Empty description="No new staff to prepare. Check Payroll setup or use Recalculate for an editable payslip. / 暂无可新增员工，请检查薪资设置或重新计算现有草稿。" />}
-          {payrollPreview.some(candidate => candidate.action === "Prepare") && <Button onClick={() => setPreviewSelections(Object.fromEntries(payrollPreview.filter(candidate => candidate.action === "Prepare" && candidate.previewToken).map(candidate => [candidate.staffUserId, "Prepare"])))}>Select all eligible new staff / 全选可新增员工</Button>}
+          {payrollPreview.some(candidate => (candidate.action === "Prepare" && candidate.previewToken) || (isBossAdmin && candidate.blockingReason?.includes("special loan"))) && <Button onClick={() => setPreviewSelections(Object.fromEntries(payrollPreview.filter(candidate => (candidate.action === "Prepare" && candidate.previewToken) || (isBossAdmin && candidate.blockingReason?.includes("special loan"))).map(candidate => [candidate.staffUserId, "Prepare"]))) }>Select all eligible new staff / 全选可新增员工</Button>}
           <Space direction="vertical" size={12} className="fullWidth" style={{ marginTop: 16 }}>
             {payrollPreview.map(candidate => <div key={candidate.staffUserId}>
-              <Checkbox style={{ minHeight: 44, alignItems: "center" }} checked={Boolean(previewSelections[candidate.staffUserId])} disabled={candidate.action !== "Prepare" || !candidate.previewToken} onChange={event => setPreviewSelections(current => {
+              <Checkbox style={{ minHeight: 44, alignItems: "center" }} checked={Boolean(previewSelections[candidate.staffUserId])} disabled={candidate.action !== "Prepare" && !(isBossAdmin && candidate.blockingReason?.includes("special loan"))} onChange={event => setPreviewSelections(current => {
                 const next = { ...current };
                 if (event.target.checked) next[candidate.staffUserId] = "Prepare"; else delete next[candidate.staffUserId];
                 return next;
@@ -1669,6 +1726,41 @@ export function HrSalaryPage({
         </>}
         {previewReviewing && <>
           {Object.values(previewSelections).includes("Recalculate") && <Alert type="warning" showIcon message="This replaces the selected editable payslip. / 将替换此可编辑薪资单。" description="All seven statutory amounts and the calculation reference will be cleared for rechecking. Other staff are unchanged. / 七项法定金额及计算依据将清空待重新核对；其他员工不受影响。" />}
+          {isBossAdmin && selectedLoanReviewCandidates.length > 0 && <Space direction="vertical" size={12} className="fullWidth" style={{ marginTop: 16 }}>
+            <Typography.Title level={4} style={{ margin: 0 }}>Special loan cases / 特殊贷款个案</Typography.Title>
+            <Alert type="info" showIcon message="Review these uploaded loan documents before generating payslips. / 生成薪资单前请审核这些已上传的贷款文件。" description="Each loan is counted once. Approved cases use the saved amount; pending cases need a Boss decision and uploader selection when more than one employee uploaded documents. / 每宗贷款只计算一次；已批准个案使用已保存金额，待审核个案如有多位上传者须先选择员工。" />
+            {selectedLoanReviewCandidates.map(candidate => {
+              const selectedUploaderId = candidate.uploaders.find(uploader => previewSelections[uploader.staffUserId])?.staffUserId || "";
+              const input = loanReviewInputs[candidate.loanId] ?? { approve: candidate.status !== "Rejected", amount: candidate.amount || 100, staffUserId: candidate.staffUserId || selectedUploaderId, comment: "Reviewed before payslip generation." };
+              const locked = candidate.status === "Approved" || candidate.status === "Rejected";
+              return <div key={candidate.loanId} style={{ border: "1px solid #d9d9d9", borderRadius: 8, padding: 12 }}>
+                <Space direction="vertical" size={8} className="fullWidth">
+                  <Space wrap>
+                    <Typography.Text strong>{candidate.plate} · {candidate.staffName || "Select employee / 选择员工"}</Typography.Text>
+                    <Tag color={candidate.status === "Approved" ? "green" : candidate.status === "Rejected" ? "red" : "gold"}>{candidate.status ?? "Pending review / 待审核"}</Tag>
+                    <Typography.Text type="secondary">Estimated / 预计: {money(input.approve ? input.amount : 0)}</Typography.Text>
+                  </Space>
+                  <Typography.Text type="secondary">Documents / 文件 ({candidate.uploadCount}): {candidate.uploadFileNames.join(", ") || "No filename / 没有文件名"}</Typography.Text>
+                  {candidate.bankVersions.length > 0 && <Typography.Text type="secondary">Bank versions / 银行版本: {candidate.bankVersions.map(version => `${version.bankName} (${version.version})`).join(", ")}</Typography.Text>}
+                  {locked ? <Typography.Text>{candidate.status === "Approved" ? `Approved amount / 已批准金额: ${money(candidate.amount)}` : "Excluded / 已排除"}</Typography.Text> : <>
+                    <Space wrap>
+                      <Checkbox checked={input.approve} onChange={event => setLoanReviewInputs(current => ({ ...current, [candidate.loanId]: { ...input, approve: event.target.checked, comment: event.target.checked ? input.comment : "Excluded from this payslip." } }))}>Approve / 批准</Checkbox>
+                      <InputNumber min={0} max={10000} precision={2} value={input.amount} disabled={!input.approve} onChange={value => setLoanReviewInputs(current => ({ ...current, [candidate.loanId]: { ...input, amount: Number(value ?? 0) } }))} addonBefore="RM" />
+                    </Space>
+                    <Select
+                      className="fullWidth"
+                      placeholder="Uploaded by / 上传者"
+                      value={input.staffUserId || selectedUploaderId || undefined}
+                      onChange={value => setLoanReviewInputs(current => ({ ...current, [candidate.loanId]: { ...input, staffUserId: value } }))}
+                      options={candidate.uploaders.map(uploader => ({ value: uploader.staffUserId, label: uploader.staffName }))}
+                      disabled={candidate.uploaders.length <= 1}
+                    />
+                    <Input value={input.comment} maxLength={1000} placeholder="Review comment / 审核备注" onChange={event => setLoanReviewInputs(current => ({ ...current, [candidate.loanId]: { ...input, comment: event.target.value } }))} />
+                  </>}
+                </Space>
+              </div>;
+            })}
+          </Space>}
           {payrollPreview.filter(candidate => previewSelections[candidate.staffUserId]).map(candidate => {
             const proposed = candidate.draft;
             if (!proposed) return null;

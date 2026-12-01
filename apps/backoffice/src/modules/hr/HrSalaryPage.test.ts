@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import dayjs from "dayjs";
 import type { HrAttendanceDashboardSummary } from "../../api";
 import { canCancelBusinessTrip, malaysiaBusinessDate } from "./HrSalaryPage";
-import { HrAttendanceDashboard, HrRecordFilterControls, HrSalaryPage, businessTripFromValues, businessTripSearchText, datePickerValueToDateString, filterHrRecords, leavePolicyTableConfig, paginateHrRecords, payPeriodDefaults, payPeriodFromValues, shouldShowOptionalMcUpload, submitHrDecision, withHrRecordFilterValue } from "./HrSalaryPage";
+import { HrAttendanceDashboard, HrRecordFilterControls, HrSalaryPage, businessTripFromValues, businessTripSearchText, datePickerValueToDateString, filterHrRecords, leavePolicyTableConfig, paginateHrRecords, payrollSelectionsFromPreview, payPeriodDefaults, payPeriodFromValues, shouldShowOptionalMcUpload, submitHrDecision, withHrRecordFilterValue } from "./HrSalaryPage";
 
 describe("HR record list helpers", () => {
   it.each([
@@ -110,6 +110,15 @@ describe("HR record list helpers", () => {
       workingDays: 22
     });
     expect(datePickerValueToDateString("2026-07-01")).toBe("2026-07-01");
+  });
+
+  it("uses the refreshed payroll preview token after special-loan review", () => {
+    expect(payrollSelectionsFromPreview([
+      { staffUserId: "staff-1", staffName: "Alicia", existingPayslip: null, draft: null, action: "Prepare", blockingReason: null, previewToken: "fresh-token" },
+      { staffUserId: "staff-2", staffName: "Ben", existingPayslip: null, draft: null, action: "Prepare", blockingReason: null, previewToken: null }
+    ], { "staff-1": "Prepare", "staff-2": "Prepare" })).toEqual([
+      { staffUserId: "staff-1", action: "Prepare", previewToken: "fresh-token" }
+    ]);
   });
 
   it("fills the selected month's boundaries and Monday-to-Friday working days", () => {

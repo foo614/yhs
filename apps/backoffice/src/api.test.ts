@@ -101,6 +101,8 @@ import {
   getLoanDocumentCheckStrict,
   getEligibleLoanBuyerVehicles,
   getLoans,
+  getHrLoanReviewCandidates,
+  reviewHrLoanCandidate,
   toggleLoanSpecialCase,
   reviewLoanDocumentClaim,
   getOperationsCalendar,
@@ -243,6 +245,13 @@ describe("backoffice api client", () => {
     await reviewLoanDocumentClaim("claim-1", true, "Reviewed before payslip", 75);
     expect(fetchMock.mock.calls[0]).toEqual(["http://localhost:5000/api/hr/loan-document-claims/cases/loan-1/special-case", expect.objectContaining({ method: "PUT", credentials: "include", body: JSON.stringify({ enabled: true }) })]);
     expect(fetchMock.mock.calls[1]).toEqual(["http://localhost:5000/api/hr/loan-document-claims/claim-1/decision", expect.objectContaining({ method: "PUT", credentials: "include", body: JSON.stringify({ approve: true, comment: "Reviewed before payslip", amount: 75 }) })]);
+  });
+  it("loads monthly special-loan candidates and posts a per-case Boss decision", async () => {
+    const fetchMock = mockFetch([{ loanId: "loan-1", payPeriodId: "period-1", plate: "ABC123", staffUserId: "staff-1", staffName: "Alicia", uploadCount: 1, uploadFileNames: ["LOU.pdf"], bankNames: ["MBB"], uploaders: [{ staffUserId: "staff-1", staffName: "Alicia" }], bankVersions: [], status: null, amount: 100 }]);
+    await getHrLoanReviewCandidates("period-1");
+    await reviewHrLoanCandidate("loan-1", { payPeriodId: "period-1", approve: true, comment: "Reviewed before payslip", amount: 100, staffUserId: "staff-1" });
+    expect(fetchMock.mock.calls[0]).toEqual(["http://localhost:5000/api/hr/loan-document-claims/review-candidates?payPeriodId=period-1", { credentials: "include" }]);
+    expect(fetchMock.mock.calls[1]).toEqual(["http://localhost:5000/api/hr/loan-document-claims/review-candidates/loan-1", expect.objectContaining({ method: "POST", credentials: "include", body: JSON.stringify({ payPeriodId: "period-1", approve: true, comment: "Reviewed before payslip", amount: 100, staffUserId: "staff-1" }) })]);
   });
   const financeRegisters = [
     ["daily spends", getDailySpends, "/api/daily-spends"],
