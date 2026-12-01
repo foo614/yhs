@@ -61,6 +61,7 @@ import {
   Skeleton,
   Spin,
   Steps,
+  Switch,
   Tabs,
   Tag,
   Tooltip,
@@ -248,6 +249,7 @@ import {
   updateLead,
   linkLeadVehicle,
   updateLoan,
+  toggleLoanSpecialCase,
   updateOwner,
   updateOcrUsageLimit,
   updatePayment,
@@ -4811,6 +4813,9 @@ export function LoanPage({
             <Descriptions.Item label="Car Plate / 车牌">{plateFor(vehicles, selectedLoan.vehicleId)}</Descriptions.Item>
             <Descriptions.Item label="Customer / 客户">{contactFor(customers, selectedLoan.customerId)}</Descriptions.Item>
             <Descriptions.Item label="Status / 状态"><Tag color={loanStatusColor[selectedLoan.status]}>{selectedLoan.status === "Done" ? "Loan file complete" : selectedLoan.status}</Tag></Descriptions.Item>
+            {isBossAdmin && <Descriptions.Item label="Special case / 特殊个案"><Switch checked={selectedLoan.isSpecialCase === true} checkedChildren="Yes / 是" unCheckedChildren="No / 否" onChange={checked => {
+              void toggleLoanSpecialCase(selectedLoan.id, checked).then(() => onRefresh()).catch(error => message.error(humanizeApiError(error, "The special-case marker could not be saved.")));
+            }} /></Descriptions.Item>}
             <Descriptions.Item label="Created by / 创建人">{selectedLoan.createdBy || "Not recorded / 未记录"}</Descriptions.Item>
             <Descriptions.Item label="Created date / 创建日期">{selectedLoan.createdAt ? formatDisplayDateTime(selectedLoan.createdAt) : "Not recorded / 未记录"}</Descriptions.Item>
             <Descriptions.Item label="Proceed by / 接手人">{selectedLoan.takenByName || "Not recorded / 未记录"}</Descriptions.Item>

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Security.Claims;
 using System.Data;
 using System.Net;
+using System.Globalization;
 using System.Threading.RateLimiting;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -4534,6 +4535,24 @@ backOffice.MapGet("/broker-commissions/monthly", async (string brokerUserId, str
     if (string.IsNullOrWhiteSpace(brokerUserId)) return Results.BadRequest(new ApiError("Select a broker to review."));
     return await BrokerMonthlyCompensation.ReadAsync(db, brokerUserId, month, cancellationToken);
 }).RequireAuthorization("Finance");
+backOffice.MapGet("/hr/broker-rest-day-reviews", async (string brokerUserId, string month, DateOnly? coverageStartDate, DateOnly? coverageEndDate, AppDbContext db, UserManager<AppUser> userManager, CancellationToken cancellationToken) =>
+{
+    if (!DateOnly.TryParseExact($"{month}-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var first)) return Results.BadRequest(new ApiError("Enter a review month as YYYY-MM."));
+    if (!BrokerRestDayRules.ValidCoverage(first, coverageStartDate, coverageEndDate))
+        return Results.BadRequest(new ApiError("The employment coverage range must be inside the reviewed month and not in the future."));
+    var response = await BrokerRestDayReviews.ReadAsync(db, userManager, brokerUserId, first, coverageStartDate, coverageEndDate, cancellationToken);
+    return response is null ? Results.NotFound() : Results.Ok(response);
+}).RequireAuthorization("HrSalary");
+backOffice.MapPut("/hr/broker-rest-day-reviews/{brokerUserId}/{month}", async (string brokerUserId, string month, BrokerMonthlyRestDayReviewRequest request, AppDbContext db, UserManager<AppUser> userManager, HttpContext context, CancellationToken cancellationToken) =>
+{
+    if (!context.User.IsInRole("HrSalary")) return Results.Forbid();
+    if (!DateOnly.TryParseExact($"{month}-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var first)) return Results.BadRequest(new ApiError("Enter a review month as YYYY-MM."));
+    return await BrokerRestDayReviews.ReviewAsync(db, userManager, context, brokerUserId, first, request, cancellationToken);
+}).RequireAuthorization("HrSalary");
+backOffice.MapPost("/hr/broker-rest-day-reviews/{id:guid}/confirm", async (Guid id, BrokerMonthlyRestDayConfirmRequest request, AppDbContext db, UserManager<AppUser> userManager, HttpContext context, CancellationToken cancellationToken) =>
+{
+    return await BrokerRestDayReviews.ConfirmAsync(db, userManager, context, id, request, cancellationToken);
+}).RequireAuthorization("BossAdmin");
 backOffice.MapGet("/sales/commission-claims/vehicles", async (AppDbContext db, HttpContext context, UserManager<AppUser> userManager, CancellationToken cancellationToken) =>
 {
     if (!context.User.IsInRole("Sales")) return Results.Forbid();
@@ -5275,6 +5294,7 @@ hr.AddEndpointFilter(async (invocation, next) =>
     await transaction.CommitAsync();
     return result;
 });
+hr.MapLoanCommissionClaims();
 hr.MapGet("/staff", async (UserManager<AppUser> userManager, HttpContext context) =>
 {
     if (!DepartmentAccess.IsHrManager(context.User)) return Results.Forbid();
@@ -6178,14 +6198,18 @@ hr.MapGet("/payroll-profiles", async (AppDbContext db, HttpContext context) =>
     return Results.Ok(await query.OrderBy(profile => profile.StaffUserId).ToListAsync());
 });
 
-hr.MapPut("/payroll-profiles/{staffUserId}", async (string staffUserId, HrPayrollProfile profile, AppDbContext db, HttpContext context) =>
+hr.MapPut("/payroll-profiles/{staffUserId}", async (string staffUserId, HrPayrollProfileRequest request, AppDbContext db, HttpContext context) =>
 {
     if (!DepartmentAccess.IsHrManager(context.User)) return Results.Forbid();
-    if (staffUserId != profile.StaffUserId) return Results.BadRequest(ApiErrors.RouteIdMismatch("payroll profile"));
+    if (staffUserId != request.StaffUserId) return Results.BadRequest(ApiErrors.RouteIdMismatch("payroll profile"));
+    var existing = await db.HrPayrollProfiles.FirstOrDefaultAsync(item => item.StaffUserId == staffUserId);
+    var profile = new HrPayrollProfile { Id = existing?.Id ?? (request.Id == Guid.Empty ? Guid.NewGuid() : request.Id), StaffUserId = staffUserId,
+        EmploymentType = request.EmploymentType, MonthlyPayrollMethod = request.MonthlyPayrollMethod ?? (request.EmploymentType == HrEmploymentType.Monthly ? existing?.MonthlyPayrollMethod : null) ?? HrMonthlyPayrollMethod.Legacy,
+        MonthlyBaseSalary = request.MonthlyBaseSalary, HourlyRate = request.HourlyRate, OvertimeHours = request.OvertimeHours,
+        OvertimeRate = request.OvertimeRate, Allowances = request.Allowances, ManualDeductions = request.ManualDeductions, Notes = request.Notes };
     var validation = HrRules.ValidatePayrollProfile(profile);
     if (!validation.IsValid) return Results.BadRequest(validation);
-    var existing = await db.HrPayrollProfiles.FirstOrDefaultAsync(item => item.StaffUserId == staffUserId);
-    var savedProfile = existing is null ? profile : profile with { Id = existing.Id };
+    var savedProfile = profile;
     if (existing is null) db.HrPayrollProfiles.Add(savedProfile);
     else db.Entry(existing).CurrentValues.SetValues(savedProfile);
     ApiAudit.Add(db, context.User, "hr.payrollProfile.updated", nameof(HrPayrollProfile), savedProfile.Id);
@@ -6206,6 +6230,41 @@ hr.MapPost("/pay-periods", async (HrPayPeriod period, AppDbContext db, HttpConte
     ApiAudit.Add(db, context.User, "hr.payPeriod.created", nameof(HrPayPeriod), period.Id);
     await db.SaveChangesAsync();
     return Results.Created($"/api/hr/pay-periods/{period.Id}", period);
+});
+
+hr.MapPut("/pay-periods/{id:guid}/day-reviews/{staffUserId}", async (Guid id, string staffUserId, HrPayrollDayReviewRequest request, AppDbContext db, HttpContext context) =>
+{
+    if (!DepartmentAccess.IsHrManager(context.User)) return Results.Forbid();
+    var period = await db.HrPayPeriods.AsNoTracking().FirstOrDefaultAsync(item => item.Id == id);
+    var profile = await db.HrPayrollProfiles.AsNoTracking().FirstOrDefaultAsync(item => item.StaffUserId == staffUserId);
+    if (period is null || profile is null) return Results.NotFound();
+    if (profile.EmploymentType != HrEmploymentType.Monthly || profile.MonthlyPayrollMethod != HrMonthlyPayrollMethod.Worker26)
+        return Results.BadRequest(new ApiError("Credited-day review is only available for the worker monthly method."));
+    if (period.StartDate.Day != 1 || period.EndDate != period.StartDate.AddMonths(1).AddDays(-1) || period.EndDate >= HrWorkflowRules.LocalDate(DateTime.UtcNow))
+        return Results.BadRequest(new ApiError("Review credited days after the full calendar month ends."));
+    if (!request.CreditedDays.HasValue || request.CreditedDays.Value < 0 || request.CreditedDays.Value > period.EndDate.Day || request.CreditedDays.Value * 2 != decimal.Truncate(request.CreditedDays.Value * 2) || string.IsNullOrWhiteSpace(request.Notes) || request.Notes.Length > 1000)
+        return Results.BadRequest(new ApiError("Enter reviewed credited days in half-day increments and a review note."));
+    if (await HrWorkflowStore.HasLockedPayrollRange(db, staffUserId, period.StartDate, period.EndDate))
+        return Results.Conflict(new ApiError("The payslip is locked for review or published."));
+    if (await db.HrAttendanceCorrections.AnyAsync(item => item.StaffUserId == staffUserId && item.Status == HrCorrectionStatus.Pending && item.AttendanceDate >= period.StartDate && item.AttendanceDate <= period.EndDate))
+        return Results.Conflict(new ApiError("Resolve pending attendance corrections before reviewing days."));
+    var leaves = await db.HrLeaveRequests.AsNoTracking().Where(item => item.StaffUserId == staffUserId && item.StartDate <= period.EndDate && item.EndDate >= period.StartDate).ToListAsync();
+    var attendance = await db.HrAttendanceRecords.AsNoTracking().Where(item => item.StaffUserId == staffUserId && item.AttendanceDate >= period.StartDate && item.AttendanceDate <= period.EndDate).ToListAsync();
+    if (leaves.Any(item => item.Type == HrLeaveType.UnpaidLeave && item.Status == HrLeaveStatus.Approved && (item.StartDate < period.StartDate || item.EndDate > period.EndDate)))
+        return Results.Conflict(new ApiError("Resolve cross-period unpaid leave before reviewing days."));
+    var unpaidDays = HrRules.ApprovedLeaveDays(leaves, staffUserId, HrLeaveType.UnpaidLeave, period);
+    if (request.CreditedDays.Value + unpaidDays > period.EndDate.Day)
+        return Results.BadRequest(new ApiError("Credited days and approved unpaid days cannot exceed the calendar month."));
+    if (leaves.Any(item => item.Status == HrLeaveStatus.Pending) || attendance.Any(item => item.CheckInAt != null && item.CheckOutAt == null))
+        return Results.Conflict(new ApiError("Resolve pending leave and incomplete attendance before reviewing days."));
+    var existing = await db.HrPayrollDayReviews.FirstOrDefaultAsync(item => item.PayPeriodId == id && item.StaffUserId == staffUserId);
+    var review = new HrPayrollDayReview { Id = existing?.Id ?? Guid.NewGuid(), PayPeriodId = id, StaffUserId = staffUserId,
+        CreditedDays = request.CreditedDays.Value, Notes = request.Notes.Trim(), SourceHash = await HrWorkflowStore.DayReviewSourceHashAsync(db, period, staffUserId, leaves, attendance),
+        ReviewedBy = StaffIdentity.CurrentUserId(context) };
+    if (existing is null) db.HrPayrollDayReviews.Add(review); else db.Entry(existing).CurrentValues.SetValues(review);
+    ApiAudit.Add(db, context.User, "hr.payrollDays.reviewed", nameof(HrPayrollDayReview), review.Id);
+    await db.SaveChangesAsync();
+    return Results.Ok(review);
 });
 
 hr.MapGet("/payslips", async (AppDbContext db, HttpContext context) =>
@@ -6290,6 +6349,9 @@ hr.MapPut("/payslips/{id:guid}/decision", async (Guid id, HrPayrollDecision deci
     {
         if (await HrWorkflowStore.ValidateDraftSource(db, slip) is { } sourceError) return Results.Conflict(new ApiError(sourceError));
     }
+    if (decision.Action is "FinanceApprove" or "BossApprove" && slip.AdminLoanClaimCount > 0 &&
+        await HrLoanCommissionClaims.HasInvalidApprovedClaim(db, slip))
+        return Results.Conflict(new ApiError("The loan or sale changed during approval. Return this payslip for commission review."));
     var saved = HrWorkflowRules.Decide(slip, decision, actor, DateTime.UtcNow);
     db.Entry(slip).CurrentValues.SetValues(saved);
     ApiAudit.Add(db, context.User, $"hr.payslip.{decision.Action}", nameof(HrPayslip), id);

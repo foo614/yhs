@@ -2435,7 +2435,7 @@ export function FinancePage({
             description={commissionMonthlyLoading
               ? "Loading salary summary… / 正在读取底薪摘要…"
               : commissionMonthlyError ?? (commissionMonthlySummary
-                ? `Sold cars / 已成交车辆: ${commissionMonthlySummary.soldCount} · Basic salary / 底薪: ${formatMoney(commissionMonthlySummary.basicSalary)} · Target bonus / 目标奖金: ${formatMoney(commissionMonthlySummary.targetBonus)}`
+                ? `Sold cars / 已成交车辆: ${commissionMonthlySummary.soldCount} · Basic salary / 底薪: ${formatMoney(commissionMonthlySummary.basicSalary)} · Target bonus / 目标奖金: ${formatMoney(commissionMonthlySummary.targetBonus)}${commissionMonthlySummary.restDayReviewStatus === "Confirmed" ? ` · Rest-day deduction / 休息日扣减: ${formatMoney(commissionMonthlySummary.restDayDeduction ?? 0)} · Net basic / 底薪净额: ${formatMoney(commissionMonthlySummary.netBasicSalary ?? 0)} · ${commissionMonthlySummary.restDayReviewMessage ?? ""}` : " · Rest-day review pending; no deduction / 休息日审核待完成，暂不扣减"}`
                 : "No salary summary for this month. / 本月没有底薪摘要。")}
           />}
           <div className="mobileRecordList">

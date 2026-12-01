@@ -17,7 +17,6 @@ public static class SeedData
         await EnsureLeadSchemaAsync(db);
         await EnsureBudgetSearchSchemaAsync(db);
         await EnsureCalendarTaskSchemaAsync(db);
-        await EnsureBrokerDealPriceSchemaAsync(db);
         await EnsureHrSchemaAsync(db);
         await EnsureOcrSchemaAsync(db);
         await EnsureAiUsageSchemaAsync(db);
@@ -481,6 +480,50 @@ public static class SeedData
             );
             CREATE INDEX IF NOT EXISTS "IX_BrokerVehicleDeals_BrokerUserId_DealDate"
                 ON "BrokerVehicleDeals" ("BrokerUserId", "DealDate");
+            CREATE TABLE IF NOT EXISTS "BrokerMonthlyRestDayReviews" (
+                "Id" uuid NOT NULL,
+                "BrokerUserId" text NOT NULL,
+                "Month" date NOT NULL,
+                "Status" integer NOT NULL DEFAULT 0,
+                "DataQuality" integer NOT NULL DEFAULT 0,
+                "ExpectedWorkDatesJson" text NOT NULL DEFAULT '[]',
+                "DayDetailsJson" text NOT NULL DEFAULT '[]',
+                "CandidateRestDays" integer NULL,
+                "ConfirmedRestDays" integer NULL,
+                "SoldCount" integer NOT NULL DEFAULT 0,
+                "BasicSalary" numeric NOT NULL DEFAULT 0,
+                "TargetBonus" numeric NOT NULL DEFAULT 0,
+                "RestDayDeduction" numeric NULL,
+                "NetBasicSalary" numeric NULL,
+                "ReviewNotes" text NULL,
+                "ReviewedByUserId" text NULL,
+                "ReviewedAt" timestamp with time zone NULL,
+                "ConfirmedByUserId" text NULL,
+                "ConfirmedAt" timestamp with time zone NULL,
+                "Version" integer NOT NULL DEFAULT 0,
+                "UpdatedAt" timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                CONSTRAINT "PK_BrokerMonthlyRestDayReviews" PRIMARY KEY ("Id")
+            );
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "SoldCount" integer NOT NULL DEFAULT 0;
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "Status" integer NOT NULL DEFAULT 0;
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "DataQuality" integer NOT NULL DEFAULT 0;
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "ExpectedWorkDatesJson" text NOT NULL DEFAULT '[]';
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "DayDetailsJson" text NOT NULL DEFAULT '[]';
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "CandidateRestDays" integer NULL;
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "ConfirmedRestDays" integer NULL;
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "BasicSalary" numeric NOT NULL DEFAULT 0;
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "TargetBonus" numeric NOT NULL DEFAULT 0;
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "RestDayDeduction" numeric NULL;
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "NetBasicSalary" numeric NULL;
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "ReviewNotes" text NULL;
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "ReviewedByUserId" text NULL;
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "ReviewedAt" timestamp with time zone NULL;
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "ConfirmedByUserId" text NULL;
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "ConfirmedAt" timestamp with time zone NULL;
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "Version" integer NOT NULL DEFAULT 0;
+            ALTER TABLE "BrokerMonthlyRestDayReviews" ADD COLUMN IF NOT EXISTS "UpdatedAt" timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP;
+            CREATE UNIQUE INDEX IF NOT EXISTS "UX_BrokerMonthlyRestDayReviews_Broker_Month"
+                ON "BrokerMonthlyRestDayReviews" ("BrokerUserId", "Month");
         """);
     }
 
@@ -516,6 +559,7 @@ public static class SeedData
 
     public static async Task EnsureHrSchemaAsync(AppDbContext db)
     {
+        await EnsureBrokerDealPriceSchemaAsync(db);
         await db.Database.ExecuteSqlRawAsync("""
             CREATE TABLE IF NOT EXISTS "HrAttendanceRecords" (
                 "Id" uuid NOT NULL,
@@ -708,6 +752,13 @@ public static class SeedData
 
             ALTER TABLE "HrPayrollProfiles" ADD COLUMN IF NOT EXISTS "EmploymentType" integer NOT NULL DEFAULT 0;
             ALTER TABLE "HrPayrollProfiles" ADD COLUMN IF NOT EXISTS "HourlyRate" numeric NOT NULL DEFAULT 0;
+            ALTER TABLE "HrPayrollProfiles" ADD COLUMN IF NOT EXISTS "MonthlyPayrollMethod" integer NOT NULL DEFAULT 0;
+            CREATE TABLE IF NOT EXISTS "HrPayrollDayReviews" (
+                "Id" uuid PRIMARY KEY, "PayPeriodId" uuid NOT NULL, "StaffUserId" text NOT NULL,
+                "CreditedDays" numeric NOT NULL, "Notes" text NOT NULL, "SourceHash" text NOT NULL,
+                "ReviewedBy" text NOT NULL, "ReviewedAt" timestamp with time zone NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_HrPayrollDayReviews_PayPeriodId_StaffUserId" ON "HrPayrollDayReviews" ("PayPeriodId", "StaffUserId");
 
             CREATE TABLE IF NOT EXISTS "HrPayPeriods" (
                 "Id" uuid NOT NULL,
@@ -746,6 +797,12 @@ public static class SeedData
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "HourlyRate" numeric NOT NULL DEFAULT 0;
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "WorkedHours" numeric NOT NULL DEFAULT 0;
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "AttendancePay" numeric NOT NULL DEFAULT 0;
+            ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "MonthlyPayrollMethod" integer NOT NULL DEFAULT 0;
+            ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "ReviewedCreditedDays" numeric NULL;
+            ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "WorkerExtraDayPay" numeric NOT NULL DEFAULT 0;
+            ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "WorkerDayDeduction" numeric NOT NULL DEFAULT 0;
+            ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "DayReviewNotes" text NULL;
+            ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "DayReviewSourceHash" text NULL;
 
             CREATE TABLE IF NOT EXISTS "HrWorkSchedules" (
                 "Id" uuid PRIMARY KEY, "StaffUserId" text NOT NULL, "AttendanceDate" date NOT NULL,
@@ -767,6 +824,17 @@ public static class SeedData
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "EmployeeEpf" numeric NULL;
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "EmployerEpf" numeric NULL;
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "EmployeeSocso" numeric NULL;
+            ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "AdminLoanCommission" numeric NOT NULL DEFAULT 0;
+            ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "AdminLoanClaimCount" integer NOT NULL DEFAULT 0;
+            CREATE TABLE IF NOT EXISTS "HrLoanCommissionClaims" (
+                "Id" uuid PRIMARY KEY, "LoanId" uuid NOT NULL, "VehiclePlate" text NOT NULL,
+                "StaffUserId" text NOT NULL, "PayPeriodId" uuid NOT NULL, "Status" integer NOT NULL, "IsSpecialCase" boolean NOT NULL DEFAULT TRUE, "Amount" numeric NOT NULL DEFAULT 100,
+                "SubmittedAt" timestamptz NOT NULL, "ReviewedAt" timestamptz NULL, "ReviewedBy" text NULL, "ReviewNote" text NULL
+            );
+            ALTER TABLE "HrLoanCommissionClaims" ADD COLUMN IF NOT EXISTS "IsSpecialCase" boolean NOT NULL DEFAULT TRUE;
+            ALTER TABLE "HrLoanCommissionClaims" ADD COLUMN IF NOT EXISTS "Amount" numeric NOT NULL DEFAULT 100;
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_HrLoanCommissionClaims_LoanId" ON "HrLoanCommissionClaims" ("LoanId") WHERE "Status" <> 2;
+            CREATE INDEX IF NOT EXISTS "IX_HrLoanCommissionClaims_PayPeriodId_StaffUserId" ON "HrLoanCommissionClaims" ("PayPeriodId", "StaffUserId");
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "EmployerSocso" numeric NULL;
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "EmployeeEis" numeric NULL;
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "EmployerEis" numeric NULL;
@@ -1659,6 +1727,7 @@ public static class SeedData
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "RequiresExplicitOriginal" boolean NOT NULL DEFAULT false;
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "LastUpdatedAt" timestamp with time zone NULL;
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "BankSubmittedAt" timestamp with time zone NULL;
+            ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "IsSpecialCase" boolean NOT NULL DEFAULT FALSE;
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "LoanAmount" numeric NULL;
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "LoanBank" text NULL;
             ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "InterestRate" numeric NULL;

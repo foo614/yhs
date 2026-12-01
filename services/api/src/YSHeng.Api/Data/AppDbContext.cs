@@ -15,6 +15,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
     public DbSet<CalendarTask> CalendarTasks => Set<CalendarTask>();
     public DbSet<BrokerDealPrice> BrokerDealPrices => Set<BrokerDealPrice>();
     public DbSet<BrokerVehicleDeal> BrokerVehicleDeals => Set<BrokerVehicleDeal>();
+    public DbSet<BrokerMonthlyRestDayReview> BrokerMonthlyRestDayReviews => Set<BrokerMonthlyRestDayReview>();
     public DbSet<VehiclePhoto> VehiclePhotos => Set<VehiclePhoto>();
     public DbSet<DocumentBlob> DocumentBlobs => Set<DocumentBlob>();
     public DbSet<StockMovement> StockMovements => Set<StockMovement>();
@@ -56,7 +57,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
     public DbSet<HrLeaveBalance> HrLeaveBalances => Set<HrLeaveBalance>();
     public DbSet<HrLeavePolicy> HrLeavePolicies => Set<HrLeavePolicy>();
     public DbSet<HrLeaveAdjustment> HrLeaveAdjustments => Set<HrLeaveAdjustment>();
+    public DbSet<HrLoanCommissionClaim> HrLoanCommissionClaims => Set<HrLoanCommissionClaim>();
     public DbSet<HrPayrollProfile> HrPayrollProfiles => Set<HrPayrollProfile>();
+    public DbSet<HrPayrollDayReview> HrPayrollDayReviews => Set<HrPayrollDayReview>();
     public DbSet<HrPayPeriod> HrPayPeriods => Set<HrPayPeriod>();
     public DbSet<HrPayslip> HrPayslips => Set<HrPayslip>();
     public DbSet<HrWorkSchedule> HrWorkSchedules => Set<HrWorkSchedule>();
@@ -87,6 +90,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
+        builder.Entity<HrLoanCommissionClaim>().HasIndex(item => item.LoanId).IsUnique().HasFilter("\"Status\" <> 2");
+        builder.Entity<HrLoanCommissionClaim>().HasIndex(item => new { item.PayPeriodId, item.StaffUserId });
         builder.Entity<InsuranceCase>().Property(x => x.Version).IsConcurrencyToken();
         builder.Entity<InsuranceCase>().HasIndex(x => x.ImportKey).IsUnique().HasFilter("\"ImportKey\" IS NOT NULL");
         builder.Entity<InsuranceAttachment>().HasOne<InsuranceCase>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
@@ -130,6 +135,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
         builder.Entity<WhatsAppWorkflowEvent>().HasIndex(item => item.EventKey).IsUnique();
         builder.Entity<WhatsAppWorkflowEvent>().HasIndex(item => new { item.State, item.CreatedAt });
         builder.Entity<WhatsAppWorkflowEvent>().HasIndex(item => new { item.EventKind, item.SourceId, item.SourceVersion }).IsUnique();
+        builder.Entity<HrPayrollDayReview>().HasIndex(item => new { item.PayPeriodId, item.StaffUserId }).IsUnique();
         builder.Entity<Vehicle>().HasIndex(vehicle => vehicle.PlateNumber).IsUnique();
         builder.Entity<BrokerVehicleDeal>().HasKey(deal => deal.VehicleId);
         builder.Entity<BrokerVehicleDeal>().HasIndex(deal => new { deal.BrokerUserId, deal.DealDate });
@@ -250,6 +256,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
         builder.Entity<HrPayslip>().Property(payslip => payslip.Version).IsConcurrencyToken();
         builder.Entity<HrWorkSchedule>().HasIndex(schedule => new { schedule.StaffUserId, schedule.AttendanceDate }).IsUnique();
         builder.Entity<HrAttendanceCorrection>().HasIndex(correction => new { correction.StaffUserId, correction.AttendanceDate });
+        builder.Entity<BrokerMonthlyRestDayReview>().HasIndex(review => new { review.BrokerUserId, review.Month }).IsUnique();
         builder.Entity<OcrJob>().HasIndex(job => job.DocumentId);
         builder.Entity<AiServiceLimit>().HasIndex(limit => limit.Service).IsUnique();
         builder.Entity<AiUsageRecord>().HasIndex(record => new { record.Service, record.RequestedAt });

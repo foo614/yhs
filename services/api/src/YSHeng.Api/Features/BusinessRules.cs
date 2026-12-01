@@ -26,6 +26,8 @@ public sealed record HrCorrectionDecision(bool Approve, string? Notes);
 public sealed record HrStatutoryInput(int Version, decimal? EmployeeEpf, decimal? EmployerEpf, decimal? EmployeeSocso, decimal? EmployerSocso, decimal? EmployeeEis, decimal? EmployerEis, decimal? Pcb, string Reference);
 public sealed record HrPayrollDecision(int Version, string Action, string? Notes);
 public sealed record HrPayrollSelection(string StaffUserId, string Action, string PreviewToken);
+public sealed record HrPayrollDayReviewRequest(decimal? CreditedDays, string? Notes);
+public sealed record HrPayrollProfileRequest(Guid Id, string StaffUserId, HrEmploymentType EmploymentType, HrMonthlyPayrollMethod? MonthlyPayrollMethod, decimal MonthlyBaseSalary, decimal HourlyRate, decimal OvertimeHours, decimal OvertimeRate, decimal Allowances, decimal ManualDeductions, string? Notes);
 public sealed record HrPayrollPreparationRequest(List<HrPayrollSelection>? Selections);
 public sealed record HrPayrollCandidate(string StaffUserId, string StaffName, HrPayslip? ExistingPayslip, HrPayslip? Draft, string? Action, string? BlockingReason, string? PreviewToken);
 public sealed record HrBusinessTripDecisionRequest(HrBusinessTripStatus Status, string? DecisionNotes = null);
@@ -1808,6 +1810,9 @@ public static class HrRules
             errors.Add(new ValidationError("payroll_amount_negative", "Payroll amounts cannot be negative."));
         }
 
+        if (!Enum.IsDefined(profile.EmploymentType) || !Enum.IsDefined(profile.MonthlyPayrollMethod) || (profile.EmploymentType == HrEmploymentType.Hourly && profile.MonthlyPayrollMethod != HrMonthlyPayrollMethod.Legacy))
+            errors.Add(new ValidationError("payroll_method_invalid", "Select a valid monthly method for monthly staff only."));
+
         if (profile.EmploymentType == HrEmploymentType.Hourly && profile.HourlyRate <= 0)
         {
             errors.Add(new ValidationError("hourly_rate_required", "Hourly workers need an hourly rate greater than zero."));
@@ -1871,7 +1876,7 @@ public static class HrRules
     public static HrPayslip GeneratePayslip(HrPayrollProfile profile, HrPayPeriod period, IEnumerable<HrLeaveRequest> leaveRequests, Guid? id = null) =>
         GeneratePayslip(profile, period, leaveRequests, [], id);
 
-    public static HrPayslip GeneratePayslip(HrPayrollProfile profile, HrPayPeriod period, IEnumerable<HrLeaveRequest> leaveRequests, IEnumerable<HrAttendanceRecord> attendanceRecords, Guid? id = null)
+    public static HrPayslip GeneratePayslip(HrPayrollProfile profile, HrPayPeriod period, IEnumerable<HrLeaveRequest> leaveRequests, IEnumerable<HrAttendanceRecord> attendanceRecords, Guid? id = null, HrPayrollDayReview? dayReview = null)
     {
         if (profile.EmploymentType == HrEmploymentType.Hourly)
         {
@@ -1897,12 +1902,30 @@ public static class HrRules
             };
         }
 
-        var dailySalary = Math.Round(profile.MonthlyBaseSalary / period.WorkingDays, 2, MidpointRounding.AwayFromZero);
+        if (profile.MonthlyPayrollMethod == HrMonthlyPayrollMethod.Worker26 && dayReview is null)
+            throw new InvalidOperationException("Worker payroll requires reviewed credited days.");
+
+        var divisor = profile.MonthlyPayrollMethod switch
+        {
+            HrMonthlyPayrollMethod.Worker26 => 26,
+            HrMonthlyPayrollMethod.ClericalCalendar => period.EndDate.DayNumber - period.StartDate.DayNumber + 1,
+            _ => period.WorkingDays
+        };
+        var dailySalary = Math.Round(profile.MonthlyBaseSalary / divisor, 2, MidpointRounding.AwayFromZero);
         var unpaidLeaveDays = ApprovedLeaveDays(leaveRequests, profile.StaffUserId, HrLeaveType.UnpaidLeave, period);
-        var unpaidLeaveDeduction = Math.Round(dailySalary * unpaidLeaveDays, 2, MidpointRounding.AwayFromZero);
+        var unpaidLeaveDeduction = profile.MonthlyPayrollMethod switch
+        {
+            HrMonthlyPayrollMethod.Worker26 => 0m,
+            HrMonthlyPayrollMethod.ClericalCalendar => Math.Round(profile.MonthlyBaseSalary * unpaidLeaveDays / divisor, 2, MidpointRounding.AwayFromZero),
+            _ => Math.Round(dailySalary * unpaidLeaveDays, 2, MidpointRounding.AwayFromZero)
+        };
+        var workerDifference = profile.MonthlyPayrollMethod == HrMonthlyPayrollMethod.Worker26
+            ? Math.Round((dayReview?.CreditedDays ?? 0m) - 26m, 2, MidpointRounding.AwayFromZero) : 0m;
+        var workerExtraPay = Math.Round(Math.Max(0m, workerDifference) * profile.MonthlyBaseSalary / 26m, 2, MidpointRounding.AwayFromZero);
+        var workerDeduction = Math.Round(Math.Max(0m, -workerDifference) * profile.MonthlyBaseSalary / DateTime.DaysInMonth(period.StartDate.Year, period.StartDate.Month), 2, MidpointRounding.AwayFromZero);
         var overtimePay = Math.Round(profile.OvertimeHours * profile.OvertimeRate, 2, MidpointRounding.AwayFromZero);
-        var gross = Math.Round(profile.MonthlyBaseSalary + overtimePay + profile.Allowances, 2, MidpointRounding.AwayFromZero);
-        var net = Math.Round(gross - unpaidLeaveDeduction - profile.ManualDeductions, 2, MidpointRounding.AwayFromZero);
+        var gross = Math.Round(profile.MonthlyBaseSalary + overtimePay + profile.Allowances + workerExtraPay, 2, MidpointRounding.AwayFromZero);
+        var net = Math.Round(gross - unpaidLeaveDeduction - workerDeduction - profile.ManualDeductions, 2, MidpointRounding.AwayFromZero);
 
         return new HrPayslip
         {
@@ -1912,7 +1935,12 @@ public static class HrRules
             Status = HrPayslipStatus.Generated,
             EmploymentType = HrEmploymentType.Monthly,
             BaseSalary = profile.MonthlyBaseSalary,
-            WorkingDays = period.WorkingDays,
+            WorkingDays = divisor,
+            MonthlyPayrollMethod = profile.MonthlyPayrollMethod,
+            ReviewedCreditedDays = profile.MonthlyPayrollMethod == HrMonthlyPayrollMethod.Worker26 ? dayReview?.CreditedDays : null,
+            WorkerExtraDayPay = workerExtraPay, WorkerDayDeduction = workerDeduction,
+            DayReviewNotes = profile.MonthlyPayrollMethod == HrMonthlyPayrollMethod.Worker26 ? dayReview?.Notes : null,
+            DayReviewSourceHash = profile.MonthlyPayrollMethod == HrMonthlyPayrollMethod.Worker26 ? dayReview?.SourceHash : null,
             DailySalary = dailySalary,
             UnpaidLeaveDays = unpaidLeaveDays,
             UnpaidLeaveDeduction = unpaidLeaveDeduction,
@@ -5008,7 +5036,7 @@ public static class HrWorkflowRules
         EmployeeSocso = input.EmployeeSocso, EmployerSocso = input.EmployerSocso,
         EmployeeEis = input.EmployeeEis, EmployerEis = input.EmployerEis, Pcb = input.Pcb,
         StatutoryReference = input.Reference.Trim(), PreparedBy = actor,
-        NetPay = slip.GrossPay - slip.UnpaidLeaveDeduction - slip.ManualDeductions
+        NetPay = slip.GrossPay - slip.UnpaidLeaveDeduction - slip.WorkerDayDeduction - slip.ManualDeductions
             - input.EmployeeEpf!.Value - input.EmployeeSocso!.Value - input.EmployeeEis!.Value - input.Pcb!.Value,
         Version = slip.Version + 1
     };

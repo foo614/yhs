@@ -164,6 +164,91 @@ public sealed class BrokerCommissionClaimPostgresTests
         Assert.Equal((decimal)targetBonus, result.TargetBonus);
     }
 
+    [CommissionPostgresFact]
+    public async Task Rest_day_review_scopes_roles_refreshes_changed_attendance_and_confirms_only_fresh_evidence()
+    {
+        var config = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("WHATSAPP_TEST_POSTGRES")) { Pooling = false };
+        Assert.Contains(config.Host, new[] { "127.0.0.1", "localhost" });
+        Assert.Equal("whatsapp_ci", config.Database);
+        var dbName = "rest_day_check_" + Guid.NewGuid().ToString("N");
+        await using var adminConnection = new NpgsqlConnection(config.ConnectionString);
+        await adminConnection.OpenAsync();
+        await using (var create = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", adminConnection)) await create.ExecuteNonQueryAsync();
+        config.Database = dbName;
+        try
+        {
+            await using var app = new ClaimFactory(config.ConnectionString);
+            using var boss = await LoginAsync(app, "boss@claims.example.test");
+            var brokerId = await CreateStaffAsync(boss, "rest-broker@claims.example.test", "Sales");
+            var hrId = await CreateStaffAsync(boss, "rest-hr@claims.example.test", "HrSalary");
+            var financeId = await CreateStaffAsync(boss, "rest-finance@claims.example.test", "Finance");
+            using var broker = await LoginAsync(app, "rest-broker@claims.example.test");
+            using var hr = await LoginAsync(app, "rest-hr@claims.example.test");
+            using var finance = await LoginAsync(app, "rest-finance@claims.example.test");
+            var month = new DateOnly(2026, 2, 1);
+            var scheduledDate = new DateOnly(2026, 2, 3);
+            var workedDate = new DateOnly(2026, 2, 4);
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var staffVehicles = Enumerable.Range(1, 3).Select(index => new Vehicle { PlateNumber = $"REST-{index}", SalesAgentUserId = brokerId, Status = VehicleStatus.Sold }).ToArray();
+                db.AddRange(staffVehicles.Select(vehicle => new BrokerVehicleDeal { VehicleId = vehicle.Id, BrokerUserId = brokerId, DealDate = new DateOnly(2026, 2, 10 + vehicle.PlateNumber[^1] - '0') }).ToArray());
+                db.AddRange(staffVehicles);
+                db.HrWorkSchedules.Add(new HrWorkSchedule { StaffUserId = brokerId, AttendanceDate = scheduledDate, StartAt = scheduledDate.ToDateTime(new TimeOnly(9), DateTimeKind.Utc), EndAt = scheduledDate.ToDateTime(new TimeOnly(18), DateTimeKind.Utc) });
+                db.HrAttendanceRecords.Add(new HrAttendanceRecord { StaffUserId = brokerId, AttendanceDate = workedDate, CheckInAt = workedDate.ToDateTime(new TimeOnly(9), DateTimeKind.Utc), CheckOutAt = workedDate.ToDateTime(new TimeOnly(18), DateTimeKind.Utc) });
+                await db.SaveChangesAsync();
+            }
+
+            const string review = "/api/hr/broker-rest-day-reviews";
+            var query = $"?brokerUserId={brokerId}&month=2026-02";
+            Assert.Equal(HttpStatusCode.Forbidden, (await broker.GetAsync(review + query)).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await finance.GetAsync(review + query)).StatusCode);
+            var first = await hr.GetFromJsonAsync<JsonElement>(review + query);
+            Assert.Equal(28, first.GetProperty("dayDetails").GetArrayLength());
+            Assert.Contains(first.GetProperty("dayDetails").EnumerateArray(), item => item.GetProperty("date").GetString() == "2026-02-03" && item.GetProperty("classification").GetString() == "CandidateRestDay");
+            Assert.Contains(first.GetProperty("dayDetails").EnumerateArray(), item => item.GetProperty("date").GetString() == "2026-02-04" && item.GetProperty("classification").GetString() == "Worked");
+            using var bossCannotReview = await boss.PutAsJsonAsync($"{review}/{brokerId}/2026-02", new { reviewNotes = "Boss cannot perform HR review.", version = 0 });
+            Assert.Equal(HttpStatusCode.Forbidden, bossCannotReview.StatusCode);
+            var submitted = await hr.PutAsJsonAsync($"{review}/{brokerId}/2026-02", new { reviewNotes = "Rota coverage checked for ended month.", version = 0 });
+            Assert.Equal(HttpStatusCode.OK, submitted.StatusCode);
+            var reviewed = await submitted.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("HrReviewed", reviewed.GetProperty("status").GetString());
+            var id = reviewed.GetProperty("id").GetGuid();
+            var version = reviewed.GetProperty("version").GetInt32();
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                db.HrAttendanceRecords.Add(new HrAttendanceRecord { StaffUserId = brokerId, AttendanceDate = scheduledDate, CheckInAt = scheduledDate.ToDateTime(new TimeOnly(9), DateTimeKind.Utc), CheckOutAt = scheduledDate.ToDateTime(new TimeOnly(18), DateTimeKind.Utc) });
+                await db.SaveChangesAsync();
+            }
+            using var staleConfirm = await boss.PostAsJsonAsync($"{review}/{id}/confirm", new { version });
+            Assert.Equal(HttpStatusCode.Conflict, staleConfirm.StatusCode);
+            var refreshed = await hr.GetFromJsonAsync<JsonElement>(review + query);
+            var refreshedDates = refreshed.GetProperty("dayDetails").EnumerateArray().ToArray();
+            Assert.Equal(28, refreshedDates.Length);
+            Assert.Equal(2, refreshedDates.Count(item => item.GetProperty("classification").GetString() == "Worked"));
+            Assert.Contains(refreshedDates, item => item.GetProperty("date").GetString() == "2026-02-03" && item.GetProperty("classification").GetString() == "Worked");
+            var expectedRestDays = 28 - 2 - refreshedDates.Count(item => item.GetProperty("classification").GetString() == "PublicHoliday");
+            var refreshedReview = await hr.PutAsJsonAsync($"{review}/{brokerId}/2026-02", new { reviewNotes = "Rota coverage rechecked after attendance correction.", version });
+            Assert.Equal(HttpStatusCode.OK, refreshedReview.StatusCode);
+            var finalReview = await refreshedReview.Content.ReadFromJsonAsync<JsonElement>();
+            var finalVersion = finalReview.GetProperty("version").GetInt32();
+            using var confirmed = await boss.PostAsJsonAsync($"{review}/{id}/confirm", new { version = finalVersion });
+            Assert.Equal(HttpStatusCode.OK, confirmed.StatusCode);
+            var confirmedJson = await confirmed.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("Confirmed", confirmedJson.GetProperty("status").GetString());
+            Assert.Equal(expectedRestDays, confirmedJson.GetProperty("confirmedRestDays").GetInt32());
+            Assert.Equal(50m * expectedRestDays, confirmedJson.GetProperty("restDayDeduction").GetDecimal());
+            using var repeated = await boss.PostAsJsonAsync($"{review}/{id}/confirm", new { version = finalVersion });
+            Assert.Equal(HttpStatusCode.OK, repeated.StatusCode);
+        }
+        finally
+        {
+            await using var drop = new NpgsqlCommand($"DROP DATABASE \"{dbName}\" WITH (FORCE)", adminConnection);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
     private static async Task CheckGradeAsync(HttpClient boss, HttpClient broker, HttpClient finance, HttpClient other, string brokerId, string financeId, string otherId)
     {
         static string Path(string id) => $"/api/admin/users/{id}/broker-grade";

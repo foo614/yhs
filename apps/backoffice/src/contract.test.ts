@@ -70,6 +70,9 @@ describe("backoffice API contract types", () => {
       for (const match of source.matchAll(/(?:group|insurance)\.Map(?:Get|Post|Put|Delete)\("(?<path>[^"\n]*)"/g)) backendRoutes.add(normalizeRoute(`/api/insurance${match.groups!.path}`));
       for (const route of extractBackendRoutes(source.replaceAll("api.Map", "backOffice.Map"))) backendRoutes.add(route);
     }
+    expect(program).toContain("hr.MapLoanCommissionClaims()");
+    const loanClaims = readFileSync(join(root, "services", "api", "src", "YSHeng.Api", "Features", "HrLoanCommissionClaims.cs"), "utf8");
+    for (const route of extractBackendRoutes(loanClaims)) backendRoutes.add(route);
     const identityRoutes = new Set(["/api/auth/login"]);
 
     const missingRoutes = extractClientApiPaths(apiClient)

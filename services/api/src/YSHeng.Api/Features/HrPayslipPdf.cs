@@ -40,7 +40,7 @@ public static class HrPayslipPdfFactory
         Text(page, 315, 638, 8, "PAY PERIOD", bold: true, color: muted);
         Text(page, 315, 621, 11, month, color: dark);
         Text(page, 56, 590, 8, "EMPLOYMENT", bold: true, color: muted);
-        Text(page, 56, 575, 10, payslip.EmploymentType == HrEmploymentType.Hourly ? $"Hourly | {payslip.WorkedHours:0.##} hours" : $"Monthly | {payslip.WorkingDays} working days", color: dark);
+        Text(page, 56, 575, 10, payslip.EmploymentType == HrEmploymentType.Hourly ? $"Hourly | {payslip.WorkedHours:0.##} hours" : payslip.MonthlyPayrollMethod == HrMonthlyPayrollMethod.Worker26 ? $"Worker | 26 basis | {payslip.ReviewedCreditedDays:0.#} credited" : payslip.MonthlyPayrollMethod == HrMonthlyPayrollMethod.ClericalCalendar ? $"Clerical | {payslip.WorkingDays} calendar days" : $"Monthly | {payslip.WorkingDays} working days", color: dark);
         Text(page, 315, 590, 8, "PERIOD DATES", bold: true, color: muted);
         Text(page, 315, 575, 10, $"{period.StartDate:dd MMM yyyy} - {period.EndDate:dd MMM yyyy}", color: dark);
 
@@ -50,15 +50,21 @@ public static class HrPayslipPdfFactory
         Row(page, 56, 517, payslip.EmploymentType == HrEmploymentType.Hourly ? "Attendance pay" : "Base salary", payslip.EmploymentType == HrEmploymentType.Hourly ? payslip.AttendancePay : payslip.BaseSalary);
         Row(page, 56, 497, "Overtime pay", payslip.OvertimePay);
         Row(page, 56, 477, "Allowances", payslip.Allowances);
-        Row(page, 315, 517, "Unpaid leave", payslip.UnpaidLeaveDeduction);
+        if (payslip.MonthlyPayrollMethod == HrMonthlyPayrollMethod.Worker26)
+            Row(page, 56, 457, "Extra credited-day pay", payslip.WorkerExtraDayPay);
+        if (payslip.AdminLoanCommission > 0)
+            Row(page, 56, 437, $"Admin loan docs ({payslip.AdminLoanClaimCount})", payslip.AdminLoanCommission);
+        Row(page, 315, 517, payslip.MonthlyPayrollMethod == HrMonthlyPayrollMethod.Worker26 ? "Unpaid in day review" : "Unpaid leave", payslip.UnpaidLeaveDeduction);
         Row(page, 315, 497, "Manual deductions", payslip.ManualDeductions);
         Row(page, 315, 477, "Employee EPF", payslip.EmployeeEpf);
         Row(page, 315, 457, "Employee SOCSO", payslip.EmployeeSocso);
         Row(page, 315, 437, "Employee EIS", payslip.EmployeeEis);
         Row(page, 315, 417, "PCB", payslip.Pcb);
-        Line(page, 36, 405, 559, 405, border);
-        Row(page, 56, 388, "Gross pay", payslip.GrossPay, true);
-        Row(page, 315, 388, statutoryComplete ? "Total deductions" : "Recorded deductions", payslip.UnpaidLeaveDeduction + payslip.ManualDeductions + HrWorkflowRules.StatutoryDeductions(payslip), true);
+        if (payslip.MonthlyPayrollMethod == HrMonthlyPayrollMethod.Worker26)
+            Row(page, 315, 399, "Credited-day deficit", payslip.WorkerDayDeduction);
+        Line(page, 36, 389, 559, 389, border);
+        Row(page, 56, 374, "Gross pay", payslip.GrossPay, true);
+        Row(page, 315, 374, statutoryComplete ? "Total deductions" : "Recorded deductions", payslip.UnpaidLeaveDeduction + payslip.WorkerDayDeduction + payslip.ManualDeductions + HrWorkflowRules.StatutoryDeductions(payslip), true);
 
         Fill(page, 36, 302, 523, 66, paleBlue);
         Text(page, 56, 346, 9, statutoryComplete ? "NET SALARY" : "PROVISIONAL PAY", bold: true, color: blue);
