@@ -553,11 +553,11 @@ public sealed class BusinessRulesTests
         db.HrPayrollDayReviews.Add(review); await db.SaveChangesAsync();
         var candidate = Assert.Single(await HrWorkflowStore.BuildPreview(db, period));
         Assert.NotNull(candidate.Draft);
-        Assert.Equal(100m, candidate.Draft!.WorkerDayDeduction);
+        Assert.Equal(86.67m, candidate.Draft!.WorkerDayDeduction);
         Assert.Equal(0m, candidate.Draft.UnpaidLeaveDeduction);
-        Assert.Equal(2500m, candidate.Draft.NetPay);
+        Assert.Equal(2513.33m, candidate.Draft.NetPay);
         var statutory = HrWorkflowRules.ApplyStatutory(candidate.Draft, new(0, 100m, 0m, 0m, 0m, 0m, 0m, 0m, "Assessment"), "hr");
-        Assert.Equal(2400m, statutory.NetPay);
+        Assert.Equal(2413.33m, statutory.NetPay);
         db.HrAttendanceRecords.Add(new HrAttendanceRecord { StaffUserId = "worker", AttendanceDate = period.StartDate, CheckInAt = new DateTime(2025, 9, 1, 1, 0, 0, DateTimeKind.Utc), CheckOutAt = new DateTime(2025, 9, 1, 9, 0, 0, DateTimeKind.Utc) });
         await db.SaveChangesAsync();
         Assert.Contains("review credited days", Assert.Single(await HrWorkflowStore.BuildPreview(db, period)).BlockingReason);
@@ -572,9 +572,9 @@ public sealed class BusinessRulesTests
         var leave = new HrLeaveRequest { StaffUserId = "worker", Type = HrLeaveType.UnpaidLeave, Status = HrLeaveStatus.Approved, StartDate = period.StartDate, EndDate = period.StartDate, Days = 1 };
         HrPayslip Worker(decimal days) => HrRules.GeneratePayslip(profile, period, [leave], [], dayReview: new HrPayrollDayReview { CreditedDays = days });
         Assert.Equal(2600m, Worker(26).NetPay);
-        Assert.Equal(2500m, Worker(25).NetPay);
+        Assert.Equal(2510.34m, Worker(25).NetPay);
         Assert.Equal(2800m, Worker(28).NetPay);
-        Assert.Equal(0m, Worker(0).NetPay);
+        Assert.Equal(268.97m, Worker(0).NetPay);
         var clerical = HrRules.GeneratePayslip(profile with { MonthlyPayrollMethod = HrMonthlyPayrollMethod.ClericalCalendar, MonthlyBaseSalary = 2900m }, period, [leave]);
         Assert.Equal(29, clerical.WorkingDays);
         Assert.Equal(100m, clerical.UnpaidLeaveDeduction);
@@ -582,6 +582,18 @@ public sealed class BusinessRulesTests
         var fullUnpaid = HrRules.GeneratePayslip(profile with { MonthlyPayrollMethod = HrMonthlyPayrollMethod.ClericalCalendar },
             period, [leave with { EndDate = period.EndDate, Days = 29 }]);
         Assert.Equal(0m, fullUnpaid.NetPay);
+    }
+
+    [Theory]
+    [InlineData(4, 130)]
+    [InlineData(5, 125.81)]
+    public void Worker_short_days_follow_the_payslip_workbook_month(int month, double expectedDeduction)
+    {
+        var start = new DateOnly(2026, month, 1);
+        var period = new HrPayPeriod { StartDate = start, EndDate = start.AddMonths(1).AddDays(-1), WorkingDays = 26 };
+        var profile = new HrPayrollProfile { MonthlyBaseSalary = 1950m, MonthlyPayrollMethod = HrMonthlyPayrollMethod.Worker26 };
+        var slip = HrRules.GeneratePayslip(profile, period, [], [], dayReview: new HrPayrollDayReview { CreditedDays = 24 });
+        Assert.Equal((decimal)expectedDeduction, slip.WorkerDayDeduction);
     }
 
     [Fact]

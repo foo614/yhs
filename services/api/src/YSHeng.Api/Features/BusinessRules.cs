@@ -1922,7 +1922,7 @@ public static class HrRules
         var workerDifference = profile.MonthlyPayrollMethod == HrMonthlyPayrollMethod.Worker26
             ? Math.Round((dayReview?.CreditedDays ?? 0m) - 26m, 2, MidpointRounding.AwayFromZero) : 0m;
         var workerExtraPay = Math.Round(Math.Max(0m, workerDifference) * profile.MonthlyBaseSalary / 26m, 2, MidpointRounding.AwayFromZero);
-        var workerDeduction = Math.Round(Math.Max(0m, -workerDifference) * profile.MonthlyBaseSalary / 26m, 2, MidpointRounding.AwayFromZero);
+        var workerDeduction = Math.Round(Math.Max(0m, -workerDifference) * profile.MonthlyBaseSalary / DateTime.DaysInMonth(period.StartDate.Year, period.StartDate.Month), 2, MidpointRounding.AwayFromZero);
         var overtimePay = Math.Round(profile.OvertimeHours * profile.OvertimeRate, 2, MidpointRounding.AwayFromZero);
         var gross = Math.Round(profile.MonthlyBaseSalary + overtimePay + profile.Allowances + workerExtraPay, 2, MidpointRounding.AwayFromZero);
         var net = Math.Round(gross - unpaidLeaveDeduction - workerDeduction - profile.ManualDeductions, 2, MidpointRounding.AwayFromZero);
