@@ -127,8 +127,8 @@ export function HrLoanClaims({ canClaim, isBoss, periods }: Props) {
             <Space wrap><Typography.Text strong>{claim.vehiclePlate} · {claim.staffName}</Typography.Text><Tag>{claim.status}</Tag></Space>
             <Space wrap>
               <Typography.Text>Amount / 金额</Typography.Text>
-              <InputNumber min={0} precision={2} value={reviewAmounts[claim.id] ?? claim.amount} disabled={reviewExcluded.has(claim.id)} onChange={value => setReviewAmounts(current => ({ ...current, [claim.id]: Number(value ?? 0) }))} />
-              <Checkbox checked={reviewExcluded.has(claim.id)} onChange={event => setReviewExcluded(current => { const next = new Set(current); if (event.target.checked) next.add(claim.id); else next.delete(claim.id); return next; })}>Exclude / 排除</Checkbox>
+              <InputNumber min={0} precision={2} value={reviewAmounts[claim.id] ?? claim.amount} disabled={reviewExcluded.has(claim.id) || claim.status !== "Pending"} onChange={value => setReviewAmounts(current => ({ ...current, [claim.id]: Number(value ?? 0) }))} />
+              <Checkbox disabled={claim.status !== "Pending"} checked={reviewExcluded.has(claim.id)} onChange={event => setReviewExcluded(current => { const next = new Set(current); if (event.target.checked) next.add(claim.id); else next.delete(claim.id); return next; })}>Exclude / 排除</Checkbox>
             </Space>
             {claim.documentRefs?.map((document, index) => <Typography.Text type="secondary" key={document.id ?? index}>Document / 文件: {document.fileName ?? document.reference ?? "Uploaded file"}{document.uploadedAt ? ` · ${new Date(document.uploadedAt).toLocaleString("en-MY", { timeZone: "Asia/Kuala_Lumpur" })}` : ""}</Typography.Text>)}
           </Space>
