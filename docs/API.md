@@ -568,6 +568,9 @@ All HR endpoints require authenticated back-office access. Staff can access thei
 | `PUT` | `/api/hr/broker-rest-day-reviews/{brokerUserId}/{month}` | HR Payroll reviews a closed month. A single punch or pending attendance exception requires resolution before confirmation. |
 | `POST` | `/api/hr/broker-rest-day-reviews/{id}/confirm` | Boss Admin confirms the reviewed deduction. Changed attendance or deal counts require a fresh HR review. Confirmed months preserve the reviewed amounts. |
 | `PUT` | `/api/hr/pay-periods/{id}/day-reviews/{staffUserId}` | HR/Admin record reviewed credited days and their basis for a Worker26 employee. |
+| `PUT` | `/api/hr/loan-document-claims/cases/{loanId}/special-case` | Boss Admin marks or clears the loan-level special-case flag. |
+| `GET` | `/api/hr/loan-document-claims/review-candidates?payPeriodId=...` | Boss Admin reviews monthly upload evidence, default estimates and prior decisions by loan. |
+| `POST` | `/api/hr/loan-document-claims/review-candidates/{loanId}` | Boss Admin confirms the pay period, employee, decision and optional adjusted commission before payroll generation. |
 | `GET` | `/api/hr/loan-document-claims` | Staff see their own special document claims. Boss Admin sees all claims. |
 | `GET` | `/api/hr/loan-document-claims/cases?plate=…` | Clerical payroll staff look up an exact plate for a completed loan and a matching sale. |
 | `POST` | `/api/hr/loan-document-claims` | Clerical staff submit one RM100 claim for preparing the full set of documents on a successful loan and deal. |
