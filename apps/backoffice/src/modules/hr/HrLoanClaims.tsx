@@ -1,4 +1,4 @@
-import { Alert, Button, Checkbox, Empty, Form, Input, List, Modal, Select, Space, Tag, Typography } from "antd";
+import { Alert, Button, Checkbox, Empty, Form, Input, InputNumber, List, Modal, Select, Space, Tag, Typography } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { findLoanClaimCases, getLoanDocumentClaims, humanizeApiError, reviewLoanDocumentClaim, submitLoanDocumentClaim } from "../../api";
 import { dialogWidths } from "../shared/dialogSizing";
@@ -13,6 +13,9 @@ export function HrLoanClaims({ canClaim, isBoss, periods }: Props) {
   const [loanId, setLoanId] = useState<string>();
   const [period, setPeriod] = useState<string>();
   const [attested, setAttested] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewAmounts, setReviewAmounts] = useState<Record<string, number>>({});
+  const [reviewExcluded, setReviewExcluded] = useState<Set<string>>(new Set());
   const [searched, setSearched] = useState(false);
   const [decision, setDecision] = useState<{ claim: HrLoanClaim; approve: boolean }>();
   const [comment, setComment] = useState("");
@@ -44,7 +47,7 @@ export function HrLoanClaims({ canClaim, isBoss, periods }: Props) {
     {error && !decision && <Alert type="error" message={error} showIcon />}
     {canClaim && <Form layout="vertical" onFinish={() => run(async () => {
       if (!loanId || !period || !attested) return;
-      await submitLoanDocumentClaim(loanId, period);
+      await submitLoanDocumentClaim(loanId, period, true);
       setSearched(false); setPlate(""); setLoanId(undefined); setCases([]); setAttested(false);
       await refresh();
     })}>
@@ -68,11 +71,16 @@ export function HrLoanClaims({ canClaim, isBoss, periods }: Props) {
         value={selectedPeriod} onChange={setSelectedPeriod}
         options={periods.map(item => ({ value: item.id, label: item.name }))} />
       <Typography.Text>Approved / 已核准 · {approved.length} cases · RM {approved.reduce((sum, claim) => sum + claim.amount, 0)}</Typography.Text>
+      {isBoss && <Button onClick={() => {
+        setReviewAmounts(Object.fromEntries(visibleClaims.filter(claim => claim.isSpecialCase).map(claim => [claim.id, claim.amount])));
+        setReviewExcluded(new Set());
+        setReviewOpen(true);
+      }}>Review special cases before payslip / 出工资单前审核特殊个案</Button>}
     </Space>}
     <List loading={loading} dataSource={visibleClaims} pagination={{ pageSize: 10 }} locale={{ emptyText: "No claims / 暂无申领" }}
       renderItem={claim => <List.Item><Space direction="vertical">
         <Typography.Text strong>{claim.vehiclePlate} · {claim.staffName} · RM {claim.amount}</Typography.Text>
-        <Space wrap>{claim.periodName}<Tag>{claim.status}</Tag>{claim.reviewNote}</Space>
+        <Space wrap>{claim.periodName}<Tag>{claim.status}</Tag>{claim.isSpecialCase && <Tag color="blue">Special case / 特殊个案</Tag>}{claim.reviewNote}</Space>
         {isBoss && claim.eligibilityChanged && <Button onClick={() => { setError(""); setComment(""); setDecision({ claim, approve: false }); }}>
           Review changed sale / 复核已变更的成交</Button>}
         {isBoss && claim.status === "Pending" && <Space wrap>{[true, false].map(approve =>
@@ -90,6 +98,22 @@ export function HrLoanClaims({ canClaim, isBoss, periods }: Props) {
       <Form layout="vertical"><Form.Item label="Review comment / 审批备注" required>
         <Input.TextArea aria-label="Review comment" value={comment} maxLength={1000} onChange={e => setComment(e.target.value)} />
       </Form.Item></Form>
+    </Modal>
+    <Modal centered width={dialogWidths.data} mask={{ closable: false }} open={reviewOpen} onCancel={() => setReviewOpen(false)} okText="Confirm review / 确认审核" onOk={() => setReviewOpen(false)} title="Special cases before payslip / 出工资单前特殊个案">
+      <Space direction="vertical" style={{ width: "100%" }}>
+        <Typography.Text>Estimated confirmed amount / 预计确认金额: RM {visibleClaims.filter(claim => claim.isSpecialCase && claim.status === "Approved" && !reviewExcluded.has(claim.id)).reduce((sum, claim) => sum + (reviewAmounts[claim.id] ?? claim.amount), 0)}</Typography.Text>
+        <List dataSource={visibleClaims.filter(claim => claim.isSpecialCase)} locale={{ emptyText: "No special cases / 没有特殊个案" }} renderItem={claim => <List.Item>
+          <Space direction="vertical" style={{ width: "100%" }}>
+            <Space wrap><Typography.Text strong>{claim.vehiclePlate} · {claim.staffName}</Typography.Text><Tag>{claim.status}</Tag></Space>
+            <Space wrap>
+              <Typography.Text>Amount / 金额</Typography.Text>
+              <InputNumber min={0} precision={2} value={reviewAmounts[claim.id] ?? claim.amount} disabled={reviewExcluded.has(claim.id)} onChange={value => setReviewAmounts(current => ({ ...current, [claim.id]: Number(value ?? 0) }))} />
+              <Checkbox checked={reviewExcluded.has(claim.id)} onChange={event => setReviewExcluded(current => { const next = new Set(current); if (event.target.checked) next.add(claim.id); else next.delete(claim.id); return next; })}>Exclude / 排除</Checkbox>
+            </Space>
+            {claim.documentRefs?.map((document, index) => <Typography.Text type="secondary" key={document.id ?? index}>Document / 文件: {document.fileName ?? document.reference ?? "Uploaded file"}{document.uploadedAt ? ` · ${new Date(document.uploadedAt).toLocaleString("en-MY", { timeZone: "Asia/Kuala_Lumpur" })}` : ""}</Typography.Text>)}
+          </Space>
+        </List.Item>} />
+      </Space>
     </Modal>
   </Space>;
 }

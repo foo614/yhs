@@ -639,6 +639,7 @@ export type RepairJob = {
 
 export type LoanApplication = {
   id: string;
+  isSpecialCase?: boolean;
   finalLouDocumentId?: string;
   requiresExactLouFinalization?: boolean;
   createdBy?: string;
@@ -2799,11 +2800,12 @@ export async function updateHrPayrollProfile(profile: HrPayrollProfile): Promise
   });
 }
 
-export type HrLoanClaim = { id: string; vehiclePlate: string; staffName: string; payPeriodId: string; periodName: string; status: "Pending" | "Approved" | "Rejected"; reviewNote?: string | null; amount: number; eligibilityChanged?: boolean };
+export type HrLoanClaimDocumentRef = { id?: string; fileName?: string; uploadedAt?: string | null; reference?: string | null };
+export type HrLoanClaim = { id: string; loanId?: string; vehiclePlate: string; staffName: string; payPeriodId: string; periodName: string; status: "Pending" | "Approved" | "Rejected"; reviewNote?: string | null; amount: number; isSpecialCase?: boolean; documentRefs?: HrLoanClaimDocumentRef[]; eligibilityChanged?: boolean };
 export type HrLoanClaimCase = { loanId: string; plate: string; completedAt?: string | null };
 export const getLoanDocumentClaims = () => request<HrLoanClaim[]>("/api/hr/loan-document-claims");
 export const findLoanClaimCases = (plate: string) => request<HrLoanClaimCase[]>(`/api/hr/loan-document-claims/cases?plate=${encodeURIComponent(plate)}`);
-export const submitLoanDocumentClaim = (loanId: string, payPeriodId: string) => request("/api/hr/loan-document-claims", { method: "POST", body: JSON.stringify({ loanId, payPeriodId, preparedAllDocuments: true }) });
+export const submitLoanDocumentClaim = (loanId: string, payPeriodId: string, isSpecialCase = false) => request("/api/hr/loan-document-claims", { method: "POST", body: JSON.stringify({ loanId, payPeriodId, preparedAllDocuments: true, isSpecialCase }) });
 export const reviewLoanDocumentClaim = (id: string, approve: boolean, comment: string) => request(`/api/hr/loan-document-claims/${id}/decision`, { method: "PUT", body: JSON.stringify({ approve, comment }) });
 
 export async function getHrPayPeriods(): Promise<HrPayPeriod[]> {
