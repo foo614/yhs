@@ -2521,7 +2521,12 @@ export async function getHrAttendance(): Promise<HrAttendanceRecord[]> {
   return getWithNetworkFallback("/api/hr/attendance", fallbackHrAttendance(), { onNotFoundFallback: true });
 }
 
-export async function getHrBossCalendar(from: string, to: string): Promise<HrCalendarAvailability[]> {
+export async function getHrBossCalendar(from: string, to: string, options: { allowLocalFallback?: boolean } = {}): Promise<HrCalendarAvailability[]> {
+  if (options.allowLocalFallback === false) {
+    return request<HrCalendarAvailability[]>(
+      `/api/hr/boss-calendar?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+    );
+  }
   return getWithNetworkFallback(
     `/api/hr/boss-calendar?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
     isLocalPreviewHost() ? fallbackHrBossCalendar(from, to) : []

@@ -99,7 +99,7 @@ type HrSalaryPageProps = {
   onStartOutstation: (request: HrOutstationAttendanceRequest) => Promise<void>;
   onEndOutstation: (request: HrOutstationAttendanceRequest) => Promise<void>;
   onUpdateReminderPolicy: (type: HrAttendanceReminderType, policy: Pick<HrAttendanceReminderPolicy, "isEnabled" | "leadHours">) => Promise<void>;
-  onLoadBossCalendar: (from: string, to: string) => Promise<void>;
+  onLoadBossCalendar: (from: string, to: string) => Promise<HrCalendarAvailability[] | void>;
   onSaveAttendanceNetwork: (network: HrAttendanceNetwork) => Promise<void>;
   onCreateLeave: (leave: HrLeaveRequest) => Promise<HrLeaveRequest>;
   onDecideLeave: (leaveId: string, status: HrLeaveStatus, decisionNotes?: string) => Promise<void>;
@@ -509,6 +509,13 @@ export function HrSalaryPage({
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const decisionSubmittingRef = useRef(false);
   const [calendarMonth, setCalendarMonth] = useState(() => dayjs());
+  const [calendarDataMonth, setCalendarDataMonth] = useState<string | null>(null);
+  const [calendarEntries, setCalendarEntries] = useState<HrCalendarAvailability[]>([]);
+  const [calendarLoadState, setCalendarLoadState] = useState<"ready" | "loading" | "error">("ready");
+  const [calendarLoadError, setCalendarLoadError] = useState<string | null>(null);
+  const [selectedCalendarDate, setSelectedCalendarDate] = useState<string | null>(null);
+  const calendarRequestRef = useRef(0);
+  const calendarOpenedRef = useRef(false);
   const [activeTab, setActiveTab] = useState("attendance");
   const [selectedPayslipPeriodId, setSelectedPayslipPeriodId] = useState<string>();
   const [selectedPayslipId, setSelectedPayslipId] = useState<string>();
@@ -988,9 +995,44 @@ export function HrSalaryPage({
   const payslipEmptyText = hrRecordEmptyText(payslipsForPeriod.length, filteredPayslips.length, "No payslips for this month / 此月份暂无薪资单", "No payslips match the current filters / 没有符合筛选条件的薪资单");
   const calendarEventsByDate = useMemo(() => {
     const events = new Map<string, HrCalendarAvailability[]>();
-    bossCalendar.forEach((item) => events.set(item.date, [...(events.get(item.date) ?? []), item]));
+    calendarEntries.forEach((item) => events.set(item.date, [...(events.get(item.date) ?? []), item]));
     return events;
-  }, [bossCalendar]);
+  }, [calendarEntries]);
+  const calendarMonthKey = calendarMonth.format("YYYY-MM");
+  const calendarDataIsCurrent = calendarDataMonth === calendarMonthKey;
+  const calendarMonthEvents = useMemo(
+    () => [...calendarEventsByDate.entries()].filter(([date]) => date.startsWith(calendarMonthKey)),
+    [calendarEventsByDate, calendarMonthKey]
+  );
+  const selectedCalendarEvents = selectedCalendarDate && calendarDataIsCurrent
+    ? calendarEventsByDate.get(selectedCalendarDate) ?? []
+    : [];
+  const loadCalendarMonth = async (value: dayjs.Dayjs) => {
+    const requestId = ++calendarRequestRef.current;
+    const monthKey = value.format("YYYY-MM");
+    setCalendarMonth(value);
+    setSelectedCalendarDate(null);
+    setCalendarLoadState("loading");
+    setCalendarLoadError(null);
+    if (calendarDataMonth !== monthKey) setCalendarEntries([]);
+    const [from, to] = calendarMonthRange(value);
+    try {
+      const nextEntries = await onLoadBossCalendar(from, to);
+      if (requestId !== calendarRequestRef.current) return;
+      setCalendarEntries(nextEntries ?? []);
+      setCalendarDataMonth(monthKey);
+      setCalendarLoadState("ready");
+    } catch (error) {
+      if (requestId !== calendarRequestRef.current) return;
+      setCalendarLoadError(humanizeApiError(error, "Approved leave could not be loaded. Please retry."));
+      setCalendarLoadState("error");
+    }
+  };
+  useEffect(() => {
+    if (activeTab !== "staff-calendar" || calendarOpenedRef.current) return;
+    calendarOpenedRef.current = true;
+    void loadCalendarMonth(calendarMonth);
+  }, [activeTab]);
   const attendanceNetworkColumns: ColumnsType<HrAttendanceNetwork> = [
     { title: "Label / 标签", dataIndex: "label" },
     { title: "CIDR range / 网段", dataIndex: "cidr" },
@@ -1303,27 +1345,30 @@ export function HrSalaryPage({
             label: "Staff Calendar / 员工日历",
             children: (
               <Space direction="vertical" size={16} className="fullWidth">
-                <Alert
-                  type="info"
-                  showIcon
-                  message="Approved leave availability only / 仅显示已批准的请假状态"
-                  description="Each name below means Unavailable for that day. Leave reason, MC and medical details are intentionally not shown. If this local preview cannot reach the API, fictional sample availability is shown instead."
-                />
                 <ProCard title="Monthly availability / 月度可用性">
                   <Calendar
                     fullscreen={false}
                     value={calendarMonth}
-                    onPanelChange={(value) => {
-                      setCalendarMonth(value);
-                      const [from, to] = calendarMonthRange(value);
-                      void onLoadBossCalendar(from, to);
-                    }}
+                    onPanelChange={(value) => { void loadCalendarMonth(value); }}
+                    onSelect={(value) => setSelectedCalendarDate(value.format("YYYY-MM-DD"))}
                     cellRender={(value, info) => {
                       if (info.type !== "date") return null;
+                      if (!calendarDataIsCurrent || value.format("YYYY-MM") !== calendarMonthKey) return null;
                       const events = calendarEventsByDate.get(value.format("YYYY-MM-DD")) ?? [];
-                      return events.map((event) => <Tag color="volcano" key={`${event.staffUserId}-${event.date}`}>{event.staffName} · Unavailable</Tag>);
+                      return events.map((event) => <span className="hrCalendarName" title={event.staffName} key={`${event.staffUserId}-${event.date}`}>{event.staffName}</span>);
                     }}
                   />
+                  {calendarLoadState === "loading" && <Alert type="info" showIcon message="Loading approved leave / 正在加载已批准的请假" description={calendarDataIsCurrent ? "Refreshing this month. / 正在刷新本月资料。" : "The previous month is not shown until this month finishes loading. / 本月加载完成前不会显示上月资料。"} />}
+                  {calendarLoadState === "error" && <Alert type="error" showIcon message="Approved leave could not be loaded / 无法加载已批准的请假" description={`${calendarLoadError ?? "Please retry."}${calendarDataIsCurrent ? "" : " The previous month is not shown for this month. / 本月不会显示上月资料。"}`} action={<Button size="small" onClick={() => void loadCalendarMonth(calendarMonth)}>Retry / 重试</Button>} />}
+                  {calendarLoadState === "ready" && calendarDataIsCurrent && calendarMonthEvents.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="本月没有已批准的请假 / No approved leave this month" />}
+                  {calendarLoadState === "ready" && !calendarDataIsCurrent && <Alert type="warning" showIcon message="This month's calendar is not current / 本月日历资料尚未更新" description="The previous month is not shown until the current month is loaded. / 当前月份加载完成前不会显示上月资料。" />}
+                  <ProCard size="small" title={selectedCalendarDate ? `${dayjs(selectedCalendarDate).format("DD MMM YYYY")} leave / 当日请假` : "Select a date / 选择日期"} className="hrCalendarDayPanel">
+                    {!selectedCalendarDate
+                      ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Select a date to see approved leave names / 选择日期查看已批准请假员工姓名" />
+                      : selectedCalendarEvents.length === 0
+                        ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No approved leave on this date / 当日没有已批准的请假" />
+                        : <ul className="hrCalendarDayNames">{selectedCalendarEvents.map((event) => <li key={`${event.staffUserId}-${event.date}`}>{event.staffName}</li>)}</ul>}
+                  </ProCard>
                 </ProCard>
               </Space>
             )
@@ -1677,7 +1722,7 @@ export function HrSalaryPage({
             <div className="attendanceQrInstructions">
               <QrcodeOutlined aria-hidden />
               <div>
-                <Typography.Text strong>Office QR / 办公室二维码<FieldHelp label="Office QR attendance guidance">Use your phone camera to scan the office QR, then confirm. / 用手机相机扫描办公室二维码，再确认打卡。</FieldHelp></Typography.Text>
+                <Typography.Text strong>Office QR / 办公室二维码<FieldHelp label="Office QR attendance guidance">Use your phone camera to scan the office QR, then confirm. If QR is unavailable, use manual attendance. / 用手机相机扫描办公室二维码，再确认打卡。二维码无法使用时可手动打卡。</FieldHelp></Typography.Text>
               </div>
             </div>
             <div className="attendancePunchActions">
@@ -1685,7 +1730,6 @@ export function HrSalaryPage({
                 {openSession ? "Manual Check Out / 手动放工" : "Manual Check In / 手动上班"}
               </Button>
               <Button type="link" onClick={() => { setActiveTab("corrections"); setCorrectionOpenKey(key => key + 1); }}>Request HR correction / 申请HR更正</Button>
-              <FieldHelp label="Manual attendance guidance">QR unavailable? Use manual attendance. / 二维码无法使用时可手动打卡。</FieldHelp>
             </div>
           </>}
           {clockError && <Alert type="error" showIcon message={clockError} />}
