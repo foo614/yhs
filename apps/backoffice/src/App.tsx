@@ -1645,11 +1645,7 @@ export default function App() {
   onEndOutstation={(requestBody) => runUpdate(() => endHrOutstation(requestBody), (record) => setHrAttendance((items) => replaceByIdOrPrepend(items, record)), "Outstation duty ended")}
   onUpdateReminderPolicy={(type, policy) => runUpdate(() => updateHrAttendanceReminderPolicy(type, policy), (record) => setHrAttendanceReminderPolicies((items) => replaceById(items, record)), "Attendance reminder updated")}
               onLoadBossCalendar={async (from, to) => {
-                try {
-                  setHrBossCalendar(await getHrBossCalendar(from, to));
-                } catch (error) {
-                  notifyError("Calendar could not be loaded", humanizeApiError(error));
-                }
+                return getHrBossCalendar(from, to, { allowLocalFallback: false });
               }}
               onSaveAttendanceNetwork={(network) => runUpdate(
                 () => hrAttendanceNetworks.some((item) => item.id === network.id) ? updateHrAttendanceNetwork(network) : createHrAttendanceNetwork(network),

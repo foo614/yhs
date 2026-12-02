@@ -33,7 +33,7 @@ function addPayroll(book: ExcelJS.Workbook, slips: HrPayslip[], rows: StaffAtten
   const ws = sheet(book, "Payroll", ["Staff", "Staff ID", "Payslip status", "Pay basis", "Base salary", "Hours", "Hourly rate", "Attendance pay",
     "Overtime", "Allowances", "Extra day pay", "Loan commission", "Bonus", "Gross pay", "Unpaid leave", "Worker days deduction",
     "Manual deductions", "Employee EPF", "Employee SOCSO", "Employee EIS", "PCB", "Total deductions", "Calculated pay", "Statutory inputs",
-    "Employer EPF", "Employer SOCSO", "Employer EIS", "Unpaid leave days", "Salary divisor", "Reviewed credited days", "Calendar days"]);
+    "Employer EPF", "Employer SOCSO", "Employer EIS", "Unpaid leave days", "Salary divisor", "Reviewed credited days", "Calendar days", "NRIC"]);
   const names = new Map(rows.map(row => [row.id, row.name]));
   const byStaff = new Map(slips.map(slip => [slip.staffUserId, slip]));
   const labels = new Map<string, string>();
@@ -49,11 +49,12 @@ function addPayroll(book: ExcelJS.Workbook, slips: HrPayslip[], rows: StaffAtten
   const calendarDays = new Date(Date.UTC(Number(from.slice(0,4)), Number(from.slice(5,7)), 0)).getUTCDate();
   for (const s of byStaff.values()) {
     unresolved.delete(s.staffUserId);
+    const nric = (s as HrPayslip & { nric?: string | null }).nric;
     const row = ws.addRow([s.staffName || names.get(s.staffUserId) || s.staffUserId, s.staffUserId, labels.get(s.staffUserId) ?? s.status, s.employmentType,
       s.baseSalary, s.workedHours, s.hourlyRate, null, s.overtimePay, s.allowances, s.workerExtraDayPay ?? 0, s.adminLoanCommission ?? 0,
       s.bonus ?? 0, null, s.unpaidLeaveDeduction, s.workerDayDeduction ?? 0, s.manualDeductions, s.employeeEpf, s.employeeSocso, s.employeeEis,
       s.pcb, null, null, [s.employeeEpf,s.employeeSocso,s.employeeEis,s.pcb,s.employerEpf,s.employerSocso,s.employerEis].some(v => v == null) ? "Incomplete – provisional" : "Complete",
-      s.employerEpf, s.employerSocso, s.employerEis, s.unpaidLeaveDays, s.workingDays, s.reviewedCreditedDays, calendarDays]);
+      s.employerEpf, s.employerSocso, s.employerEis, s.unpaidLeaveDays, s.workingDays, s.reviewedCreditedDays, calendarDays, nric ?? null]);
     const r = row.number;
     row.getCell("H").value = { formula: `ROUND(F${r}*G${r},2)`, result: s.attendancePay };
     if (s.monthlyPayrollMethod === "ClericalCalendar" && s.workingDays > 0)
