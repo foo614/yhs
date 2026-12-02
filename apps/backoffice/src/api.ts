@@ -1516,7 +1516,7 @@ export type HrAvailabilityCalendarItem = {
   purpose?: string;
 };
 
-export type HrAttendanceReminderType = "PendingApproval" | "UpcomingOutstation" | "MissingCheckOut";
+export type HrAttendanceReminderType = "PendingApproval" | "UpcomingOutstation" | "MissingCheckOut" | "ManualCorrectionPending" | "ManualCorrectionDecision";
 export type HrAttendanceReminderPolicy = { id: string; type: HrAttendanceReminderType; isEnabled: boolean; leadHours: number; updatedBy: string; updatedAt: string };
 export type HrAttendanceReminderItem = { type: HrAttendanceReminderType; staffUserId: string; message: string; dueDate: string };
 
@@ -1665,6 +1665,7 @@ export type HrPayPeriod = {
 };
 
 export type HrPayslip = {
+  bonus?: number;
   adminLoanCommission?: number;
   adminLoanClaimCount?: number;
   monthlyPayrollMethod?: HrMonthlyPayrollMethod;
@@ -4377,8 +4378,9 @@ function vehicleLookupFromVehicle(vehicle: Vehicle): VehicleLookup {
 export type HrCheckOutInput = { confirmEarly?: boolean; reason?: string };
 export type HrCheckOutPreview = { attendanceId: string; isEarly: boolean; scheduledEndAt?: string };
 export type HrWorkSchedule = { id: string; staffUserId: string; attendanceDate: string; startAt: string; endAt: string };
-export type HrCorrectionRequest = { attendanceRecordId?: string; staffUserId: string; attendanceDate: string; checkInAt: string; checkOutAt: string; reason: string };
+export type HrCorrectionRequest = { attendanceRecordId?: string; staffUserId: string; attendanceDate: string; checkInAt: string; checkOutAt?: string; reason: string };
 export type HrAttendanceCorrection = HrCorrectionRequest & { id: string; originalCheckInAt?: string; originalCheckOutAt?: string; status: "Pending" | "Approved" | "Rejected"; requestedBy: string; requestedAt: string; decidedBy?: string; decisionNotes?: string };
+export type HrAttendanceNotificationItem = { id: string; type: HrAttendanceReminderType; attendanceCorrectionId?: string; message: string; createdAt: string; readAt?: string };
 export type HrStatutoryInput = { version: number; employeeEpf: number; employerEpf: number; employeeSocso: number; employerSocso: number; employeeEis: number; employerEis: number; pcb: number; reference: string };
 export type HrPayrollAction = "Submit" | "FinanceApprove" | "BossApprove" | "Return";
 export const getHrCheckOutPreview = () => request<HrCheckOutPreview>("/api/hr/attendance/check-out-preview");
@@ -4387,7 +4389,10 @@ export const saveHrWorkSchedule = (input: Omit<HrWorkSchedule, "id">) => request
 export const getHrAttendanceCorrections = () => request<HrAttendanceCorrection[]>("/api/hr/attendance-corrections");
 export const createHrAttendanceCorrection = (input: HrCorrectionRequest) => request<HrAttendanceCorrection>("/api/hr/attendance-corrections", { method: "POST", body: JSON.stringify(input) });
 export const decideHrAttendanceCorrection = (id: string, approve: boolean, notes?: string) => request<HrAttendanceCorrection>(`/api/hr/attendance-corrections/${id}/decision`, { method: "PUT", body: JSON.stringify({ approve, notes }) });
+export const getHrAttendanceNotifications = () => request<HrAttendanceNotificationItem[]>("/api/hr/notifications");
+export const markHrAttendanceNotificationRead = (id: string) => request<HrAttendanceNotificationItem>(`/api/hr/notifications/${id}/read`, { method: "PUT" });
 export const previewHrPayslips = (id: string) => request<HrPayrollCandidate[]>(`/api/hr/pay-periods/${id}/preview`);
+export const saveHrBonus = (id: string, version: number, amount: number) => request<HrPayslip>(`/api/hr/payslips/${id}/bonus`, { method: "PUT", body: JSON.stringify({ version, amount }) });
 export const saveHrStatutory = (id: string, input: HrStatutoryInput) => request<HrPayslip>(`/api/hr/payslips/${id}/statutory`, { method: "PUT", body: JSON.stringify(input) });
 export const decideHrPayroll = (id: string, version: number, action: HrPayrollAction, notes?: string) => request<HrPayslip>(`/api/hr/payslips/${id}/decision`, { method: "PUT", body: JSON.stringify({ version, action, notes }) });
 

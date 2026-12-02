@@ -1,6 +1,6 @@
 import { HrWorkerDayReview } from "./HrWorkerDayReview";
 import { staffAttendanceReview } from "./attendanceReview";
-import { exportAttendanceReview } from "./attendanceReviewExport";
+
 import { FieldHelp, fieldTooltip } from "../shared/FieldHelp";
 import { dialogWidths } from "../shared/dialogSizing";
 import { HrAttendanceWorkflow, malaysiaDate, malaysiaTime } from "./HrAttendanceWorkflow";
@@ -278,17 +278,13 @@ export function HrAttendanceDashboard({ summary, staff, onReviewAttendance }: { 
   const firstDate = days[0]?.date;
   const lastDate = days.at(-1)?.date;
 
-  const downloadReview = () => {
+  const downloadReview = async () => {
     if (!firstDate || !lastDate) return;
     setError("");
     try {
-      const workbook = exportAttendanceReview(rows, firstDate, lastDate);
-      const url = URL.createObjectURL(workbook);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `attendance-${firstDate}-to-${lastDate}.xml`;
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const { downloadWorkbook, exportAttendanceReview } = await import("./attendanceReviewExport");
+      const allStaff = staffAttendanceReview(days, staff);
+      downloadWorkbook(await exportAttendanceReview(allStaff, firstDate, lastDate), `attendance-${firstDate}-to-${lastDate}.xlsx`);
     } catch (cause) {
       setError(humanizeApiError(cause, "Excel export failed. Please retry."));
     }
@@ -379,7 +375,7 @@ export function HrAttendanceDashboard({ summary, staff, onReviewAttendance }: { 
         </div>
         <div className="hrAttendanceSectionHeading">
           <strong>{firstDate} – {lastDate}</strong>
-          {staff && <Button disabled={loading || !firstDate || !rows.length} onClick={downloadReview}>Export Excel / 导出 Excel</Button>}
+          {staff && <Button disabled={loading || !firstDate || !staff.length && !rows.length} onClick={downloadReview}>Export Excel / 导出 Excel</Button>}
         </div>
         {rows.length === 0 && <Empty description="No staff attendance records / 暂无员工打卡记录" />}
         <div className="hrStaffChart">
@@ -483,6 +479,7 @@ export function HrSalaryPage({
   const [attendanceNetworkForm] = Form.useForm();
   const [earlyForm] = Form.useForm();
   const [earlyAction, setEarlyAction] = useState<{ qr: boolean; scheduledEndAt?: string }>();
+  const [correctionOpenKey, setCorrectionOpenKey] = useState(0);
   const [clockError, setClockError] = useState("");
   const [clockBusy, setClockBusy] = useState(false);
   const [payrollPreview, setPayrollPreview] = useState<HrPayrollCandidate[]>([]);
@@ -966,6 +963,28 @@ export function HrSalaryPage({
   const leaveEmptyText = hrRecordEmptyText(leaveRequests.length, filteredLeaveRequests.length, "No leave requests yet / 暂无请假记录", "No leave requests match the current filters / 没有符合筛选条件的请假记录");
   const balanceEmptyText = hrRecordEmptyText(leaveBalances.length, filteredLeaveBalances.length, "No leave balances yet / 暂无假期余额", "No leave balances match the current filters / 没有符合筛选条件的假期余额");
   const adjustmentEmptyText = hrRecordEmptyText(leaveAdjustments.length, filteredLeaveAdjustments.length, "No leave adjustments yet / 暂无假期调整记录", "No leave adjustments match the current filters / 没有符合筛选条件的假期调整记录");
+  const [exportingPayroll, setExportingPayroll] = useState(false);
+  const downloadPayroll = async () => {
+    const period = payPeriods.find(item => item.id === selectedPayslipPeriodId);
+    if (!isHrManager || !period || exportingPayroll) return;
+    setExportingPayroll(true);
+    setPayrollNotice("");
+    try {
+      const { downloadWorkbook, exportAttendanceReview } = await import("./attendanceReviewExport");
+      const end = period.endDate < today ? period.endDate : today;
+      const [dashboard, candidates] = await Promise.all([
+        period.startDate <= end ? getHrAttendanceDashboard(period.startDate, end) : Promise.resolve({ days: [] }),
+        previewHrPayslips(period.id)
+      ]);
+      const rows = staffAttendanceReview(dashboard.days, visibleStaff);
+      const blob = await exportAttendanceReview(rows, period.startDate, period.endDate, payslipsForPeriod, candidates);
+      downloadWorkbook(blob, `payroll-${period.startDate}-to-${period.endDate}.xlsx`);
+    } catch (error) {
+      setPayrollNotice(humanizeApiError(error, "Payroll export failed. Please retry."));
+    } finally {
+      setExportingPayroll(false);
+    }
+  };
   const payslipEmptyText = hrRecordEmptyText(payslipsForPeriod.length, filteredPayslips.length, "No payslips for this month / 此月份暂无薪资单", "No payslips match the current filters / 没有符合筛选条件的薪资单");
   const calendarEventsByDate = useMemo(() => {
     const events = new Map<string, HrCalendarAvailability[]>();
@@ -1192,7 +1211,7 @@ export function HrSalaryPage({
           {
             key: "corrections",
             label: "Corrections & shifts / 更正与班次",
-            children: <HrAttendanceWorkflow currentUser={currentUser} staff={staffUsers} attendance={attendance} onChanged={onWorkflowChanged} />
+            children: <HrAttendanceWorkflow currentUser={currentUser} staff={staffUsers} attendance={attendance} onChanged={onWorkflowChanged} openRequestKey={correctionOpenKey} />
           },
           {
             key: "business-trips",
@@ -1603,6 +1622,7 @@ export function HrSalaryPage({
                     onChange={(value) => { closePayrollPreview(); setSelectedPayslipPeriodId(value); setSelectedPayslipId(undefined); setRecordPages((current) => ({ ...current, payslips: 1 })); }}
                     placeholder="Select pay month / 选择月份"
                   />
+                  {isHrManager && <Button loading={exportingPayroll} disabled={!selectedPayslipPeriodId} onClick={() => void downloadPayroll()}>Export attendance &amp; payroll / 导出考勤与薪资</Button>}
                   {isHrManager && <Button type="primary" style={{ minHeight: 44 }} disabled={!selectedPayslipPeriodId || previewBusy || preparingPayslips} onClick={() => void loadPayrollPreview()}>Prepare new payslips / 准备新薪资单</Button>}
                 </Space>
 
@@ -1652,6 +1672,7 @@ export function HrSalaryPage({
               {qrAction === "CheckIn" ? "Confirm QR Check In / 确认上班" : "Confirm QR Check Out / 确认放工"}
             </Button>
             <Button disabled={clockBusy} onClick={() => { onClearAttendanceQrToken(); setClockError(""); }}>Use manual attendance / 改用手动打卡</Button>
+            <Button type="link" onClick={() => { setActiveTab("corrections"); setCorrectionOpenKey(key => key + 1); }}>Request HR correction / 申请HR更正</Button>
           </div> : <>
             <div className="attendanceQrInstructions">
               <QrcodeOutlined aria-hidden />
@@ -1663,6 +1684,7 @@ export function HrSalaryPage({
               <Button type="primary" icon={<ClockCircleOutlined aria-hidden />} loading={clockBusy} onClick={() => void (openSession ? clockOut() : clockIn())}>
                 {openSession ? "Manual Check Out / 手动放工" : "Manual Check In / 手动上班"}
               </Button>
+              <Button type="link" onClick={() => { setActiveTab("corrections"); setCorrectionOpenKey(key => key + 1); }}>Request HR correction / 申请HR更正</Button>
               <FieldHelp label="Manual attendance guidance">QR unavailable? Use manual attendance. / 二维码无法使用时可手动打卡。</FieldHelp>
             </div>
           </>}
@@ -2044,6 +2066,7 @@ function payrollReviewItems(slip: HrPayslip) {
     { key: "rate", label: "Hourly rate / 时薪", children: money(slip.hourlyRate) },
     { key: "attendance", label: "Attendance pay / 出勤薪资", children: money(slip.attendancePay) },
     { key: "ot", label: "Overtime / 加班费", children: money(slip.overtimePay) },
+    { key: "bonus", label: "Bonus / 奖金", children: money(slip.bonus ?? 0) },
     { key: "allowances", label: "Allowances / 津贴", children: money(slip.allowances) },
     { key: "adminCommission", label: `Admin loan document commission (${slip.adminLoanClaimCount ?? 0}) / 行政贷款文件佣金`, children: money(slip.adminLoanCommission ?? 0) },
     { key: "unpaidDays", label: "Unpaid leave days / 无薪假天数", children: String(slip.unpaidLeaveDays) },

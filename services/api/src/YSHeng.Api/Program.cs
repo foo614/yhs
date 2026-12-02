@@ -110,6 +110,7 @@ if (workerEnabled)
 {
     builder.Services.AddHostedService<ReminderWorker>();
     builder.Services.AddHostedService<JohorPublicHolidayImportWorker>();
+    builder.Services.AddHostedService<HrAttendanceAutoCheckoutWorker>();
 }
 
 var app = builder.Build();
@@ -5508,7 +5509,52 @@ hr.MapGet("/reminders", async (AppDbContext db, HttpContext context) =>
         }
     }
 
+    var correctionPendingPolicy = Policy(HrAttendanceReminderType.ManualCorrectionPending, 24);
+    if (correctionPendingPolicy.IsEnabled && isHrManager)
+    {
+        var pendingCorrections = db.HrAttendanceCorrections.AsNoTracking().Where(item => item.Status == HrCorrectionStatus.Pending);
+        await foreach (var correction in pendingCorrections.AsAsyncEnumerable())
+            result.Add(new HrAttendanceReminderItem(correctionPendingPolicy.Type, correction.StaffUserId, $"Manual attendance correction needs review: {correction.AttendanceDate:yyyy-MM-dd}", correction.AttendanceDate));
+    }
+
+    var correctionDecisionPolicy = Policy(HrAttendanceReminderType.ManualCorrectionDecision, 24);
+    if (correctionDecisionPolicy.IsEnabled && !isHrManager)
+    {
+        var since = now.AddDays(-30);
+        var decisions = db.HrAttendanceCorrections.AsNoTracking().Where(item => item.StaffUserId == staffUserId && item.Status != HrCorrectionStatus.Pending && item.DecidedAt != null && item.DecidedAt >= since);
+        await foreach (var correction in decisions.AsAsyncEnumerable())
+        {
+            var status = correction.Status == HrCorrectionStatus.Approved ? "approved" : "rejected";
+            result.Add(new HrAttendanceReminderItem(correctionDecisionPolicy.Type, correction.StaffUserId, $"Manual attendance correction {status}: {correction.AttendanceDate:yyyy-MM-dd}", correction.AttendanceDate));
+        }
+    }
+
     return Results.Ok(result.OrderBy(item => item.DueDate).ThenBy(item => item.StaffUserId));
+});
+
+hr.MapGet("/notifications", async (AppDbContext db, HttpContext context) =>
+{
+    var staffUserId = StaffIdentity.CurrentUserId(context);
+    var notifications = await db.HrAttendanceNotifications.AsNoTracking()
+        .Where(item => item.StaffUserId == staffUserId && (item.ReadAt == null || item.CreatedAt >= DateTime.UtcNow.AddDays(-30)))
+        .OrderByDescending(item => item.CreatedAt)
+        .Take(50)
+        .Select(item => new HrAttendanceNotificationItem(item.Id, item.Type, item.AttendanceCorrectionId, item.Message, item.CreatedAt, item.ReadAt))
+        .ToListAsync();
+    return Results.Ok(notifications);
+});
+
+hr.MapPut("/notifications/{id:guid}/read", async (Guid id, AppDbContext db, HttpContext context) =>
+{
+    var staffUserId = StaffIdentity.CurrentUserId(context);
+    var notification = await db.HrAttendanceNotifications.FirstOrDefaultAsync(item => item.Id == id && item.StaffUserId == staffUserId);
+    if (notification is null) return Results.NotFound();
+    if (notification.ReadAt is null)
+    {
+        db.Entry(notification).CurrentValues.SetValues(notification with { ReadAt = DateTime.UtcNow });
+        await db.SaveChangesAsync();
+    }
+    return Results.Ok(new HrAttendanceNotificationItem(notification.Id, notification.Type, notification.AttendanceCorrectionId, notification.Message, notification.CreatedAt, notification.ReadAt));
 });
 
 hr.MapGet("/boss-calendar", async (DateOnly from, DateOnly to, AppDbContext db, UserManager<AppUser> userManager, HttpContext context) =>
@@ -5911,7 +5957,7 @@ hr.MapGet("/attendance-corrections", async (AppDbContext db, HttpContext context
     return Results.Ok(await query.OrderByDescending(item => item.RequestedAt).ToListAsync());
 });
 
-hr.MapPost("/attendance-corrections", async (HrCorrectionRequest request, AppDbContext db, HttpContext context) =>
+hr.MapPost("/attendance-corrections", async (HrCorrectionRequest request, AppDbContext db, UserManager<AppUser> userManager, HttpContext context) =>
 {
     var actor = StaffIdentity.CurrentUserId(context);
     var staffId = DepartmentAccess.IsHrManager(context.User) ? request.StaffUserId : actor;
@@ -5923,9 +5969,24 @@ hr.MapPost("/attendance-corrections", async (HrCorrectionRequest request, AppDbC
     var original = request.AttendanceRecordId is { } recordId ? await db.HrAttendanceRecords.FirstOrDefaultAsync(item => item.Id == recordId) : null;
     if (request.AttendanceRecordId is not null && (original is null || original.StaffUserId != staffId || original.AttendanceDate != request.AttendanceDate)) return Results.BadRequest(new ApiError("Select your attendance record for the chosen date."));
     if (await db.HrAttendanceCorrections.AnyAsync(item => item.StaffUserId == staffId && item.AttendanceDate == request.AttendanceDate && item.Status == HrCorrectionStatus.Pending)) return Results.Conflict(new ApiError("A correction for this date is already awaiting HR review."));
-    if (await db.HrAttendanceRecords.AnyAsync(item => item.StaffUserId == staffId && item.Id != request.AttendanceRecordId && item.CheckInAt < request.CheckOutAt && (item.CheckOutAt == null || item.CheckOutAt > request.CheckInAt))) return Results.Conflict(new ApiError("These times overlap another attendance session."));
+    var proposedEnd = request.CheckOutAt ?? HrAttendanceAutoCheckoutPolicy.LocalDayEndUtc(request.AttendanceDate);
+    var overlaps = await db.HrAttendanceRecords.AnyAsync(item => item.StaffUserId == staffId && item.Id != request.AttendanceRecordId && item.CheckInAt != null && item.CheckInAt < proposedEnd && (item.CheckOutAt == null || item.CheckOutAt > request.CheckInAt));
+    if (overlaps) return Results.Conflict(new ApiError("These times overlap another attendance session."));
     var correction = new HrAttendanceCorrection { AttendanceRecordId = original?.Id, StaffUserId = staffId, AttendanceDate = request.AttendanceDate, OriginalCheckInAt = original?.CheckInAt, OriginalCheckOutAt = original?.CheckOutAt, OriginalStatus = original?.Status, CheckInAt = request.CheckInAt, CheckOutAt = request.CheckOutAt, Reason = request.Reason.Trim(), RequestedBy = actor };
     db.HrAttendanceCorrections.Add(correction);
+    var hrRecipients = (await userManager.GetUsersInRoleAsync("HrSalary"))
+        .Concat(await userManager.GetUsersInRoleAsync("BossAdmin"))
+        .Where(user => user.Id != actor)
+        .GroupBy(user => user.Id)
+        .Select(group => group.First())
+        .ToArray();
+    db.HrAttendanceNotifications.AddRange(hrRecipients.Select(user => new HrAttendanceNotification
+    {
+        StaffUserId = user.Id,
+        Type = HrAttendanceReminderType.ManualCorrectionPending,
+        AttendanceCorrectionId = correction.Id,
+        Message = HrWorkflowRules.CorrectionPendingMessage(correction.AttendanceDate)
+    }));
     ApiAudit.Add(db, context.User, "hr.attendance.correctionRequested", nameof(HrAttendanceCorrection), correction.Id);
     await db.SaveChangesAsync();
     return Results.Ok(correction);
@@ -5945,12 +6006,21 @@ hr.MapPut("/attendance-corrections/{id:guid}/decision", async (Guid id, HrCorrec
         if (await HrWorkflowStore.HasLockedPayroll(db, item.StaffUserId, item.AttendanceDate)) return Results.Conflict(new ApiError("Payroll is under review or locked for this date."));
         var original = item.AttendanceRecordId is { } recordId ? await db.HrAttendanceRecords.FirstOrDefaultAsync(record => record.Id == recordId) : null;
         if (item.AttendanceRecordId is not null && (original is null || original.StaffUserId != item.StaffUserId || original.AttendanceDate != item.AttendanceDate || original.CheckInAt != item.OriginalCheckInAt || original.CheckOutAt != item.OriginalCheckOutAt || original.Status != item.OriginalStatus)) return Results.Conflict(new ApiError("Attendance changed since this request. Reject it and request a fresh correction."));
-        if (await db.HrAttendanceRecords.AnyAsync(record => record.StaffUserId == item.StaffUserId && record.Id != item.AttendanceRecordId && record.CheckInAt < item.CheckOutAt && (record.CheckOutAt == null || record.CheckOutAt > item.CheckInAt))) return Results.Conflict(new ApiError("These times overlap another attendance session."));
-        var corrected = (original ?? new HrAttendanceRecord { StaffUserId = item.StaffUserId, AttendanceDate = item.AttendanceDate }) with { CheckInAt = item.CheckInAt, CheckOutAt = item.CheckOutAt, Status = original?.Status == HrAttendanceStatus.Absent ? HrAttendanceStatus.Present : original?.Status ?? HrAttendanceStatus.Present, VerificationMethod = HrAttendanceVerificationMethod.Manual, Notes = item.Reason, EarlyCheckOutReason = original?.ScheduledEndAt > item.CheckOutAt ? item.Reason : null };
+        var proposedEnd = item.CheckOutAt ?? HrAttendanceAutoCheckoutPolicy.LocalDayEndUtc(item.AttendanceDate);
+        var overlaps = await db.HrAttendanceRecords.AnyAsync(record => record.StaffUserId == item.StaffUserId && record.Id != item.AttendanceRecordId && record.CheckInAt != null && record.CheckInAt < proposedEnd && (record.CheckOutAt == null || record.CheckOutAt > item.CheckInAt));
+        if (overlaps) return Results.Conflict(new ApiError("These times overlap another attendance session."));
+        var corrected = (original ?? new HrAttendanceRecord { StaffUserId = item.StaffUserId, AttendanceDate = item.AttendanceDate }) with { CheckInAt = item.CheckInAt, CheckOutAt = item.CheckOutAt, Status = original?.Status == HrAttendanceStatus.Absent ? HrAttendanceStatus.Present : original?.Status ?? HrAttendanceStatus.Present, VerificationMethod = HrAttendanceVerificationMethod.Manual, Notes = item.Reason, EarlyCheckOutReason = item.CheckOutAt is { } correctedEnd && original?.ScheduledEndAt > correctedEnd ? item.Reason : null };
         if (original is null) db.HrAttendanceRecords.Add(corrected); else db.Entry(original).CurrentValues.SetValues(corrected);
     }
     var saved = item with { Status = decision.Approve ? HrCorrectionStatus.Approved : HrCorrectionStatus.Rejected, DecidedBy = actor, DecidedAt = DateTime.UtcNow, DecisionNotes = decision.Notes };
     db.Entry(item).CurrentValues.SetValues(saved);
+    db.HrAttendanceNotifications.Add(new HrAttendanceNotification
+    {
+        StaffUserId = item.StaffUserId,
+        Type = HrAttendanceReminderType.ManualCorrectionDecision,
+        AttendanceCorrectionId = item.Id,
+        Message = HrWorkflowRules.CorrectionDecisionMessage(item.AttendanceDate, saved.Status)
+    });
     ApiAudit.Add(db, context.User, "hr.attendance.correctionDecided", nameof(HrAttendanceCorrection), item.Id);
     await db.SaveChangesAsync();
     return Results.Ok(saved);
@@ -6321,6 +6391,23 @@ hr.MapGet("/pay-periods/{id:guid}/preview", async (Guid id, AppDbContext db, Htt
     var period = await db.HrPayPeriods.AsNoTracking().FirstOrDefaultAsync(item => item.Id == id);
     if (period is null) return Results.NotFound();
     return Results.Ok(await HrWorkflowStore.BuildPreview(db, period));
+});
+
+hr.MapPut("/payslips/{id:guid}/bonus", async (Guid id, HrBonusInput input, AppDbContext db, HttpContext context) =>
+{
+    if (!DepartmentAccess.IsHrManager(context.User)) return Results.Forbid();
+    if (input.Amount < 0 || decimal.Round(input.Amount, 2) != input.Amount || input.Amount > 999999999.99m)
+        return Results.BadRequest(new ApiError("Enter a valid non-negative bonus amount to two decimal places."));
+    var slip = await db.HrPayslips.FirstOrDefaultAsync(item => item.Id == id);
+    if (slip is null) return Results.NotFound();
+    if (slip.Status != HrPayslipStatus.Draft || slip.Version != input.Version)
+        return Results.Conflict(new ApiError("Only the current draft can be edited. Refresh payroll."));
+    var saved = HrWorkflowRules.WithBonus(slip, input.Amount) with { Version = slip.Version + 1, PreparedBy = StaffIdentity.CurrentUserId(context),
+        StatutoryReference = input.Amount == slip.Bonus ? slip.StatutoryReference : null };
+    db.Entry(slip).CurrentValues.SetValues(saved);
+    ApiAudit.Add(db, context.User, "hr.payslip.bonusUpdated", nameof(HrPayslip), id);
+    await db.SaveChangesAsync();
+    return Results.Ok(saved);
 });
 
 hr.MapPut("/payslips/{id:guid}/statutory", async (Guid id, HrStatutoryInput input, AppDbContext db, HttpContext context) =>

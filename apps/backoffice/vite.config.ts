@@ -9,6 +9,7 @@ export default defineConfig({
         manualChunks(id) {
           if (!id.includes("node_modules")) return undefined;
           const normalizedId = id.replaceAll("\\", "/");
+          if (normalizedId.includes("/node_modules/exceljs/")) return "excel-export";
           if (id.includes("@ant-design/pro-components")) return "pro-components";
           if (normalizedId.includes("@ant-design/icons")) return "ant-icons";
           if (normalizedId.includes("@ant-design/cssinjs")) return "ant-cssinjs";

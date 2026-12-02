@@ -21,8 +21,9 @@ public sealed record HrLeaveAdjustmentRequest(string StaffUserId, HrLeaveAdjustm
 public sealed record HrAttendanceQrChallengeResponse(Guid Id, string Token, DateTime ExpiresAt);
 public sealed record HrAttendanceQrRedemptionRequest(string Token, HrAttendanceAction Action, bool ConfirmEarly = false, string? Reason = null);
 public sealed record HrCheckOutRequest(bool ConfirmEarly = false, string? Reason = null);
-public sealed record HrCorrectionRequest(Guid? AttendanceRecordId, string StaffUserId, DateOnly AttendanceDate, DateTime CheckInAt, DateTime CheckOutAt, string Reason);
+public sealed record HrCorrectionRequest(Guid? AttendanceRecordId, string StaffUserId, DateOnly AttendanceDate, DateTime CheckInAt, DateTime? CheckOutAt, string Reason);
 public sealed record HrCorrectionDecision(bool Approve, string? Notes);
+public sealed record HrBonusInput(int Version, decimal Amount);
 public sealed record HrStatutoryInput(int Version, decimal? EmployeeEpf, decimal? EmployerEpf, decimal? EmployeeSocso, decimal? EmployerSocso, decimal? EmployeeEis, decimal? EmployerEis, decimal? Pcb, string Reference);
 public sealed record HrPayrollDecision(int Version, string Action, string? Notes);
 public sealed record HrPayrollSelection(string StaffUserId, string Action, string PreviewToken);
@@ -78,6 +79,7 @@ public sealed record HrAvailabilityCalendarItem(
     string? Purpose);
 public sealed record HrAttendanceReminderPolicyRequest(bool IsEnabled, int LeadHours);
 public sealed record HrAttendanceReminderItem(HrAttendanceReminderType Type, string StaffUserId, string Message, DateOnly DueDate);
+public sealed record HrAttendanceNotificationItem(Guid Id, HrAttendanceReminderType Type, Guid? AttendanceCorrectionId, string Message, DateTime CreatedAt, DateTime? ReadAt);
 public sealed record PublicVehicleResponse(Guid Id, string PlateNumber, string Make, string Model, int Year, StockOwner StockOwner, VehicleStatus Status, decimal SellingPrice);
 public sealed record PublicVehicleDetailResponse(Guid Id, string PlateNumber, string Make, string Model, int Year, StockOwner StockOwner, VehicleStatus Status, decimal SellingPrice, string? DescriptionMarkdown);
 public sealed record PublicVehicleCatalogModelResponse(string Make, string Model);
@@ -5015,11 +5017,14 @@ public static class HrWorkflowRules
     public static bool CanReviewPayroll(ClaimsPrincipal user) => DepartmentAccess.IsHrManager(user) || user.IsInRole("Finance");
     public static bool IsLocked(HrPayslip slip) => slip.Status is HrPayslipStatus.PendingFinance or HrPayslipStatus.PendingBoss or HrPayslipStatus.Published;
     public static decimal StatutoryDeductions(HrPayslip slip) => (slip.EmployeeEpf ?? 0) + (slip.EmployeeSocso ?? 0) + (slip.EmployeeEis ?? 0) + (slip.Pcb ?? 0);
-    public static string? ValidateTimes(DateOnly date, DateTime start, DateTime end, DateTime now) =>
-        start.Kind != DateTimeKind.Utc || end.Kind != DateTimeKind.Utc ? "Use UTC timestamps for attendance times." :
+    public static string? ValidateTimes(DateOnly date, DateTime start, DateTime? end, DateTime now) =>
+        start.Kind != DateTimeKind.Utc || (end is not null && end.Value.Kind != DateTimeKind.Utc) ? "Use UTC timestamps for attendance times." :
         LocalDate(start) != date ? "The attendance date must match the Malaysian check-in date." :
-        end <= start || end - start > TimeSpan.FromHours(24) ? "End time must follow start time within 24 hours." :
-        end > now ? "Attendance cannot be recorded in the future." : null;
+        start > now || (end is not null && (end.Value <= start || end.Value - start > TimeSpan.FromHours(24))) ? "Attendance cannot be recorded in the future, and end time must follow start time within 24 hours." :
+        end is not null && end.Value > now ? "Attendance cannot be recorded in the future." : null;
+
+    public static string CorrectionPendingMessage(DateOnly date) => $"Manual attendance correction needs review: {date:yyyy-MM-dd}";
+    public static string CorrectionDecisionMessage(DateOnly date, HrCorrectionStatus status) => $"Manual attendance correction {(status == HrCorrectionStatus.Approved ? "approved" : "rejected")}: {date:yyyy-MM-dd}";
     public static string? ValidateEarlyCheckOut(HrAttendanceRecord record, DateTime now, HrCheckOutRequest? request) =>
         record.ScheduledEndAt > now && (request?.ConfirmEarly != true || string.IsNullOrWhiteSpace(request.Reason))
             ? "You are leaving before your scheduled finish. Confirm early check-out and enter a reason." : null;
@@ -5030,6 +5035,13 @@ public static class HrWorkflowRules
             return "Enter all seven statutory amounts to two decimal places, including an explicit zero where applicable.";
         return string.IsNullOrWhiteSpace(input.Reference) ? "Record the calculation source and payroll month, including a reason for any exemption." : null;
     }
+    public static HrPayslip WithBonus(HrPayslip slip, decimal amount) => slip with
+    {
+        Bonus = amount,
+        GrossPay = slip.GrossPay - slip.Bonus + amount,
+        NetPay = slip.NetPay - slip.Bonus + amount
+    };
+
     public static HrPayslip ApplyStatutory(HrPayslip slip, HrStatutoryInput input, string actor) => slip with
     {
         EmployeeEpf = input.EmployeeEpf, EmployerEpf = input.EmployerEpf,

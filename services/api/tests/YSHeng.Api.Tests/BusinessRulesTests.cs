@@ -797,6 +797,10 @@ public sealed class BusinessRulesTests
         Assert.NotNull(HrWorkflowRules.ValidateStatutory(input with { Reference = " " }));
         var slip = HrWorkflowRules.ApplyStatutory(new HrPayslip { GrossPay = 3000m, ManualDeductions = 20m, UnpaidLeaveDeduction = 100m, Version = 1 }, input, "hr");
         Assert.Equal(2504.35m, slip.NetPay);
+        var revised = HrWorkflowRules.WithBonus(HrWorkflowRules.WithBonus(slip, 100m), 125m);
+        Assert.Equal(3125m, revised.GrossPay);
+        Assert.Equal(2629.35m, revised.NetPay);
+        Assert.Equal(revised.NetPay, HrWorkflowRules.ApplyStatutory(revised, input, "hr").NetPay);
         Assert.Equal(390m, slip.EmployerEpf);
         Assert.Equal(2, slip.Version);
     }
@@ -854,6 +858,36 @@ public sealed class BusinessRulesTests
     }
 
     [Fact]
+    public void Hr_auto_checkout_uses_malaysia_2359_and_catches_up_after_restart()
+    {
+        var date = new DateOnly(2026, 12, 1);
+        var beforeMidnight = new DateTime(2026, 12, 1, 15, 58, 0, DateTimeKind.Utc);
+        var atMidnight = new DateTime(2026, 12, 1, 15, 59, 0, DateTimeKind.Utc);
+        var open = new HrAttendanceRecord
+        {
+            AttendanceDate = date,
+            CheckInAt = new DateTime(2026, 12, 1, 1, 0, 0, DateTimeKind.Utc)
+        };
+
+        Assert.False(HrAttendanceAutoCheckoutPolicy.ShouldAutoCheckout(open, beforeMidnight));
+        Assert.True(HrAttendanceAutoCheckoutPolicy.ShouldAutoCheckout(open, atMidnight));
+        Assert.Equal(new DateTime(2026, 12, 1, 15, 59, 0, DateTimeKind.Utc), HrAttendanceAutoCheckoutPolicy.AutoCheckoutAtUtc(open, atMidnight));
+        Assert.True(HrAttendanceAutoCheckoutPolicy.ShouldAutoCheckout(open, new DateTime(2026, 12, 2, 0, 1, 0, DateTimeKind.Utc)));
+        Assert.False(HrAttendanceAutoCheckoutPolicy.ShouldAutoCheckout(open with { CheckOutAt = atMidnight }, atMidnight));
+
+        var lastMinuteCheckIn = open with { CheckInAt = atMidnight };
+        Assert.True(HrAttendanceAutoCheckoutPolicy.ShouldAutoCheckout(lastMinuteCheckIn, atMidnight));
+        Assert.Equal(atMidnight, HrAttendanceAutoCheckoutPolicy.AutoCheckoutAtUtc(lastMinuteCheckIn, atMidnight));
+        var afterTargetCheckIn = open with { CheckInAt = atMidnight.AddSeconds(30) };
+        Assert.True(HrAttendanceAutoCheckoutPolicy.ShouldAutoCheckout(afterTargetCheckIn, atMidnight.AddSeconds(30)));
+        Assert.Equal(afterTargetCheckIn.CheckInAt, HrAttendanceAutoCheckoutPolicy.AutoCheckoutAtUtc(afterTargetCheckIn, atMidnight.AddSeconds(30)));
+
+        var applied = HrAttendanceAutoCheckoutPolicy.Apply(open with { VerificationMethod = HrAttendanceVerificationMethod.OfficeQr }, atMidnight);
+        Assert.Equal(HrAttendanceVerificationMethod.OfficeQr, applied.VerificationMethod);
+        Assert.Equal("System auto-checkout at 23:59 Malaysia time", applied.Notes);
+    }
+
+    [Fact]
     public void Hr_correction_times_use_Malaysian_date_and_reject_future_or_invalid_sessions()
     {
         var start = new DateTime(2026, 9, 19, 23, 0, 0, DateTimeKind.Utc);
@@ -864,6 +898,36 @@ public sealed class BusinessRulesTests
         Assert.NotNull(HrWorkflowRules.ValidateTimes(date, start, start.AddHours(-1), start.AddHours(9)));
         Assert.NotNull(HrWorkflowRules.ValidateTimes(date, start, start.AddHours(10), start.AddHours(9)));
         Assert.NotNull(HrWorkflowRules.ValidateTimes(date, start, start.AddHours(25), start.AddHours(26)));
+    }
+
+    [Fact]
+    public void Hr_correction_can_request_check_in_without_checkout_for_auto_checkout()
+    {
+        var start = new DateTime(2026, 9, 20, 1, 0, 0, DateTimeKind.Utc);
+        var date = new DateOnly(2026, 9, 20);
+        Assert.Null(HrWorkflowRules.ValidateTimes(date, start, null, start.AddHours(8)));
+        Assert.Equal("Manual attendance correction needs review: 2026-09-20", HrWorkflowRules.CorrectionPendingMessage(date));
+        Assert.Equal("Manual attendance correction approved: 2026-09-20", HrWorkflowRules.CorrectionDecisionMessage(date, HrCorrectionStatus.Approved));
+    }
+
+    [Fact]
+    public async Task Hr_attendance_notification_inbox_is_staff_scoped_and_readable()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var pending = new HrAttendanceNotification { StaffUserId = "hr", Type = HrAttendanceReminderType.ManualCorrectionPending, Message = "needs review" };
+        db.HrAttendanceNotifications.AddRange(pending, new HrAttendanceNotification { StaffUserId = "employee", Type = HrAttendanceReminderType.ManualCorrectionDecision, Message = "approved" });
+        await db.SaveChangesAsync();
+
+        var inbox = await db.HrAttendanceNotifications.Where(item => item.StaffUserId == "hr").ToListAsync();
+        var notification = Assert.Single(inbox);
+        Assert.Equal("needs review", notification.Message);
+        db.Entry(notification).CurrentValues.SetValues(notification with { ReadAt = DateTime.UtcNow });
+        await db.SaveChangesAsync();
+        Assert.NotNull((await db.HrAttendanceNotifications.SingleAsync(item => item.Id == pending.Id)).ReadAt);
+        Assert.Null((await db.HrAttendanceNotifications.SingleAsync(item => item.StaffUserId == "employee")).ReadAt);
     }
 
     [Fact]
