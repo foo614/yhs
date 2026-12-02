@@ -582,9 +582,12 @@ All HR endpoints require authenticated back-office access. Staff can access thei
 | `POST` | `/api/hr/pay-periods/{id}/generate-payslips` | HR/Admin prepare explicitly selected new payslips or explicitly recalculate editable ones from a current preview. Requires `selections`; never defaults to all staff. |
 | `GET` | `/api/hr/attendance/check-out-preview` | Own open session and scheduled finish; early-checkout indicator. |
 | `GET/PUT` | `/api/hr/work-schedules` | Staff see own dated schedules; HR/Admin set future shifts before attendance starts. Timestamps are UTC, attendance date is Malaysian. |
-| `GET/POST` | `/api/hr/attendance-corrections` | Self-scoped requests; HR/Admin may submit for staff. Actual check-in/out and reason required. Original times are snapshotted. |
+| `GET/POST` | `/api/hr/attendance-corrections` | Self-scoped requests; HR/Admin may submit for staff. Check-in and reason are required; check-out may be omitted and is closed by the Malaysia 23:59 worker. Original times are snapshotted. |
 | `PUT` | `/api/hr/attendance-corrections/{id}/decision` | Separate HR/Admin approves or rejects; rejection requires notes. Approval updates attendance atomically and refuses overlaps, stale originals and payroll locks. |
+| `GET` | `/api/hr/notifications` | Current staff member's persisted manual-attendance request and decision notifications from the last 30 days. |
+| `PUT` | `/api/hr/notifications/{id}/read` | Mark an owned HR attendance notification as read. |
 | `GET` | `/api/hr/pay-periods/{id}/preview` | HR/Admin read-only per-staff candidates with existing payslip, proposed draft, permitted action, blocking reason and preview token. |
+| `PUT` | `/api/hr/payslips/{id}/bonus` | HR/Admin replace the monthly bonus on a version-matched draft. Changed bonuses require reconfirming the statutory calculation reference. |
 | `PUT` | `/api/hr/payslips/{id}/statutory` | HR/Admin enter all seven monthly employee/employer EPF/SOCSO/EIS and PCB amounts, calculation reference and current version. Null is not zero. Drafts only. |
 | `PUT` | `/api/hr/payslips/{id}/decision` | Versioned `Submit`, `FinanceApprove`, `BossApprove`, `Return`. HR submits, a separate Finance reviewer approves, then a separate Boss/Admin publishes. Return requires a reason and clears approval. |
 

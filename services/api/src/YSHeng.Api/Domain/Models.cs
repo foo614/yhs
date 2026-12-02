@@ -43,7 +43,7 @@ public enum HrAttendanceAction { CheckIn, CheckOut }
 public enum HrLeaveType { AnnualLeave, MedicalLeave, EmergencyLeave, UnpaidLeave }
 public enum HrLeaveStatus { Pending, Approved, Rejected, Cancelled }
 public enum HrBusinessTripStatus { Pending, Approved, Rejected, Cancelled }
-public enum HrAttendanceReminderType { PendingApproval, UpcomingOutstation, MissingCheckOut }
+public enum HrAttendanceReminderType { PendingApproval, UpcomingOutstation, MissingCheckOut, ManualCorrectionPending, ManualCorrectionDecision }
 public enum HrPayslipStatus { Draft, Generated, PendingFinance, PendingBoss, Published }
 public enum HrEmploymentType { Monthly, Hourly }
 public enum HrMonthlyPayrollMethod { Legacy, Worker26, ClericalCalendar }
@@ -967,6 +967,17 @@ public sealed record HrAttendanceReminderPolicy
     public DateTime UpdatedAt { get; init; } = DateTime.UtcNow;
 }
 
+public sealed record HrAttendanceNotification
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public string StaffUserId { get; init; } = "";
+    public HrAttendanceReminderType Type { get; init; }
+    public Guid? AttendanceCorrectionId { get; init; }
+    public string Message { get; init; } = "";
+    public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
+    public DateTime? ReadAt { get; init; }
+}
+
 public sealed record HrAttendanceNetwork
 {
     public Guid Id { get; init; } = Guid.NewGuid();
@@ -1119,6 +1130,7 @@ public sealed record HrPayrollDayReview
 
 public sealed record HrPayslip
 {
+    public decimal Bonus { get; init; }
     public decimal AdminLoanCommission { get; init; }
     public int AdminLoanClaimCount { get; init; }
     public HrMonthlyPayrollMethod MonthlyPayrollMethod { get; init; }
@@ -1187,7 +1199,7 @@ public sealed record HrAttendanceCorrection
     public DateTime? OriginalCheckOutAt { get; init; }
     public HrAttendanceStatus? OriginalStatus { get; init; }
     public DateTime CheckInAt { get; init; }
-    public DateTime CheckOutAt { get; init; }
+    public DateTime? CheckOutAt { get; init; }
     public string Reason { get; init; } = "";
     public HrCorrectionStatus Status { get; init; }
     public string RequestedBy { get; init; } = "";

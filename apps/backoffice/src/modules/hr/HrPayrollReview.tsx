@@ -3,7 +3,7 @@ import { dialogWidths } from "../shared/dialogSizing";
 import { BusinessDialog } from "../shared/BusinessDialog";
 import { useEffect, useState } from "react";
 import { Alert, Button, Descriptions, Form, Input, InputNumber, Modal, Space, Tag, Typography } from "antd";
-import { decideHrPayroll, hrPayslipPdfUrl, humanizeApiError, saveHrStatutory } from "../../api";
+import { decideHrPayroll, hrPayslipPdfUrl, humanizeApiError, saveHrBonus, saveHrStatutory } from "../../api";
 import type { CurrentUser, HrPayPeriod, HrPayrollAction, HrPayslip, HrStatutoryInput } from "../../api";
 import { formatMoneyInput, parseMoneyInput } from "../../money";
 import { DocumentPreviewButton } from "../shared/DocumentPreviewButton";
@@ -40,6 +40,7 @@ function HrEarningsSummary({ slip }: { slip: HrPayslip }) {
     { key: "rate", label: slip.employmentType === "Hourly" ? "Hourly rate / 时薪" : "Daily salary / 日薪", children: amount(slip.employmentType === "Hourly" ? slip.hourlyRate : slip.dailySalary) },
     { key: "base", label: slip.employmentType === "Hourly" ? `Attendance (${slip.workedHours} hours)` : "Base salary", children: amount(slip.employmentType === "Hourly" ? slip.attendancePay : slip.baseSalary) },
     { key: "ot", label: "Overtime", children: amount(slip.overtimePay) },
+    { key: "bonus", label: "Bonus / 奖金", children: amount(slip.bonus ?? 0) },
     { key: "allowance", label: "Allowances", children: amount(slip.allowances) },
     ...((slip.adminLoanCommission ?? 0) > 0 ? [{ key: "adminCommission", label: `Admin loan document commission (${slip.adminLoanClaimCount ?? 0}) / 行政贷款文件佣金`, children: amount(slip.adminLoanCommission) }] : []),
     { key: "unpaidDays", label: "Unpaid leave days / 无薪假天数", children: slip.unpaidLeaveDays },
@@ -89,6 +90,11 @@ export function HrPayrollReview({ currentUser, slip, period, onClose, onChanged,
         {slip.status !== "Generated" && slip.status !== "Published" && <Typography.Text type="secondary">Draft or under review — not approved for payment. / 草稿或审批中，尚未批准支付。</Typography.Text>}
         {period && <Typography.Text type="secondary">{period.startDate} – {period.endDate}</Typography.Text>}
         <HrEarningsSummary slip={slip} />
+        {isHr && slip.status === "Draft" && <Form key={`${slip.id}-${slip.version}`} layout="inline" initialValues={{ bonus: slip.bonus ?? 0 }}
+          onFinish={({ bonus }) => void run(() => saveHrBonus(slip.id, slip.version ?? 0, bonus))}>
+          <Form.Item name="bonus" label="Monthly bonus (RM) / 本月奖金" rules={[{ required: true }]}><InputNumber min={0} precision={2} /></Form.Item>
+          <Button htmlType="submit" loading={busy}>Save bonus / 保存奖金</Button>
+        </Form>}
         <Typography.Text strong>Statutory amounts / 法定金额</Typography.Text>
         <HrStatutorySummary slip={slip} />
         <Typography.Paragraph type="secondary">{slip.statutoryReference || "No calculation reference recorded / 尚未记录计算依据"}</Typography.Paragraph>

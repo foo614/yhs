@@ -622,6 +622,18 @@ public static class SeedData
                 CONSTRAINT "PK_HrAttendanceReminderPolicies" PRIMARY KEY ("Id")
             );
 
+            CREATE TABLE IF NOT EXISTS "HrAttendanceNotifications" (
+                "Id" uuid NOT NULL,
+                "StaffUserId" text NOT NULL,
+                "Type" integer NOT NULL,
+                "AttendanceCorrectionId" uuid NULL,
+                "Message" text NOT NULL,
+                "CreatedAt" timestamp with time zone NOT NULL,
+                "ReadAt" timestamp with time zone NULL,
+                CONSTRAINT "PK_HrAttendanceNotifications" PRIMARY KEY ("Id")
+            );
+            CREATE INDEX IF NOT EXISTS "IX_HrAttendanceNotifications_StaffUserId_CreatedAt" ON "HrAttendanceNotifications" ("StaffUserId", "CreatedAt");
+
             CREATE TABLE IF NOT EXISTS "HrAttendanceNetworks" (
                 "Id" uuid NOT NULL,
                 "Label" text NOT NULL,
@@ -818,12 +830,14 @@ public static class SeedData
                 "RequestedAt" timestamp with time zone NOT NULL, "DecidedBy" text NULL,
                 "DecidedAt" timestamp with time zone NULL, "DecisionNotes" text NULL
             );
+            ALTER TABLE "HrAttendanceCorrections" ALTER COLUMN "CheckOutAt" DROP NOT NULL;
             CREATE INDEX IF NOT EXISTS "IX_HrAttendanceCorrections_StaffUserId_AttendanceDate" ON "HrAttendanceCorrections" ("StaffUserId", "AttendanceDate");
             ALTER TABLE "HrAttendanceRecords" ADD COLUMN IF NOT EXISTS "ScheduledEndAt" timestamp with time zone NULL;
             ALTER TABLE "HrAttendanceRecords" ADD COLUMN IF NOT EXISTS "EarlyCheckOutReason" text NULL;
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "EmployeeEpf" numeric NULL;
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "EmployerEpf" numeric NULL;
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "EmployeeSocso" numeric NULL;
+            ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "Bonus" numeric NOT NULL DEFAULT 0;
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "AdminLoanCommission" numeric NOT NULL DEFAULT 0;
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "AdminLoanClaimCount" integer NOT NULL DEFAULT 0;
             CREATE TABLE IF NOT EXISTS "HrLoanCommissionClaims" (

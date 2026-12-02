@@ -54,6 +54,7 @@ public static class HrPayslipPdfFactory
             Row(page, 56, 457, "Extra credited-day pay", payslip.WorkerExtraDayPay);
         if (payslip.AdminLoanCommission > 0)
             Row(page, 56, 437, $"Admin loan docs ({payslip.AdminLoanClaimCount})", payslip.AdminLoanCommission);
+        if (payslip.Bonus != 0) Row(page, 56, 417, "Bonus", payslip.Bonus);
         Row(page, 315, 517, payslip.MonthlyPayrollMethod == HrMonthlyPayrollMethod.Worker26 ? "Unpaid in day review" : "Unpaid leave", payslip.UnpaidLeaveDeduction);
         Row(page, 315, 497, "Manual deductions", payslip.ManualDeductions);
         Row(page, 315, 477, "Employee EPF", payslip.EmployeeEpf);
