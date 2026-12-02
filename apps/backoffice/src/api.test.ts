@@ -1976,6 +1976,15 @@ describe("backoffice api client", () => {
     vi.unstubAllGlobals();
   });
 
+  it("does not substitute fictional availability during a strict calendar load", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+    vi.stubGlobal("window", { location: { hostname: "localhost" } });
+
+    await expect(getHrBossCalendar("2026-08-01", "2026-08-31", { allowLocalFallback: false })).rejects.toThrow();
+
+    vi.unstubAllGlobals();
+  });
+
   it("updates workflow records with authenticated PUT requests", async () => {
     const fetchMock = mockFetch({ id: "updated" });
     const loan: LoanApplication = {

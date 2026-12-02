@@ -24,6 +24,8 @@ const fixtures = {
   "/api/deliveries/workboard": [{ id: "test-delivery", vehicleId: vehicle.id, plateNumber: vehicle.plateNumber, vehicleLabel: "2024 Toyota Corolla Cross Hybrid Premium", customerName: "Synthetic Customer With A Longer Display Name", picName: "Layout Test", status: "PreparingDocuments", stage: "ClearDocuments", stageLabel: "Clear documents", nextAction: "Check insurance and road tax documents", scheduledDate: "2026-09-20", deliveryType: "Standard", financeCleared: false, canRelease: false, terminal: false, missingCategories: ["Policy", "RoadTaxReceipt"], evidence: [], polishDone: true, tintedDone: true, washDone: true, documentsPrepared: false, inspectionDone: true, notificationSent: false, twoDayNoticeSent: false, insuranceHandled: false, roadTaxHandled: false, windscreenInsuranceHandled: false }],
   "/api/dashboard/summary": { totalStock: 1, pendingLoan: 1, outstandingPayment: 0, settlementDue: 0, repairCost: 1200, estimatedProfit: 16800, vehicleAging: 0, agingBuckets: [], topSupplier: "Synthetic supplier", salesPerformance: 0, stockStatusMix: [], stockOwnerMix: [], moneyRiskBreakdown: [], workflowBlockers: { byType: [], dueBuckets: [] }, salesFunnel: { stages: [], conversionRate: 0 }, topEnquiredVehicles: [], repairCostByVehicle: [], topSellingModels: [], leadTrend: [], leadsAwaitingFirstResponse: 1, repairWorkInProgress: [], realisedProfit: 0, monthlyProfitTrend: [], profitBreakdown: [], supplierSpendTop: [], totalSales: 0, actualProfit: 0, outstandingCollection: 0, settlementDueAmount: 0, refurbishment: { finalRepairSpend: 1200, vehicleCount: 1, averageSpendPerVehicle: 1200, workInProgressCount: 1, overdueWorkCount: 0, highestCostVehicles: [] } },
   "/api/hr/dashboard": { checkedInToday: 0, checkedOutToday: 0, openSessionsToday: 0, officeQrSessionsToday: 0, manualSessionsToday: 0, outstationSessionsToday: 0, pendingBusinessTripRequests: 0, activeOutstationToday: 0, upcomingApprovedTrips: 0 },
+  "/api/hr/notifications": [],
+  "/api/hr/broker-rest-day-reviews": [],
   "/api/hr/public-holidays": [
     { id: "holiday-1", stateCode: "JHR", year: 2026, date: "2026-09-16", name: "Hari Malaysia", isSubstitute: false, sourceTitle: "Cuti Umum Johor 2026", sourceUrl: "https://www.johor.gov.my/rakyat/cuti-umum-2", createdBy: "system", createdAt: "2026-01-01T00:00:00Z", updatedBy: "system", updatedAt: "2026-01-01T00:00:00Z" }
   ],
@@ -179,6 +181,10 @@ export async function runResponsiveWidth({ page, context, width, output, visualE
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   });
+  fixtures["/api/hr/boss-calendar"] = [
+    { staffUserId: "responsive-leave-a", staffName: "Synthetic Staff Alpha", date: browserToday, status: "Unavailable" },
+    { staffUserId: "responsive-leave-b", staffName: "Synthetic Staff Beta", date: browserToday, status: "Unavailable" }
+  ];
   fixtures["/api/operations-calendar"] = fixtures["/api/operations-calendar"].map(event => ({ ...event, startDate: browserToday, endDate: browserToday }));
   const attendancePeople = [
     { staffUserId: "responsive-test", staffDisplayName: "Layout Test With A Longer Staff Name", checkedIn: true, checkedOut: false, fullDayLeave: false, outstation: false, needsCheckInReview: false, firstCheckInAt: `${browserToday}T01:03:00Z`, verificationMethod: "OfficeQr" },
@@ -380,6 +386,11 @@ async function activateSection(label) {
   if (await picker.isVisible()) {
     await picker.click();
     const dropdown = page.locator(".responsiveSectionDropdown:visible");
+    await dropdown.locator(".ant-select-item-option").filter({ hasText: label }).click();
+    await dropdown.waitFor({ state: "hidden" });
+  } else if (await page.locator(".hrMobileSectionPicker .fullWidth").isVisible()) {
+    await page.locator(".hrMobileSectionPicker .fullWidth").click();
+    const dropdown = page.locator(".hrSectionOptions:visible");
     await dropdown.locator(".ant-select-item-option").filter({ hasText: label }).click();
     await dropdown.waitFor({ state: "hidden" });
   } else {
@@ -939,6 +950,23 @@ try {
           await confirmation.getByRole("button", { name: "Keep / 保留", exact: true }).click();
           await confirmation.waitFor({ state: "hidden" });
           if (visualEvidence) await page.locator(".ant-pro-card").filter({ has: page.getByText("Business Trip / Outstation Duty / 出差外勤", { exact: true }) }).first().screenshot({ path: `${output}/hr-trips-${width}.png` });
+          if ([360, 1440].includes(width)) {
+            await activateSection("Staff Calendar / 员工日历");
+            await page.getByText("Synthetic Staff Alpha", { exact: true }).filter({ visible: true }).waitFor();
+            const leaveCell = page.locator(".hrCalendarName").filter({ hasText: "Synthetic Staff Alpha" }).first().locator("xpath=ancestor::td");
+            await leaveCell.click();
+            const dayPanel = page.locator(".hrCalendarDayPanel").filter({ visible: true });
+            await expect(dayPanel).toContainText("Synthetic Staff Alpha");
+            await expect(dayPanel).toContainText("Synthetic Staff Beta");
+            await expect(dayPanel).not.toContainText("Unavailable");
+            await inspect("hr-calendar-selected-day", width);
+            const nextMonth = page.locator(".ant-picker-calendar-next-month-btn").filter({ visible: true });
+            if (await nextMonth.count()) {
+              await nextMonth.click();
+              await page.getByText("本月没有已批准的请假 / No approved leave this month", { exact: true }).waitFor();
+              await inspect("hr-calendar-empty-month", width);
+            }
+          }
         }
         if (route === "loans" && width <= 720) {
           const status = page.locator(".pageFilterMobileOnly .ant-select").first();
