@@ -43,7 +43,7 @@ public enum HrAttendanceAction { CheckIn, CheckOut }
 public enum HrLeaveType { AnnualLeave, MedicalLeave, EmergencyLeave, UnpaidLeave }
 public enum HrLeaveStatus { Pending, Approved, Rejected, Cancelled }
 public enum HrBusinessTripStatus { Pending, Approved, Rejected, Cancelled }
-public enum HrAttendanceReminderType { PendingApproval, UpcomingOutstation, MissingCheckOut, ManualCorrectionPending, ManualCorrectionDecision }
+public enum HrAttendanceReminderType { PendingApproval, UpcomingOutstation, MissingCheckOut, ManualCorrectionPending, ManualCorrectionDecision, BrokerShiftSwap }
 public enum HrPayslipStatus { Draft, Generated, PendingFinance, PendingBoss, Published }
 public enum HrEmploymentType { Monthly, Hourly }
 public enum HrMonthlyPayrollMethod { Legacy, Worker26, ClericalCalendar }
@@ -1185,6 +1185,25 @@ public sealed record HrWorkSchedule
     public DateOnly AttendanceDate { get; init; }
     public DateTime StartAt { get; init; }
     public DateTime EndAt { get; init; }
+}
+
+public enum HrBrokerSwapStatus { Pending, Accepted, Declined }
+
+public sealed record HrBrokerSwapRequest
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public string RequesterId { get; init; } = "";
+    public string RequesterName { get; init; } = "";
+    public Guid RequesterShiftId { get; init; }
+    public DateTime RequesterStartAt { get; init; }
+    public DateTime RequesterEndAt { get; init; }
+    public string PeerId { get; init; } = "";
+    public string PeerName { get; init; } = "";
+    public Guid PeerShiftId { get; init; }
+    public DateTime PeerStartAt { get; init; }
+    public DateTime PeerEndAt { get; init; }
+    public HrBrokerSwapStatus Status { get; init; }
+    public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
 }
 
 public sealed record HrWorkScheduleGenerationRequest

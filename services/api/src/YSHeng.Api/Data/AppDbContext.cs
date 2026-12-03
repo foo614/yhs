@@ -63,6 +63,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
     public DbSet<HrPayrollDayReview> HrPayrollDayReviews => Set<HrPayrollDayReview>();
     public DbSet<HrPayPeriod> HrPayPeriods => Set<HrPayPeriod>();
     public DbSet<HrPayslip> HrPayslips => Set<HrPayslip>();
+    public DbSet<HrBrokerSwapRequest> HrBrokerSwapRequests => Set<HrBrokerSwapRequest>();
     public DbSet<HrWorkSchedule> HrWorkSchedules => Set<HrWorkSchedule>();
     public DbSet<HrAttendanceCorrection> HrAttendanceCorrections => Set<HrAttendanceCorrection>();
     public DbSet<OcrJob> OcrJobs => Set<OcrJob>();

@@ -582,9 +582,14 @@ All HR endpoints require authenticated back-office access. Staff can access thei
 | `POST` | `/api/hr/pay-periods/{id}/generate-payslips` | HR/Admin prepare explicitly selected new payslips or explicitly recalculate editable ones from a current preview. Requires `selections`; never defaults to all staff. |
 | `GET` | `/api/hr/attendance/check-out-preview` | Own open session and scheduled finish; early-checkout indicator. |
 | `GET/PUT` | `/api/hr/work-schedules` | Staff see own dated schedules; HR/Admin set future shifts before attendance starts. Timestamps are UTC, attendance date is Malaysian. |
+| `POST` | `/api/hr/work-schedules/generate` | HR/Admin generate Broker shifts for an inclusive date range of up to 32 days. Targets two shifts per Broker per Monday–Sunday week and at least three Brokers per day. Returns dates with insufficient coverage in `uncoveredDates`. |
+| `POST` | `/api/hr/work-schedules/swap` | HR/Admin exchange two future shifts after schedule, attendance, and leave checks. |
+| `GET/POST` | `/api/hr/work-schedules/swaps` | Brokers see their sent and received requests. Submit `ownShiftId` and `peerShiftId` to request an exchange. |
+| `GET` | `/api/hr/work-schedules/swaps/options/{shiftId}` | Brokers see eligible peer shifts for their own future shift. |
+| `PUT` | `/api/hr/work-schedules/swaps/{id}/{accept}` | The receiving Broker accepts or declines using `true` or `false`. Acceptance revalidates the shifts and exchanges them atomically. Boss Admin receives an HR notification after acceptance. |
 | `GET/POST` | `/api/hr/attendance-corrections` | Self-scoped requests; HR/Admin may submit for staff. Check-in and reason are required; check-out may be omitted and is closed by the Malaysia 23:59 worker. Original times are snapshotted. |
 | `PUT` | `/api/hr/attendance-corrections/{id}/decision` | Separate HR/Admin approves or rejects; rejection requires notes. Approval updates attendance atomically and refuses overlaps, stale originals and payroll locks. |
-| `GET` | `/api/hr/notifications` | Current staff member's persisted manual-attendance request and decision notifications from the last 30 days. |
+| `GET` | `/api/hr/notifications` | Current staff member's attendance correction and Broker shift swap notifications from the last 30 days. |
 | `PUT` | `/api/hr/notifications/{id}/read` | Mark an owned HR attendance notification as read. |
 | `GET` | `/api/hr/pay-periods/{id}/preview` | HR/Admin read-only per-staff candidates with existing payslip, proposed draft, permitted action, blocking reason and preview token. |
 | `PUT` | `/api/hr/payslips/{id}/bonus` | HR/Admin replace the monthly bonus on a version-matched draft. Changed bonuses require reconfirming the statutory calculation reference. |
