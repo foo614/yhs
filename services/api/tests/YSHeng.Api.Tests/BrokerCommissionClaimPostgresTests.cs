@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Xunit;
 using YSHeng.Api.Data;
@@ -36,6 +37,7 @@ public sealed class BrokerCommissionClaimPostgresTests
             using var broker = await LoginAsync(app, "one@claims.example.test");
             using var other = await LoginAsync(app, "two@claims.example.test");
             using var finance = await LoginAsync(app, "finance@claims.example.test");
+            await CheckRosterSwapAsync(app, boss, broker, other, brokerId, otherId);
             await CheckGradeAsync(boss, broker, finance, other, brokerId, financeId, otherId);
             var vehicle = new Vehicle { PlateNumber = "TEST-CLAIM-1", Make = "Synthetic", Model = "Demo", Year = 2025, Status = VehicleStatus.Sold, SalesAgentUserId = brokerId, SellingPrice = 50_000 };
             var previouslyCreditedVehicle = vehicle with { Id = Guid.NewGuid(), PlateNumber = "TEST-CREDITED-OTHER" };
@@ -146,6 +148,61 @@ public sealed class BrokerCommissionClaimPostgresTests
             await using var drop = new NpgsqlCommand($"DROP DATABASE \"{dbName}\" WITH (FORCE)", adminConnection);
             await drop.ExecuteNonQueryAsync();
         }
+    }
+
+    private static async Task CheckRosterSwapAsync(ClaimFactory app, HttpClient boss, HttpClient first, HttpClient second, string firstId, string secondId)
+    {
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var date = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(3));
+        HrWorkSchedule Shift(string id, DateOnly day) => new()
+        {
+            StaffUserId = id, AttendanceDate = day,
+            StartAt = day.ToDateTime(new TimeOnly(1, 0), DateTimeKind.Utc),
+            EndAt = day.ToDateTime(new TimeOnly(10, 0), DateTimeKind.Utc)
+        };
+        var own = Shift(firstId, date);
+        var peer = Shift(secondId, date.AddDays(1));
+        var duplicate = Shift(firstId, peer.AttendanceDate);
+        db.AddRange(own, peer, duplicate);
+        await db.SaveChangesAsync();
+        const string swaps = "/api/hr/work-schedules/swaps";
+        const string notifications = "/api/hr/notifications";
+        var payload = new { ownShiftId = own.Id, peerShiftId = peer.Id };
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await boss.GetAsync(swaps)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await first.PostAsJsonAsync(swaps, payload)).StatusCode);
+        Assert.Empty((await first.GetFromJsonAsync<JsonElement[]>($"{swaps}/options/{own.Id}"))!);
+        db.Remove(duplicate);
+        await db.SaveChangesAsync();
+        var option = Assert.Single((await first.GetFromJsonAsync<JsonElement[]>($"{swaps}/options/{own.Id}"))!);
+        Assert.Equal(peer.Id, option.GetProperty("shiftId").GetGuid());
+        Assert.Equal(HttpStatusCode.NotFound, (await second.PostAsJsonAsync(swaps, payload)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await first.PostAsJsonAsync(swaps, payload)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await first.PostAsJsonAsync(swaps, payload)).StatusCode);
+        var pending = Assert.Single((await second.GetFromJsonAsync<JsonElement[]>(swaps))!);
+        Assert.True(pending.GetProperty("incoming").GetBoolean());
+        Assert.Equal("Pending", pending.GetProperty("status").GetString());
+        var id = pending.GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.NotFound, (await first.PutAsync($"{swaps}/{id}/true", null)).StatusCode);
+        Assert.Equal(firstId, (await db.HrWorkSchedules.AsNoTracking().SingleAsync(item => item.Id == own.Id)).StaffUserId);
+        Assert.DoesNotContain((await boss.GetFromJsonAsync<JsonElement[]>(notifications))!, item => item.GetProperty("type").GetString() == "BrokerShiftSwap");
+
+        var leave = new HrLeaveRequest { StaffUserId = firstId, Status = HrLeaveStatus.Approved, StartDate = peer.AttendanceDate, EndDate = peer.AttendanceDate };
+        db.Add(leave);
+        await db.SaveChangesAsync();
+        Assert.Equal(HttpStatusCode.Conflict, (await second.PutAsync($"{swaps}/{id}/true", null)).StatusCode);
+        Assert.Equal(firstId, (await db.HrWorkSchedules.AsNoTracking().SingleAsync(item => item.Id == own.Id)).StaffUserId);
+        db.Remove(leave);
+        await db.SaveChangesAsync();
+
+        var decisions = await Task.WhenAll(second.PutAsync($"{swaps}/{id}/true", null), second.PutAsync($"{swaps}/{id}/true", null));
+        Assert.Single(decisions, response => response.StatusCode == HttpStatusCode.NoContent);
+        Assert.Single(decisions, response => response.StatusCode == HttpStatusCode.Conflict);
+        foreach (var response in decisions) response.Dispose();
+        Assert.Equal(secondId, (await db.HrWorkSchedules.AsNoTracking().SingleAsync(item => item.Id == own.Id)).StaffUserId);
+        Assert.Equal(firstId, (await db.HrWorkSchedules.AsNoTracking().SingleAsync(item => item.Id == peer.Id)).StaffUserId);
+        Assert.Single((await boss.GetFromJsonAsync<JsonElement[]>(notifications))!, item => item.GetProperty("type").GetString() == "BrokerShiftSwap");
     }
 
     private const string TestPassword = "Synthetic-Claim-123!";
