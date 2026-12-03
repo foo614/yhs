@@ -50,6 +50,23 @@ fixtures["/api/vehicle-catalog/models"] = [
   { id: "catalog-hidden", make: "TOYOTA", model: "COROLLA CROSS HYBRID PREMIUM WITH A LONG MODEL LABEL", isActive: false },
   ...Array.from({ length: 9 }, (_, index) => ({ id: `catalog-${index}`, make: index ? "SYNTHETIC LONG MAKE NAME FOR RESPONSIVE REVIEW" : "HONDA", model: `SYNTHETIC MODEL ${index}`, isActive: true }))
 ];
+fixtures["/api/dashboard/facebook-reels"] = {
+  configured: true,
+  models: [
+    {
+      id: "catalog-reel-1", make: "Toyota", model: "Corolla Cross Hybrid Premium",
+      reelCount: 2, reportedCount: 1, lifetimePlays: 24380,
+      reels: [
+        { videoId: "123456", lifetimePlays: 24380, lastSuccessAt: "2026-12-01T00:00:00Z", lastAttemptAt: "2026-12-01T06:00:00Z", syncStatus: "AuthorizationFailed" },
+        { videoId: "123457", lifetimePlays: null, lastSuccessAt: null, lastAttemptAt: null, syncStatus: "Pending" }
+      ]
+    }
+  ]
+};
+fixtures["/api/facebook-reels/mapping-options"] = {
+  configured: true,
+  models: [{ id: "catalog-reel-1", make: "Toyota", model: "Corolla Cross Hybrid Premium" }]
+};
 const dashboardDate = "2026-09-01";
 fixtures["/api/operations-calendar"] = [
   { id: "test-delivery", kind: "Delivery", title: "TEST1234", vehicleYear: 2024, vehicleMake: "Toyota", vehicleModel: "Corolla Cross Hybrid Premium", startDate: dashboardDate, endDate: dashboardDate, time: "10:30", status: "PreparingDocuments", customerName: "Synthetic Customer With A Longer Display Name", customerContact: "0000000000", customerAccess: "Full" },
@@ -995,6 +1012,18 @@ try {
         if (route === "dashboard") {
           await verifyDashboardActionIdentity();
           await verifyDashboardClarity();
+          await page.getByRole("button", { name: "Toyota Corolla Cross Hybrid Premium", exact: true }).click();
+          const reelDetails = page.getByRole("dialog", { name: "Toyota Corolla Cross Hybrid Premium" });
+          await expect(reelDetails).toContainText("24,380 lifetime plays");
+          await expect(reelDetails).toContainText("Play count unavailable");
+          await expect(reelDetails).toContainText("Meta authorization failed");
+          await inspect("dashboard-reel-details", width);
+          await closeOverlay();
+          await page.getByRole("button", { name: "Map Facebook Reel / 关联短视频", exact: true }).click();
+          const reelMapping = page.getByRole("dialog", { name: "Map Facebook Reel / 关联短视频" });
+          await expect(reelMapping.getByRole("button", { name: "Save mapping" })).toBeEnabled();
+          await inspect("dashboard-reel-mapping", width);
+          await reelMapping.getByRole("button", { name: "Cancel" }).click();
           const snapshotActions = page.locator(".dashboardSnapshotActions");
           const refreshBox = await snapshotActions.getByRole("button", { name: "Refresh summary", exact: true }).boundingBox();
           const actionsBox = await snapshotActions.boundingBox();
