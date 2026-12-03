@@ -3,7 +3,7 @@ import { dialogWidths } from "../shared/dialogSizing";
 import { useEffect, useState } from "react";
 import { Alert, Button, Card, DatePicker, Form, Input, Modal, Select, Space, Tag, Typography } from "antd";
 import dayjs from "dayjs";
-import { createHrAttendanceCorrection, decideHrAttendanceCorrection, getHrAttendanceCorrections, getHrAttendanceNotifications, getHrWorkSchedules, humanizeApiError, markHrAttendanceNotificationRead, saveHrWorkSchedule } from "../../api";
+import { createHrAttendanceCorrection, decideHrAttendanceCorrection, generateHrWorkSchedules, getHrAttendanceCorrections, getHrAttendanceNotifications, getHrWorkSchedules, humanizeApiError, markHrAttendanceNotificationRead, saveHrWorkSchedule, swapHrWorkSchedules } from "../../api";
 import type { CurrentUser, HrAttendanceCorrection, HrAttendanceNotificationItem, HrAttendanceRecord, HrWorkSchedule, StaffUser } from "../../api";
 
 export const malaysiaDate = (date: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kuala_Lumpur", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
@@ -23,6 +23,8 @@ export function HrAttendanceWorkflow({ currentUser, staff, attendance, onChanged
   const [decision, setDecision] = useState<{ item: HrAttendanceCorrection; approve: boolean }>();
   const [form] = Form.useForm();
   const [scheduleForm] = Form.useForm();
+  const [rosterForm] = Form.useForm();
+  const [swapForm] = Form.useForm();
   const [decisionForm] = Form.useForm();
   const selectedStaff = Form.useWatch("staffUserId", form) as string | undefined;
   const selectedRecord = Form.useWatch("attendanceRecordId", form) as string | undefined;
@@ -59,6 +61,21 @@ export function HrAttendanceWorkflow({ currentUser, staff, attendance, onChanged
     </Card>
     <Card title={<>Work schedule / 工作时间表<FieldHelp label="Shift schedule guidance">HR sets each shift before it starts. An early check-out asks for confirmation and a reason; no automatic salary penalty is applied.</FieldHelp></>}>
 
+      {isHr && <Space direction="vertical" className="fullWidth" size={12}>
+        <Form form={rosterForm} layout="inline" onFinish={values => void run(async () => { const result = await generateHrWorkSchedules({ startDate: values.startDate.format("YYYY-MM-DD"), endDate: values.endDate.format("YYYY-MM-DD") }); rosterForm.resetFields(); window.dispatchEvent(new CustomEvent("ysh-hr-toast", { detail: `Generated ${result.created} Broker shifts / 已生成 ${result.created} 个经纪人班次` })); })}>
+          <Form.Item name="startDate" label="Roster from / 开始" rules={[{ required: true }]}><DatePicker format="YYYY-MM-DD" /></Form.Item>
+          <Form.Item name="endDate" label="to / 至" rules={[{ required: true }]}><DatePicker format="YYYY-MM-DD" /></Form.Item>
+          <Form.Item><Button type="primary" htmlType="submit" loading={busy}>Auto-generate Broker roster / 自动排经纪人班</Button></Form.Item>
+        </Form>
+        <Typography.Text type="secondary">Each day targets at least three Brokers. If a shift does not suit, swap it with another scheduled Broker or liaise with HR or Boss Admin. / 每天目标至少三位经纪人；如当天不适合，请与另一位已排班经纪人换班，或 liaise with HR or Boss Admin。</Typography.Text>
+        <Form form={swapForm} layout="inline" onFinish={values => void run(async () => { await swapHrWorkSchedules({ firstStaffUserId: values.firstStaffUserId, firstAttendanceDate: values.firstAttendanceDate.format("YYYY-MM-DD"), secondStaffUserId: values.secondStaffUserId, secondAttendanceDate: values.secondAttendanceDate.format("YYYY-MM-DD") }); swapForm.resetFields(); })}>
+          <Form.Item name="firstStaffUserId" label="From / 原班员工" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={staffOptions} style={{ minWidth: 180 }} /></Form.Item>
+          <Form.Item name="firstAttendanceDate" label="Date / 日期" rules={[{ required: true }]}><DatePicker format="YYYY-MM-DD" /></Form.Item>
+          <Form.Item name="secondStaffUserId" label="With / 交换员工" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={staffOptions} style={{ minWidth: 180 }} /></Form.Item>
+          <Form.Item name="secondAttendanceDate" label="Date / 日期" rules={[{ required: true }]}><DatePicker format="YYYY-MM-DD" /></Form.Item>
+          <Form.Item><Button htmlType="submit" loading={busy}>Request swap / 申请换班</Button></Form.Item>
+        </Form>
+      </Space>}
       {isHr && <Form form={scheduleForm} layout="vertical" className="formGrid" onFinish={values => void run(async () => { await saveHrWorkSchedule({ staffUserId: values.staffUserId, attendanceDate: values.startAt.format("YYYY-MM-DD"), startAt: malaysiaUtc(values.startAt), endAt: malaysiaUtc(values.endAt) }); scheduleForm.resetFields(); })}>
         <Form.Item name="staffUserId" label="Staff / 员工" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={staffOptions} /></Form.Item>
         <Form.Item name="startAt" label="Shift starts (Malaysia) / 上班时间" rules={[{ required: true }]}><DatePicker showTime format="DD/MM/YYYY HH:mm" className="fullWidth" /></Form.Item>

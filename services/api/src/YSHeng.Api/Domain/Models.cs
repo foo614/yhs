@@ -1187,6 +1187,20 @@ public sealed record HrWorkSchedule
     public DateTime EndAt { get; init; }
 }
 
+public sealed record HrWorkScheduleGenerationRequest
+{
+    public DateOnly StartDate { get; init; }
+    public DateOnly EndDate { get; init; }
+}
+
+public sealed record HrWorkScheduleSwapRequest
+{
+    public string FirstStaffUserId { get; init; } = "";
+    public DateOnly FirstAttendanceDate { get; init; }
+    public string SecondStaffUserId { get; init; } = "";
+    public DateOnly SecondAttendanceDate { get; init; }
+}
+
 public enum HrCorrectionStatus { Pending, Approved, Rejected }
 
 public sealed record HrAttendanceCorrection

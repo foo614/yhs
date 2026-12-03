@@ -4383,6 +4383,8 @@ function vehicleLookupFromVehicle(vehicle: Vehicle): VehicleLookup {
 export type HrCheckOutInput = { confirmEarly?: boolean; reason?: string };
 export type HrCheckOutPreview = { attendanceId: string; isEarly: boolean; scheduledEndAt?: string };
 export type HrWorkSchedule = { id: string; staffUserId: string; attendanceDate: string; startAt: string; endAt: string };
+export type HrWorkScheduleGenerationRequest = { startDate: string; endDate: string };
+export type HrWorkScheduleSwapRequest = { firstStaffUserId: string; firstAttendanceDate: string; secondStaffUserId: string; secondAttendanceDate: string };
 export type HrCorrectionRequest = { attendanceRecordId?: string; staffUserId: string; attendanceDate: string; checkInAt: string; checkOutAt?: string; reason: string };
 export type HrAttendanceCorrection = HrCorrectionRequest & { id: string; originalCheckInAt?: string; originalCheckOutAt?: string; status: "Pending" | "Approved" | "Rejected"; requestedBy: string; requestedAt: string; decidedBy?: string; decisionNotes?: string };
 export type HrAttendanceNotificationItem = { id: string; type: HrAttendanceReminderType; attendanceCorrectionId?: string; message: string; createdAt: string; readAt?: string };
@@ -4391,6 +4393,8 @@ export type HrPayrollAction = "Submit" | "FinanceApprove" | "BossApprove" | "Ret
 export const getHrCheckOutPreview = () => request<HrCheckOutPreview>("/api/hr/attendance/check-out-preview");
 export const getHrWorkSchedules = () => request<HrWorkSchedule[]>("/api/hr/work-schedules");
 export const saveHrWorkSchedule = (input: Omit<HrWorkSchedule, "id">) => request<HrWorkSchedule>("/api/hr/work-schedules", { method: "PUT", body: JSON.stringify(input) });
+export const generateHrWorkSchedules = (input: HrWorkScheduleGenerationRequest) => request<{ created: number; skipped: number; staffCount: number }>("/api/hr/work-schedules/generate", { method: "POST", body: JSON.stringify(input) });
+export const swapHrWorkSchedules = (input: HrWorkScheduleSwapRequest) => request<HrWorkSchedule[]>("/api/hr/work-schedules/swap", { method: "POST", body: JSON.stringify(input) });
 export const getHrAttendanceCorrections = () => request<HrAttendanceCorrection[]>("/api/hr/attendance-corrections");
 export const createHrAttendanceCorrection = (input: HrCorrectionRequest) => request<HrAttendanceCorrection>("/api/hr/attendance-corrections", { method: "POST", body: JSON.stringify(input) });
 export const decideHrAttendanceCorrection = (id: string, approve: boolean, notes?: string) => request<HrAttendanceCorrection>(`/api/hr/attendance-corrections/${id}/decision`, { method: "PUT", body: JSON.stringify({ approve, notes }) });

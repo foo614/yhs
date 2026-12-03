@@ -404,6 +404,20 @@ public static class DepartmentAccess
         IsHrManager(principal) || string.Equals(principal.FindFirstValue(ClaimTypes.NameIdentifier), staffUserId, StringComparison.Ordinal);
 }
 
+public static class HrRosterRules
+{
+    public static IReadOnlyList<string> SelectDailyBrokers(IReadOnlyList<string> brokerIds, IReadOnlyDictionary<string, int> assignmentCounts, int minimum = 3)
+    {
+        if (brokerIds.Count == 0) return [];
+        var target = Math.Min(minimum, brokerIds.Count);
+        return brokerIds
+            .OrderBy(id => assignmentCounts.GetValueOrDefault(id))
+            .ThenBy(id => id, StringComparer.Ordinal)
+            .Take(target)
+            .ToArray();
+    }
+}
+
 public static class DashboardAnalyticsPeriodRules
 {
     public static bool TryParse(string? from, string? to, out DashboardAnalyticsPeriod period, out string? error)

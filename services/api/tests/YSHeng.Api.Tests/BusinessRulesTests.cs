@@ -22,6 +22,26 @@ namespace YSHeng.Api.Tests;
 public sealed class BusinessRulesTests
 {
     [Fact]
+    public void HrRoster_SelectsThreeLeastScheduledBrokers()
+    {
+        var selected = HrRosterRules.SelectDailyBrokers(["broker-c", "broker-a", "broker-b", "broker-d"], new Dictionary<string, int>
+        {
+            ["broker-a"] = 2,
+            ["broker-b"] = 0,
+            ["broker-c"] = 1,
+            ["broker-d"] = 0
+        });
+
+        Assert.Equal(["broker-b", "broker-d", "broker-c"], selected);
+    }
+
+    [Fact]
+    public void HrRoster_DoesNotInventAShiftWhenThereAreNoBrokers()
+    {
+        Assert.Empty(HrRosterRules.SelectDailyBrokers([], new Dictionary<string, int>()));
+    }
+
+    [Fact]
     public void RepairReview_DoesNotCountLinkedReceiptAndRepairTwice()
     {
         var vehicle = new Vehicle { PlateNumber = "TEST123" };

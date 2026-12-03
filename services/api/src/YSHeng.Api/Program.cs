@@ -5879,6 +5879,71 @@ hr.MapPut("/work-schedules", async (HrWorkSchedule request, AppDbContext db, Htt
     return Results.Ok(saved);
 });
 
+hr.MapPost("/work-schedules/generate", async (HrWorkScheduleGenerationRequest request, AppDbContext db, UserManager<AppUser> userManager, HttpContext context) =>
+{
+    if (!DepartmentAccess.IsHrManager(context.User)) return Results.Forbid();
+    if (request.StartDate == default || request.EndDate == default || request.EndDate < request.StartDate || request.EndDate.DayNumber - request.StartDate.DayNumber > 31)
+        return Results.BadRequest(new ApiError("Choose a future roster range of up to 32 days."));
+    if (request.StartDate < HrWorkflowRules.LocalDate(DateTime.UtcNow))
+        return Results.BadRequest(new ApiError("The roster can only be generated from today onward."));
+
+    var users = await userManager.Users.Where(user => user.LockoutEnd == null || user.LockoutEnd <= DateTimeOffset.UtcNow).ToListAsync();
+    var brokers = new List<string>();
+    foreach (var user in users)
+        if ((await userManager.GetRolesAsync(user)).Contains("Sales", StringComparer.OrdinalIgnoreCase)) brokers.Add(user.Id);
+    if (brokers.Count == 0) return Results.BadRequest(new ApiError("No active Broker staff are available for this roster."));
+
+    var existing = await db.HrWorkSchedules.Where(item => item.AttendanceDate >= request.StartDate && item.AttendanceDate <= request.EndDate).ToListAsync();
+    var attendanceDates = await db.HrAttendanceRecords.Where(item => item.AttendanceDate >= request.StartDate && item.AttendanceDate <= request.EndDate).Select(item => new { item.StaffUserId, item.AttendanceDate }).ToListAsync();
+    var counts = brokers.ToDictionary(id => id, id => existing.Count(item => item.StaffUserId == id));
+    var created = 0;
+    var skipped = 0;
+    for (var date = request.StartDate; date <= request.EndDate; date = date.AddDays(1))
+    {
+        var existingForDate = existing.Where(item => item.AttendanceDate == date && brokers.Contains(item.StaffUserId)).ToList();
+        var needed = Math.Max(0, 3 - existingForDate.Count);
+        var available = brokers.Where(id => !existingForDate.Any(item => item.StaffUserId == id) && !attendanceDates.Any(item => item.StaffUserId == id && item.AttendanceDate == date)).ToArray();
+        var selected = HrRosterRules.SelectDailyBrokers(available, counts, needed);
+        foreach (var staffUserId in selected)
+        {
+            if (existingForDate.Any(item => item.StaffUserId == staffUserId) || attendanceDates.Any(item => item.StaffUserId == staffUserId && item.AttendanceDate == date)) { skipped++; continue; }
+            var malaysiaStart = date.ToDateTime(new TimeOnly(9, 0));
+            var malaysiaEnd = date.ToDateTime(new TimeOnly(18, 0));
+            var schedule = new HrWorkSchedule { StaffUserId = staffUserId, AttendanceDate = date, StartAt = DateTime.SpecifyKind(malaysiaStart.AddHours(-8), DateTimeKind.Utc), EndAt = DateTime.SpecifyKind(malaysiaEnd.AddHours(-8), DateTimeKind.Utc) };
+            db.HrWorkSchedules.Add(schedule);
+            existing.Add(schedule);
+            counts[staffUserId]++;
+            created++;
+        }
+    }
+    ApiAudit.Add(db, context.User, $"hr.schedule.generated start={request.StartDate} end={request.EndDate} created={created}", nameof(HrWorkSchedule), Guid.NewGuid());
+    await db.SaveChangesAsync();
+    return Results.Ok(new { created, skipped, staffCount = brokers.Count });
+});
+
+hr.MapPost("/work-schedules/swap", async (HrWorkScheduleSwapRequest request, AppDbContext db, HttpContext context) =>
+{
+    if (!DepartmentAccess.IsHrManager(context.User)) return Results.Forbid();
+    if (string.IsNullOrWhiteSpace(request.FirstStaffUserId) || string.IsNullOrWhiteSpace(request.SecondStaffUserId) || request.FirstStaffUserId == request.SecondStaffUserId)
+        return Results.BadRequest(new ApiError("Choose two different staff members for the swap."));
+    if (request.FirstAttendanceDate == request.SecondAttendanceDate)
+        return Results.BadRequest(new ApiError("Choose two different shift dates for the swap."));
+    if (request.FirstAttendanceDate < HrWorkflowRules.LocalDate(DateTime.UtcNow) || request.SecondAttendanceDate < HrWorkflowRules.LocalDate(DateTime.UtcNow))
+        return Results.BadRequest(new ApiError("Only future shifts can be swapped."));
+    var first = await db.HrWorkSchedules.FirstOrDefaultAsync(item => item.StaffUserId == request.FirstStaffUserId && item.AttendanceDate == request.FirstAttendanceDate);
+    var second = await db.HrWorkSchedules.FirstOrDefaultAsync(item => item.StaffUserId == request.SecondStaffUserId && item.AttendanceDate == request.SecondAttendanceDate);
+    if (first is null || second is null) return Results.NotFound(new ApiError("Both scheduled shifts must exist before they can be swapped."));
+    if (await db.HrAttendanceRecords.AnyAsync(item => (item.StaffUserId == first.StaffUserId && item.AttendanceDate == first.AttendanceDate) || (item.StaffUserId == second.StaffUserId && item.AttendanceDate == second.AttendanceDate)))
+        return Results.Conflict(new ApiError("A shift with attendance already recorded cannot be swapped."));
+    var firstUpdated = first with { StaffUserId = second.StaffUserId };
+    var secondUpdated = second with { StaffUserId = first.StaffUserId };
+    db.Entry(first).CurrentValues.SetValues(firstUpdated);
+    db.Entry(second).CurrentValues.SetValues(secondUpdated);
+    ApiAudit.Add(db, context.User, $"hr.schedule.swapped first={first.Id} second={second.Id}", nameof(HrWorkSchedule), first.Id);
+    await db.SaveChangesAsync();
+    return Results.Ok(new[] { firstUpdated, secondUpdated });
+});
+
 hr.MapGet("/public-holidays", async (int? year, AppDbContext db) =>
 {
     var selectedYear = year is >= 2000 and <= 2100 ? year.Value : HrBusinessClock.Today().Year;
