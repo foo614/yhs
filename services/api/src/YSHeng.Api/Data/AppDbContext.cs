@@ -40,6 +40,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
     public DbSet<PaymentRecord> PaymentRecords => Set<PaymentRecord>();
     public DbSet<FinanceInvoice> FinanceInvoices => Set<FinanceInvoice>();
     public DbSet<CollectionTransaction> CollectionTransactions => Set<CollectionTransaction>();
+    public DbSet<TradeInAllocation> TradeInAllocations => Set<TradeInAllocation>();
     public DbSet<SettlementReminder> SettlementReminders => Set<SettlementReminder>();
     public DbSet<DailySpend> DailySpends => Set<DailySpend>();
     public DbSet<BrokerCommission> BrokerCommissions => Set<BrokerCommission>();
@@ -237,6 +238,15 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
             .IsUnique();
         builder.Entity<CollectionTransaction>().HasIndex(collection => new { collection.Status, collection.ReceivedDate });
         builder.Entity<CollectionTransaction>().HasIndex(collection => collection.Reference);
+        builder.Entity<CollectionTransaction>().HasIndex(collection => collection.TradeInVehicleId)
+            .HasFilter("\"TradeInVehicleId\" IS NOT NULL");
+        builder.Entity<TradeInAllocation>().HasOne<CollectionTransaction>().WithOne(collection => collection.TradeInAllocation)
+            .HasForeignKey<TradeInAllocation>(allocation => allocation.CollectionTransactionId).OnDelete(DeleteBehavior.Restrict);
+        builder.Entity<TradeInAllocation>().HasOne<PurchaseInvoice>().WithMany()
+            .HasForeignKey(allocation => allocation.PurchaseInvoiceId).OnDelete(DeleteBehavior.Restrict);
+        builder.Entity<TradeInAllocation>().HasOne<FinanceInvoice>().WithMany()
+            .HasForeignKey(allocation => allocation.FinanceInvoiceId).OnDelete(DeleteBehavior.Restrict);
+        builder.Entity<TradeInAllocation>().HasIndex(allocation => allocation.TradeInVehicleId);
         builder.Entity<CollectionTransaction>()
             .HasIndex(collection => new { collection.Method, collection.NormalizedReference })
             .HasDatabaseName("UX_CollectionTransactions_ActiveMethod_NormalizedReference")

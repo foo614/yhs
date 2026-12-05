@@ -32,6 +32,7 @@ import {
   updateBrokerCommissionMetadata,
   createCashHandover,
   createCollection,
+  getTradeInCreditOptions,
   createFinanceSale,
   createDailySpend,
   createDebtRecovery,
@@ -39,6 +40,7 @@ import {
   createOwner,
   createPayment,
   createPaymentVoucher,
+  classifyVoucherSellerPayment,
   createPurchaseInvoice,
   createPurchaseInvoiceRevision,
   createRepair,
@@ -750,6 +752,47 @@ describe("backoffice api client", () => {
     expect(fetchMock).toHaveBeenNthCalledWith(5, "http://localhost:5000/api/collection-transactions/collection-1/financing-status", expect.objectContaining({ method: "POST", credentials: "include", body: JSON.stringify({ status: "Approved" }) }));
     expect(fetchMock).toHaveBeenNthCalledWith(6, "http://localhost:5000/api/collection-transactions/collection-1/reconcile", expect.objectContaining({ method: "POST", credentials: "include" }));
     expect(fetchMock).toHaveBeenNthCalledWith(7, "http://localhost:5000/api/collection-transactions/collection-1/reverse", expect.objectContaining({ method: "POST", credentials: "include", body: JSON.stringify({ reason: "Bank transfer returned" }) }));
+  });
+
+  it("loads authenticated trade-in options and sends the selected vehicle and separate invoice books", async () => {
+    const options = [{
+      tradeInVehicleId: "old-car",
+      plateNumber: "ABC123",
+      purchaseInvoiceId: "purchase-1",
+      purchaseInvoiceNumber: "PI-1",
+      sellerPayableAmount: 7000,
+      availableAmount: 5000
+    }];
+    const fetchMock = mockFetch(options);
+    await expect(getTradeInCreditOptions("payment-v2")).resolves.toEqual(options);
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:5000/api/payments/payment-v2/trade-in-options", expect.objectContaining({ credentials: "include" }));
+
+    const credit = {
+      idempotencyKey: "offset-1",
+      method: "TradeInCredit" as const,
+      amount: 5000,
+      tradeInVehicleId: "old-car",
+      salesAccountingBook: "YSHengAuto" as const,
+      purchaseAccountingBook: "YSHengAuto" as const,
+      financingStatus: "NotApplicable" as const,
+      reference: "AG-10",
+      receivedDate: "2026-12-06"
+    };
+    await createCollection("payment-v2", credit);
+    expect(fetchMock).toHaveBeenLastCalledWith("http://localhost:5000/api/payments/payment-v2/collections", expect.objectContaining({ method: "POST", credentials: "include", body: JSON.stringify(credit) }));
+  });
+
+  it("posts a historical voucher classification without resubmitting the approved financial fields", async () => {
+    const input = { paysVehicleSeller: false, reason: "Transport invoice confirms this was a towing expense." };
+    const voucher = { id: "voucher-1", status: "Paid", paysVehicleSeller: false, sellerClassificationReason: input.reason };
+    const fetchMock = mockFetch(voucher);
+
+    await expect(classifyVoucherSellerPayment(voucher.id, input)).resolves.toEqual(voucher);
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:5000/api/payment-vouchers/voucher-1/classify-seller-payment", expect.objectContaining({
+      method: "POST",
+      credentials: "include",
+      body: JSON.stringify(input)
+    }));
   });
 
   it("builds the protected collection official receipt URL", () => {

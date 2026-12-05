@@ -51,6 +51,7 @@ import {
   financeInvoiceContentUrl,
   getProtectedFileContent,
   getDeliveryAccountingCharges,
+  getTradeInCreditOptions,
   getDeliveryInvoiceUpdateRequests,
   getPurchaseInvoicesStrict,
   approveBrokerCommission,
@@ -81,6 +82,7 @@ import {
   type DocumentUploadOwner,
   type FinanceSaleInput,
   type FinancingStatus,
+  type InspectionCompany,
   type LoanApplication,
   type Owner,
   type PaymentRecord,
@@ -92,6 +94,7 @@ import {
   type SettlementStatusInput,
   type SettlementReminder,
   type StaffUser,
+  type TradeInCreditOption,
   type VehicleDocument,
   type VehicleLookup
 } from "../../api";
@@ -452,6 +455,7 @@ export function FinancePage({
   onUpdatePaymentVoucher,
   onApprovePaymentVoucher,
   onMarkPaymentVoucherPaid,
+  onClassifyVoucherSellerPayment,
   onExportPayments,
   onExportAutoCount,
   onUploadDocument,
@@ -514,6 +518,7 @@ export function FinancePage({
   onCreatePaymentVoucher: (voucher: PaymentVoucher) => void;
   onUpdatePaymentVoucher: (voucher: PaymentVoucher) => void;
   onApprovePaymentVoucher: (voucherId: string) => Promise<void>;
+  onClassifyVoucherSellerPayment: (voucherId: string, input: { paysVehicleSeller: boolean; reason: string }) => Promise<void>;
   onMarkPaymentVoucherPaid: (voucherId: string, evidenceReference: string) => Promise<void>;
   onExportPayments: () => Promise<string>;
   onExportAutoCount: (from?: string, to?: string) => Promise<Blob>;
@@ -628,6 +633,10 @@ export function FinancePage({
   const selectedEditPayment = payments.find((payment) => payment.id === editPaymentId) ?? payments[0];
   const selectedCollectionPayment = payments.find((payment) => payment.id === collectionPaymentId);
   const selectedV2DetailsPayment = payments.find((payment) => payment.id === v2DetailsPaymentId);
+  const reverseCollectionRecord = reverseCollectionId
+    ? payments.flatMap((payment) => payment.collections ?? []).find((collection) => collection.id === reverseCollectionId)
+    : undefined;
+  const cancelTradeInDraft = reverseCollectionRecord?.method === "TradeInCredit" && reverseCollectionRecord.status === "Pending";
   const selectedEditDailySpend = dailySpends.find((spend) => spend.id === editDailySpendId) ?? dailySpends[0];
   const legacyBrokerCommissions = useMemo(() => brokerCommissions.filter((commission) => !commission.approvalStatus), [brokerCommissions]);
   const selectedEditBrokerCommission = brokerCommissions.find((commission) => commission.id === editBrokerCommissionId);
@@ -638,6 +647,10 @@ export function FinancePage({
     paymentForDebtRecovery(collectionDebt, paymentsById)?.id !== selectedCollectionPayment.id ||
     !canAddDebtRecoveryPayment(collectionDebt, selectedCollectionPayment) || registerBlocked("debtRecoveries")));
   const selectedEditPaymentVoucher = paymentVouchers.find((voucher) => voucher.id === editPaymentVoucherId) ?? paymentVouchers[0];
+  const [classifyVoucherId, setClassifyVoucherId] = useState<string>();
+  const selectedClassifyVoucher = classifyVoucherId ? paymentVouchers.find((voucher) => voucher.id === classifyVoucherId) : undefined;
+  const canClassifyVoucher = (voucher: PaymentVoucher) => canApproveManagementReview && Boolean(voucher.vehicleId) &&
+    voucher.paysVehicleSeller == null && (voucher.status === "Approved" || voucher.status === "Paid");
   const selectedPurchaseInvoiceDetails = purchaseInvoices.find((invoice) => invoice.id === purchaseInvoiceDetailsId);
   const dashboardToday = singaporeTodayIsoDate();
   const dashboardFocusActive = Boolean(dashboardFocus.vehicleId || dashboardFocus.attention);
@@ -650,6 +663,42 @@ export function FinancePage({
   const invoiceAdvancePaidOnBehalf = Form.useWatch("advancePaidOnBehalfAmount", prepareInvoiceForm) ?? 0;
   const invoiceAgreedTotal = Form.useWatch("nettPrice", prepareInvoiceForm);
   const selectedCollectionMethod = Form.useWatch("method", collectionForm);
+  const tradeInVehicleId = Form.useWatch("tradeInVehicleId", collectionForm);
+  const collectionAmount = Form.useWatch("amount", collectionForm);
+  const salesAccountingBook = Form.useWatch("salesAccountingBook", collectionForm);
+  const purchaseAccountingBook = Form.useWatch("purchaseAccountingBook", collectionForm);
+  const tradeInPaymentId = selectedCollectionMethod === "TradeInCredit" ? collectionPaymentId : undefined;
+  const [tradeInReloadKey, setTradeInReloadKey] = useState(0);
+  const [tradeInLoad, setTradeInLoad] = useState<{
+    paymentId: string;
+    reloadKey: number;
+    options?: TradeInCreditOption[];
+    error?: string;
+  }>();
+  const currentTradeInLoad = tradeInLoad?.paymentId === tradeInPaymentId && tradeInLoad?.reloadKey === tradeInReloadKey ? tradeInLoad : undefined;
+  const tradeInOptions = currentTradeInLoad?.options;
+  const selectedTradeIn = tradeInOptions?.find((option) => option.tradeInVehicleId === tradeInVehicleId);
+  const availableCollectionAmount = selectedCollectionPayment?.availableToAllocate ?? selectedCollectionPayment?.balanceAmount ?? selectedCollectionPayment?.nettPrice ?? 0;
+
+  useEffect(() => {
+    if (!tradeInPaymentId) {
+      setTradeInLoad(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    void getTradeInCreditOptions(tradeInPaymentId, controller.signal)
+      .then((options) => {
+        if (!controller.signal.aborted) setTradeInLoad({ paymentId: tradeInPaymentId, reloadKey: tradeInReloadKey, options });
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setTradeInLoad({
+          paymentId: tradeInPaymentId,
+          reloadKey: tradeInReloadKey,
+          error: humanizeApiError(error, "Unable to load eligible trade-in vehicles. / 无法加载符合条件的置换车辆。")
+        });
+      });
+    return () => controller.abort();
+  }, [tradeInPaymentId, tradeInReloadKey]);
   const invoiceCalculatedTotal = calculateFinanceNettPrice({
     salesPrice: Number(invoiceSalesPrice),
     interestAdditionalCharges: Number(invoiceAdditionalCharges),
@@ -1020,6 +1069,7 @@ export function FinancePage({
     collectionForm.setFieldsValue({
       amount: debtId ? undefined : payment.availableToAllocate ?? payment.balanceAmount ?? payment.nettPrice,
       method: "BankTransfer",
+      tradeInVehicleId: undefined,
       financingStatus: "NotApplicable",
       receivedDate: debtId ? undefined : dayjs(),
       reference: undefined,
@@ -1040,12 +1090,18 @@ export function FinancePage({
       idempotencyKey: collectionIdempotencyKey,
       amount: Number(values.amount ?? 0),
       method: values.method,
+      ...(values.method === "TradeInCredit" ? {
+        tradeInVehicleId: values.tradeInVehicleId,
+        salesAccountingBook: values.salesAccountingBook,
+        purchaseAccountingBook: values.purchaseAccountingBook
+      } : {}),
       financingStatus: values.method === "BankDisbursement" ? values.financingStatus : "NotApplicable",
       reference: values.reference?.trim() || undefined,
       receivedDate: values.receivedDate?.format("YYYY-MM-DD") ?? "",
       notes: values.notes?.trim() || undefined
     };
-    const blockReason = collectionCreateBlockReason(selectedCollectionPayment, input);
+    const matchingTradeIn = tradeInOptions?.find((option) => option.tradeInVehicleId === input.tradeInVehicleId);
+    const blockReason = collectionCreateBlockReason(selectedCollectionPayment, input, matchingTradeIn);
     if (blockReason) {
       message.warning(blockReason);
       return;
@@ -1063,6 +1119,25 @@ export function FinancePage({
       }
     };
     const balance = selectedCollectionPayment.balanceAmount ?? selectedCollectionPayment.nettPrice;
+    if (matchingTradeIn && input.method === "TradeInCredit") {
+      Modal.confirm({
+        centered: true,
+        width: dialogWidths.compact,
+        rootClassName: "financeOverlay",
+        title: "Add trade-in credit? / 确认添加置换抵扣？",
+        content: <Space orientation="vertical">
+          <Typography.Text>{matchingTradeIn.plateNumber} · {matchingTradeIn.purchaseInvoiceNumber} · {formatMoney(input.amount)}</Typography.Text>
+          <Typography.Text>Sales / 销售 · {tradeInBookLabel(input.salesAccountingBook)}</Typography.Text>
+          <Typography.Text>Purchase / 收车 · {tradeInBookLabel(input.purchaseAccountingBook)}</Typography.Text>
+          {input.salesAccountingBook !== input.purchaseAccountingBook && <Tag color="blue">Cross-company offset / 跨公司抵扣</Tag>}
+          <Typography.Text>Attach the trade-in agreement or signed offset evidence before posting. / 入账前请上传置换协议或已签署的抵扣凭证。</Typography.Text>
+        </Space>,
+        okText: "Add credit / 添加抵扣",
+        cancelText: "Check again / 再检查",
+        onOk: save
+      });
+      return;
+    }
     if (input.amount === balance) {
       Modal.confirm({
         centered: true,
@@ -1113,6 +1188,7 @@ export function FinancePage({
   const reconcileV2Collection = async (collection: CollectionTransaction) => {
     try {
       await runV2Mutation(`reconcile-${collection.id}`, () => onReconcileCollection(collection.id));
+      if (collection.method === "TradeInCredit") void reloadPurchaseInvoices();
     } catch {
       // The app-level mutation handler already surfaces the server validation message.
     }
@@ -1179,14 +1255,26 @@ export function FinancePage({
       {(payment.collections?.length ?? 0) === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No payments added yet." /> : payment.collections?.map((collection) => {
         const bankDisbursement = collection.method === "BankDisbursement";
         const physicalCash = collection.method === "Cash";
+        const tradeIn = collection.method === "TradeInCredit" && Boolean(collection.tradeInVehicleId || collection.tradeInAllocation);
+        const tradeInPlate = collection.tradeInAllocation?.tradeInPlateNumber ?? collection.tradeInPlateNumber ??
+          vehicles.find((vehicle) => vehicle.id === collection.tradeInVehicleId)?.plateNumber;
+        const postedTradeIn = collection.tradeInAllocation;
+        const legacyUnlinkedTradeIn = collection.method === "TradeInCredit" && !tradeIn && collection.status === "Pending";
+        const saleBook = postedTradeIn?.salesAccountingBook ?? collection.salesAccountingBook;
+        const purchaseBook = postedTradeIn?.purchaseAccountingBook ?? collection.purchaseAccountingBook;
         const evidence = paymentCollectionEvidence(paymentDocuments, payment.id, collection.id);
         const hasEvidence = evidence.length > 0;
         const evidenceUnavailable = selectedPayment?.id !== payment.id || paymentDocumentsLoading || Boolean(paymentDocumentsLoadError);
-        const canReconcile = !paymentLoadError && !paymentRefreshing && collection.status === "Pending" && !evidenceUnavailable && hasEvidence && (!bankDisbursement || collection.financingStatus === "Disbursed");
+        const canReconcile = !legacyUnlinkedTradeIn && !paymentLoadError && !paymentRefreshing && collection.status === "Pending" && !evidenceUnavailable && hasEvidence && (!bankDisbursement || collection.financingStatus === "Disbursed");
         return <article className="financeCollectionItem" key={collection.id}>
-          <div><strong>{formatMoney(collection.amount)}</strong><Tag color={collection.status === "Reconciled" ? "green" : collection.status === "Reversed" ? "red" : "gold"}>{collectionStatusLabel(collection.status)}</Tag></div>
+          <div><strong>{formatMoney(collection.amount)}</strong><Tag color={collection.status === "Reconciled" ? "green" : collection.status === "Reversed" ? "red" : "gold"}>{tradeIn ? ({ Pending: "Awaiting posting / 待入账", Reconciled: "Posted / 已入账", Reversed: "Reversed / 已冲销" }[collection.status]) : collectionStatusLabel(collection.status)}</Tag></div>
           <dl>
             <div><dt>Method</dt><dd>{collectionMethodLabel(collection.method)}</dd></div>
+            {tradeInPlate && <div><dt>Trade-in vehicle / 置换车辆</dt><dd>{tradeInPlate}</dd></div>}
+            {postedTradeIn && <div><dt>Trade-in purchase invoice / 置换收车发票</dt><dd>{postedTradeIn.purchaseInvoiceNumber}</dd></div>}
+            {saleBook && <div><dt>Sales invoice book / 销售发票账套</dt><dd>{tradeInBookLabel(saleBook)}</dd></div>}
+            {purchaseBook && <div><dt>Purchase invoice book / 收车发票账套</dt><dd>{tradeInBookLabel(purchaseBook)}</dd></div>}
+            {saleBook && purchaseBook && saleBook !== purchaseBook && <div><dt>Offset type / 抵扣类型</dt><dd>Cross-company / 跨公司</dd></div>}
             <div><dt>Received date</dt><dd>{collection.receivedDate}</dd></div>
             <div><dt>Recorded at</dt><dd>{financeHistoryDateTime(collection.createdAt)}</dd></div>
             <div><dt>Reference</dt><dd>{collection.reference || "-"}</dd></div>
@@ -1197,11 +1285,12 @@ export function FinancePage({
             {collection.reversedAt && <div><dt>Reversed at</dt><dd>{financeHistoryDateTime(collection.reversedAt)}</dd></div>}
             {collection.reversedBy && <div><dt>Reversed by</dt><dd>{financeRequesterLabel(collection.reversedBy, currentUser?.id)}</dd></div>}
           </dl>
+          {legacyUnlinkedTradeIn && <Alert type="warning" showIcon title="Legacy trade-in draft without a linked vehicle. Reverse it and enter a new credit. / 此旧置换草稿未关联车辆，请撤销后重新录入。" />}
           {collection.notes && <Typography.Paragraph type="secondary">{collection.notes}</Typography.Paragraph>}
           {collection.reversalReason && <Alert type="warning" showIcon message={`Reversed: ${collection.reversalReason}`} />}
           {physicalCash ? <Alert type="info" showIcon message="Physical cash is controlled in Cash Custody" description="Finance reconciliation and reversal happen only through the linked custody acceptance or rejection." action={<Button size="small" onClick={() => changeFinanceTab("cash-custody", collection.id)}>Open linked custody record</Button>} /> : <Space wrap size={6}>
             <Tag color={evidenceUnavailable ? "red" : hasEvidence ? "green" : "gold"}>{evidenceUnavailable ? paymentDocumentsLoading ? "Loading evidence" : "Evidence unavailable" : hasEvidence ? `${evidence.length} evidence file${evidence.length === 1 ? "" : "s"}` : "Evidence needed"}</Tag>
-            {collection.status === "Pending" && <Upload disabled={Boolean(paymentLoadError || paymentRefreshing)} accept="image/*,.pdf" maxCount={1} showUploadList={false} customRequest={async (option) => {
+            {collection.status === "Pending" && !legacyUnlinkedTradeIn && <Upload disabled={Boolean(paymentLoadError || paymentRefreshing)} accept="image/*,.pdf" maxCount={1} showUploadList={false} customRequest={async (option) => {
               try {
                 requireCurrentData("payments");
                 await onUploadDocument(payment.vehicleId, option.file as File, "PaymentReceipt", { paymentRecordId: payment.id, collectionTransactionId: collection.id });
@@ -1210,7 +1299,7 @@ export function FinancePage({
               } catch (error) {
                 option.onError?.(error instanceof Error ? error : new Error("Evidence upload failed."));
               }
-            }}><Button size="small">{hasEvidence ? "Add evidence" : "Attach evidence"}</Button></Upload>}
+            }}><Button size="small">{tradeIn ? "Attach trade-in evidence / 上传置换凭证" : hasEvidence ? "Add evidence" : "Attach evidence"}</Button></Upload>}
           </Space>}
           {evidence.length > 0 && <div className="financeCollectionEvidenceList">{evidence.map((document) => <div key={document.id}><Typography.Text type="secondary">Uploaded {financeHistoryDateTime(document.uploadedAt)} by {financeRequesterLabel(document.uploadedBy, currentUser?.id)}</Typography.Text><SecureDocumentEvidence vehicleId={payment.vehicleId} document={document} /></div>)}</div>}
           {collection.officialReceiptNumber && <Space wrap size={6} className="financeCollectionReceipt">
@@ -1230,11 +1319,14 @@ export function FinancePage({
       centered: true,
       width: dialogWidths.compact,
       rootClassName: "financeOverlay", title: "Record funds disbursed?", content: "Confirm the bank has released the funds. This will make the payment available for Finance reconciliation.", okText: "Record funds disbursed", cancelText: "Cancel", onOk: () => updateFinancing(collection, "Disbursed") })}>Record funds disbursed</Button>}
-            {collection.status === "Pending" && <Tooltip title={canReconcile ? "" : evidenceUnavailable ? "Load the linked evidence before reconciliation." : !hasEvidence ? "Attach payment evidence before reconciliation." : "Bank financing must be disbursed before reconciliation."}><span><Button size="small" disabled={!canReconcile} loading={v2MutationKey === `reconcile-${collection.id}`} onClick={() => Modal.confirm({
+            {collection.status === "Pending" && !legacyUnlinkedTradeIn && <Tooltip title={canReconcile ? "" : evidenceUnavailable ? "Load the linked evidence before reconciliation." : !hasEvidence ? "Attach payment evidence before reconciliation." : "Bank financing must be disbursed before reconciliation."}><span><Button size="small" disabled={!canReconcile} loading={v2MutationKey === `reconcile-${collection.id}`} onClick={() => Modal.confirm({
       centered: true,
       width: dialogWidths.compact,
-      rootClassName: "financeOverlay", title: "Reconcile and issue official receipt?", content: "Confirm the amount is visible in the company account. Successful reconciliation automatically issues one official Customer Receipt using the linked evidence and records your action in the audit trail.", okText: "Reconcile & issue receipt", cancelText: "Cancel", onOk: () => reconcileV2Collection(collection) })}>Reconcile</Button></span></Tooltip>}
-            {collection.status === "Reconciled" && canApproveManagementReview && <Button size="small" danger disabled={Boolean(paymentLoadError || paymentRefreshing)} onClick={() => { setReverseCollectionId(collection.id); setReverseReason(""); }}>Reverse</Button>}
+      rootClassName: "financeOverlay", title: tradeIn ? "Post trade-in credit? / 确认置换抵扣入账？" : "Reconcile and issue official receipt?",
+      content: tradeIn ? `Confirm ${formatMoney(collection.amount)} against the linked trade-in agreement. Posting offsets both balances without moving bank funds and issues a customer receipt. / 请按置换协议确认金额。入账会同时冲减双方余额并开具收据，无需银行转账。` : "Confirm the amount is visible in the company account. Successful reconciliation automatically issues one official Customer Receipt using the linked evidence and records your action in the audit trail.",
+      okText: tradeIn ? "Post credit / 抵扣入账" : "Reconcile & issue receipt",
+      cancelText: "Cancel", onOk: () => reconcileV2Collection(collection) })}>{tradeIn ? "Post credit / 抵扣入账" : "Reconcile"}</Button></span></Tooltip>}
+            {(collection.status === "Reconciled" || (collection.status === "Pending" && collection.method === "TradeInCredit")) && canApproveManagementReview && <Button size="small" danger disabled={Boolean(paymentLoadError || paymentRefreshing)} onClick={() => { setReverseCollectionId(collection.id); setReverseReason(""); }}>{collection.status === "Pending" ? "Cancel draft / 撤销草稿" : tradeIn ? "Reverse credit / 冲销抵扣" : "Reverse"}</Button>}
           </Space>}
         </article>;
       })}
@@ -1379,6 +1471,7 @@ export function FinancePage({
       {renderVoucherDocument(voucher)}
       {voucher.status === "Pending" && <Button size="small" disabled={registerBlocked("paymentVouchers")} onClick={() => confirmApproveVoucher(voucher)}>Approve</Button>}
       {voucher.status === "Approved" && <Button size="small" disabled={registerBlocked("paymentVouchers")} onClick={() => confirmMarkVoucherPaid(voucher)}>Mark paid</Button>}
+      {canClassifyVoucher(voucher) && <Button size="small" disabled={registerBlocked("paymentVouchers")} onClick={() => setClassifyVoucherId(voucher.id)}>Classify payment / 分类付款</Button>}
     </Space>
   );
 
@@ -1961,7 +2054,7 @@ export function FinancePage({
       >
         <Space direction="vertical" size={12} className="fullWidth">
           <Alert type="info" showIcon message="Sales invoices bill customers. Receipts record collections. Seller payouts are under Settlement." />
-          <Collapse items={[{ key: "autocount-help", label: "AutoCount export instructions / 导出说明", children: <Typography.Paragraph>Open PasteGuide in the AutoCount Excel. Fill the client account codes and check amounts, then paste each PI/RI/SI sheet once into an empty Purchase Invoice or Sales &gt; Invoice draft. Copy purchase supplier reference numbers separately. Resolve blocked rows before entry.</Typography.Paragraph> }]} />
+          <Collapse items={[{ key: "autocount-help", label: "AutoCount export instructions / 导出说明", children: <Typography.Paragraph>Open PasteGuide in the AutoCount Excel. Fill the client account codes and check amounts, then paste each PI/RI/SI sheet once into an empty Purchase Invoice or Sales &gt; Invoice draft. Copy purchase supplier reference numbers separately. Resolve blocked rows before entry. Review posted trade-in offsets and reversals in TradeInContra for AutoCount contra entry. / 请在 TradeInContra 中核对已入账及已冲销的置换抵扣，再录入 AutoCount。</Typography.Paragraph> }]} />
           {canManageFinance && !paymentLoadError && legacyPayments.length > 0 && <Collapse items={[{
             key: "legacy-payments",
             label: `Legacy payment records / 旧版收款 (${outstandingLegacyCount} outstanding / 待处理)`,
@@ -2140,7 +2233,7 @@ export function FinancePage({
         />}
       </Modal>
       <BusinessDialog mask={{ closable: false }}
-        footer={<div className="financeFormFooter"><Button form="financeCollection" type="primary" htmlType="submit" disabled={!selectedCollectionPayment || Boolean(paymentLoadError || paymentRefreshing || collectionDebtBlocked)} loading={v2MutationKey === `collection-${selectedCollectionPayment?.id}`}>Add payment</Button></div>}
+        footer={<div className="financeFormFooter"><Button form="financeCollection" type="primary" htmlType="submit" disabled={!selectedCollectionPayment || Boolean(paymentLoadError || paymentRefreshing || collectionDebtBlocked) || (selectedCollectionMethod === "TradeInCredit" && !selectedTradeIn)} loading={v2MutationKey === `collection-${selectedCollectionPayment?.id}`}>{selectedCollectionMethod === "TradeInCredit" ? "Review credit / 检查抵扣" : "Add payment"}</Button></div>}
         title={collectionDebtId ? "Add debt payment / 新增欠款收款" : "Add payment / 新增收款"}
         width={dialogWidths.data}
         open={Boolean(collectionPaymentId)}
@@ -2155,11 +2248,71 @@ export function FinancePage({
             <FinanceV2BalanceSummary payment={selectedCollectionPayment} vehicles={vehicles} customers={customers} />
             {collectionDebtBlocked && <Alert type="warning" showIcon message="Payment entry is unavailable for this debt case." />}
             <Form id="financeCollection" name="financeCollection" form={collectionForm} layout="vertical" className="drawerForm" onFinish={(values) => void submitCollection(values)}>
-              <Form.Item name="amount" label="Amount received / 已收金额" rules={[{ required: true, message: "Enter the payment amount." }]}><InputNumber className="fullWidth" min={collectionDebtId ? undefined : 0.01} max={collectionDebtId ? undefined : selectedCollectionPayment.availableToAllocate ?? selectedCollectionPayment.balanceAmount ?? selectedCollectionPayment.nettPrice} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
-              <Form.Item name="method" label="Payment method / 收款方式" tooltip={fieldTooltip(<>{"For physical cash, use Cash Custody"}<br />{"Cash Custody records the actual partial amount, physical handover, independent checker, and official receipt."}</>, "Cash collection guidance")} rules={[{ required: true, message: "Choose a payment method." }]}><Select onChange={(method) => collectionForm.setFieldValue("financingStatus", method === "BankDisbursement" ? "Pending" : "NotApplicable")} options={collectionMethodOptions} /></Form.Item>
+              <Form.Item name="method" label="Payment method / 收款方式" tooltip={fieldTooltip(<>{"For physical cash, use Cash Custody"}<br />{"Cash Custody records the actual partial amount, physical handover, independent checker, and official receipt."}</>, "Cash collection guidance")} rules={[{ required: true, message: "Choose a payment method." }]}><Select onChange={(method) => {
+                collectionForm.setFieldValue("financingStatus", method === "BankDisbursement" ? "Pending" : "NotApplicable");
+                collectionForm.setFieldValue("tradeInVehicleId", undefined);
+                if (method === "TradeInCredit") {
+                  collectionForm.setFieldValue("amount", undefined);
+                  setTradeInReloadKey((key) => key + 1);
+                } else if (selectedCollectionMethod === "TradeInCredit") {
+                  collectionForm.setFieldValue("amount", collectionDebtId ? undefined : availableCollectionAmount);
+                }
+              }} options={collectionMethodOptions} /></Form.Item>
+              {selectedCollectionMethod === "TradeInCredit" && <>
+                {currentTradeInLoad?.error && <Alert type="error" showIcon title={currentTradeInLoad.error} action={<Button size="small" onClick={() => setTradeInReloadKey((key) => key + 1)}>Retry / 重试</Button>} />}
+                {tradeInOptions?.length === 0 && <Alert type="info" showIcon
+                  title="No eligible trade-in with an open seller payable. / 没有尚有应付款余额的合资格置换车辆。"
+                  description="The seller must match the sales invoice buyer, and Finance must confirm the purchase invoice. / 卖家身份须与销售发票买家一致，且收车发票须经财务确认。"
+                />}
+                <Form.Item name="tradeInVehicleId" label="Trade-in vehicle / 置换车辆" preserve={false} rules={[{ required: true, message: "Choose a trade-in vehicle. / 请选择置换车辆。" }]}>
+                  <Select
+                    showSearch
+                    optionFilterProp="label"
+                    loading={!currentTradeInLoad}
+                    disabled={!tradeInOptions?.length}
+                    options={tradeInOptions?.map((option) => ({
+                      value: option.tradeInVehicleId,
+                      label: `${option.plateNumber} · ${option.purchaseInvoiceNumber} · ${formatMoney(option.availableAmount)}`
+                    }))}
+                    onChange={(id) => {
+                      const option = tradeInOptions?.find((item) => item.tradeInVehicleId === id);
+                      if (!option) return;
+                      collectionForm.setFieldsValue({
+                        salesAccountingBook: option.salesAccountingBook ?? collectionForm.getFieldValue("salesAccountingBook"),
+                        purchaseAccountingBook: option.purchaseAccountingBook ?? undefined,
+                        amount: collectionDebtId ? undefined : Math.min(availableCollectionAmount, option.availableAmount)
+                      });
+                    }}
+                  />
+                </Form.Item>
+                {selectedTradeIn && <>
+                  <Typography.Paragraph type="secondary">Use the book for each invoice. The client example uses YS Heng Automotive Sdn Bhd for both. / 请按每张发票所属账套选择。客户示例的两张发票均使用 YS Heng Automotive Sdn Bhd。</Typography.Paragraph>
+                  <Form.Item name="salesAccountingBook" label="Sales invoice book / 销售发票账套" preserve={false} rules={[{ required: true, message: "Confirm the book on the sales invoice. / 请确认销售发票所属账套。" }]}>
+                    <Select options={tradeInAccountingBooks} disabled={Boolean(selectedTradeIn.salesAccountingBook)} />
+                  </Form.Item>
+                  <Form.Item name="purchaseAccountingBook" label="Old-car purchase invoice book / 旧车收车发票账套" preserve={false} rules={[{ required: true, message: "Confirm the book on the purchase invoice. / 请确认收车发票所属账套。" }]}>
+                    <Select options={tradeInAccountingBooks} disabled={Boolean(selectedTradeIn.purchaseAccountingBook)} />
+                  </Form.Item>
+                  {salesAccountingBook && purchaseAccountingBook && salesAccountingBook !== purchaseAccountingBook &&
+                    <Alert type="info" showIcon title="Cross-company offset / 跨公司抵扣" />}
+                </>}
+              </>}
+              <Form.Item
+                name="amount"
+                label={selectedCollectionMethod === "TradeInCredit" ? "Net credit / 实际抵扣金额" : "Amount received / 已收金额"}
+                rules={[{ required: true, message: "Enter the payment amount. / 请输入金额。" }]}
+              >
+                <InputNumber className="fullWidth" min={collectionDebtId ? undefined : 0.01} max={collectionDebtId || selectedCollectionMethod === "TradeInCredit" ? undefined : availableCollectionAmount} disabled={selectedCollectionMethod === "TradeInCredit" && !selectedTradeIn} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} />
+              </Form.Item>
+              {selectedTradeIn && <Descriptions size="small" column={1}>
+                <Descriptions.Item label="Open seller payable / 应付卖家余额">{formatMoney(selectedTradeIn.sellerPayableAmount)}</Descriptions.Item>
+                <Descriptions.Item label="Maximum credit / 最高抵扣额">{formatMoney(Math.min(availableCollectionAmount, selectedTradeIn.availableAmount))}</Descriptions.Item>
+                <Descriptions.Item label="Sales balance after credit / 抵扣后应收余额">{formatMoney(Math.max(0, (selectedCollectionPayment.balanceAmount ?? selectedCollectionPayment.nettPrice) - Number(collectionAmount ?? 0)))}</Descriptions.Item>
+                <Descriptions.Item label="Seller payable after credit / 抵扣后应付余额">{formatMoney(Math.max(0, selectedTradeIn.sellerPayableAmount - Number(collectionAmount ?? 0)))}</Descriptions.Item>
+              </Descriptions>}
               {selectedCollectionMethod === "BankDisbursement" && <Form.Item name="financingStatus" label="Bank financing status / 银行放款状态" rules={[{ required: true }]}><Select disabled options={[{ value: "Pending", label: financingStatusLabel("Pending") }]} /></Form.Item>}
-              <Form.Item name="receivedDate" label="Received date / 收款日期" rules={[{ required: true, message: "Choose the received date." }]}><DatePicker className="fullWidth" /></Form.Item>
-              <Form.Item name="reference" label="Payment reference / 收款编号" rules={[{ required: true, whitespace: true, message: "Enter a bank, cheque, card, or agreement reference." }]}><Input maxLength={100} placeholder="Example: bank transaction or cheque number" /></Form.Item>
+              <Form.Item name="receivedDate" label={selectedCollectionMethod === "TradeInCredit" ? "Credit date / 抵扣日期" : "Received date / 收款日期"} rules={[{ required: true, message: "Choose the received date." }]}><DatePicker className="fullWidth" /></Form.Item>
+              <Form.Item name="reference" label={selectedCollectionMethod === "TradeInCredit" ? "Trade-in agreement reference / 置换协议编号" : "Payment reference / 收款编号"} rules={[{ required: true, whitespace: true, message: "Enter a traceable reference. / 请输入可追溯的编号。" }]}><Input maxLength={100} /></Form.Item>
               <Form.Item name="notes" label="Notes / 备注"><Input.TextArea rows={2} maxLength={500} /></Form.Item>
               <Button size="small" disabled={collectionDebtBlocked} onClick={() => { closeCollection(); changeFinanceTab("cash-custody", undefined, selectedCollectionPayment.id); }}>Open Cash Custody</Button>
             </Form>
@@ -2188,15 +2341,20 @@ export function FinancePage({
           {collectionHistory(selectedV2DetailsPayment)}
         </Space>}
       </BusinessDialog>
-      <Modal centered mask={{ closable: false }} width={dialogWidths.compact} rootClassName="financeOverlay" title="Reverse reconciled payment" open={Boolean(reverseCollectionId)} okText="Reverse payment" okButtonProps={{ danger: true, disabled: !reverseReason.trim() || Boolean(paymentLoadError || paymentRefreshing), loading: v2MutationKey === `reverse-${reverseCollectionId}` }} onCancel={() => { setReverseCollectionId(undefined); setReverseReason(""); }} onOk={async () => {
+      <Modal centered mask={{ closable: false }} width={dialogWidths.compact} rootClassName="financeOverlay" title={cancelTradeInDraft ? "Cancel trade-in draft / 撤销置换草稿" : "Reverse reconciled payment / 冲销已入账收款"} open={Boolean(reverseCollectionId)} okText={cancelTradeInDraft ? "Cancel draft / 撤销草稿" : "Reverse payment / 冲销收款"} okButtonProps={{ danger: true, disabled: !reverseReason.trim() || Boolean(paymentLoadError || paymentRefreshing), loading: v2MutationKey === `reverse-${reverseCollectionId}` }} onCancel={() => { setReverseCollectionId(undefined); setReverseReason(""); }} onOk={async () => {
         if (!reverseCollectionId || !reverseReason.trim()) return;
         await runV2Mutation(`reverse-${reverseCollectionId}`, () => onReverseCollection(reverseCollectionId, reverseReason.trim()));
+        if (reverseCollectionRecord?.method === "TradeInCredit") void reloadPurchaseInvoices();
         setReverseCollectionId(undefined);
         setReverseReason("");
       }}>
-        <Alert type="warning" showIcon message="Reversal restores the outstanding balance and stays in the audit history." />
-        <Typography.Text strong>Reason for reversal</Typography.Text>
-        <Input.TextArea aria-label="Reason for reversal" className="financeV2ReverseReason" rows={3} maxLength={500} showCount value={reverseReason} onChange={(event) => setReverseReason(event.target.value)} placeholder="Explain why this reconciled payment must be reversed" />
+        <Alert type="warning" showIcon title={cancelTradeInDraft
+          ? "Cancellation releases any reserved amount and stays in the audit history. / 撤销会释放已预留金额，并保留审计记录。"
+          : reverseCollectionRecord?.tradeInAllocation
+            ? "Reversal restores both balances, voids the receipt, and stays in the audit history. / 冲销会恢复双方余额、作废收据，并保留审计记录。"
+            : "Reversal restores the outstanding balance and stays in the audit history."} />
+        <Typography.Text strong>Reason / 原因</Typography.Text>
+        <Input.TextArea aria-label="Reason for reversal" className="financeV2ReverseReason" rows={3} maxLength={500} showCount value={reverseReason} onChange={(event) => setReverseReason(event.target.value)} placeholder={cancelTradeInDraft ? "Explain why this draft must be cancelled" : "Explain why this payment must be reversed"} />
       </Modal>
       <Modal centered mask={{ closable: false }}
         rootClassName="financeOverlay"
@@ -2757,6 +2915,7 @@ export function FinancePage({
               bankChargeAmount: Number(values.bankChargeAmount ?? 0),
               bankChargeAccountCode: values.bankChargeAccountCode?.trim() || undefined,
               accountingAccountCode: values.accountingAccountCode,
+              paysVehicleSeller: values.paysVehicleSeller ?? null,
               notes: values.notes
             };
             const blockReason = paymentVoucherCreateBlockReason(voucher, vehicles);
@@ -2767,6 +2926,7 @@ export function FinancePage({
             void runLegacyMutation("paymentVouchers", "voucher-create", () => onCreatePaymentVoucher(voucher), () => setFinanceCreateOpen(null));
           }} initialValues={{ vehicleId: vehicles[0]?.id, purpose: "Outstation Pickup Allowance", status: "Pending", issuedDate: today(), paymentMethod: "BankTransfer", bankChargeAmount: 0 }}>
             <Form.Item name="vehicleId" label="Car Plate / 车牌" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.plateNumber }))} /></Form.Item>
+            <VoucherSellerField />
             <Form.Item name="payeeName" label="Payee / 收款人" rules={[{ required: true }]}><Input placeholder="Driver / staff name" /></Form.Item>
             <Form.Item name="amount" label="Amount / 金额" rules={[{ required: true }]}><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
             <Form.Item name="purpose" label="Purpose / 用途" rules={[{ required: true }]}><Input placeholder="Outstation Pickup Allowance" /></Form.Item>
@@ -2795,7 +2955,7 @@ export function FinancePage({
           {selectedEditPaymentVoucher && <section className="financeDetailDocuments" aria-label="Payment voucher PDF">{renderVoucherDocument(selectedEditPaymentVoucher)}</section>}
           <Form
             id="financePaymentVoucherEdit" name="financePaymentVoucherEdit"
-            key={selectedEditPaymentVoucher?.id ?? "payment-voucher-edit"}
+            key={`${selectedEditPaymentVoucher?.id ?? "payment-voucher-edit"}:${selectedEditPaymentVoucher?.paysVehicleSeller ?? "unclassified"}`}
             layout="vertical"
             className="drawerForm"
             initialValues={selectedEditPaymentVoucher}
@@ -2815,6 +2975,7 @@ export function FinancePage({
                 bankChargeAmount: Number(values.bankChargeAmount ?? 0),
                 bankChargeAccountCode: values.bankChargeAccountCode?.trim() || undefined,
                 accountingAccountCode: values.accountingAccountCode,
+                paysVehicleSeller: values.paysVehicleSeller ?? null,
                 notes: values.notes?.trim() || undefined
               };
               const blockReason = paymentVoucherCreateBlockReason(voucher, vehicles);
@@ -2822,11 +2983,31 @@ export function FinancePage({
                 message.warning(blockReason);
                 return;
               }
-              void runLegacyMutation("paymentVouchers", `voucher-${voucher.id}`, () => onUpdatePaymentVoucher(voucher), () => setFinanceEditorOpen(null));
+              const save = () => runLegacyMutation("paymentVouchers", `voucher-${voucher.id}`, () => onUpdatePaymentVoucher(voucher), () => setFinanceEditorOpen(null));
+              if (selectedEditPaymentVoucher?.paysVehicleSeller !== false && voucher.paysVehicleSeller === false) {
+                Modal.confirm({
+                  centered: true,
+                  title: "Classify as a separate expense? / 确认为其他费用？",
+                  content: "This voucher will no longer reserve part of the seller’s trade-in balance. / 这张凭证将不再占用卖家的置换余额。",
+                  okText: "Save / 保存",
+                  onOk: save
+                });
+              } else {
+                void save();
+              }
             }}
           >
             <Form.Item name="id" label="Selected Voucher"><Select options={paymentVouchers.map((voucher) => ({ value: voucher.id, label: `${plateFor(vehicles, voucher.vehicleId)} / ${voucher.payeeName} / ${formatMoney(voucher.amount)}` }))} onChange={selectPaymentVoucher} /></Form.Item>
             <Form.Item name="vehicleId" label="Car Plate / 车牌" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.plateNumber }))} /></Form.Item>
+            <VoucherSellerField
+              disabled={selectedEditPaymentVoucher?.status !== "Pending"}
+              allowClear={selectedEditPaymentVoucher?.paysVehicleSeller == null}
+            />
+            {selectedEditPaymentVoucher?.sellerClassificationReason && <Descriptions size="small" column={1}>
+              <Descriptions.Item label="Classification reason / 分类原因">{selectedEditPaymentVoucher.sellerClassificationReason}</Descriptions.Item>
+              {selectedEditPaymentVoucher.sellerClassifiedAt &&
+                <Descriptions.Item label="Classified at / 分类时间">{financeHistoryDateTime(selectedEditPaymentVoucher.sellerClassifiedAt)}</Descriptions.Item>}
+            </Descriptions>}
             <Form.Item name="payeeName" label="Payee / 收款人" rules={[{ required: true }]}><Input placeholder="Driver / staff name" /></Form.Item>
             <Form.Item name="amount" label="Amount / 金额" rules={[{ required: true }]}><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
             <Form.Item name="purpose" label="Purpose / 用途" rules={[{ required: true }]}><Input placeholder="Outstation Pickup Allowance" /></Form.Item>
@@ -2842,6 +3023,48 @@ export function FinancePage({
             <Form.Item name="notes" label="Notes / 备注"><Input placeholder="Booking slip / salary voucher reference" /></Form.Item>
 
           </Form>
+      </BusinessDialog>
+      <BusinessDialog
+        title="Classify voucher payment / 分类凭证付款"
+        width={dialogWidths.form}
+        open={Boolean(selectedClassifyVoucher)}
+        onClose={() => { if (!legacySaving) setClassifyVoucherId(undefined); }}
+        destroyOnClose
+        className="recordEditDrawer financeRecordDrawer"
+        footer={<div className="financeFormFooter"><Button
+          form="financeVoucherClassification"
+          type="primary"
+          htmlType="submit"
+          loading={legacySaving}
+          disabled={!selectedClassifyVoucher || !canClassifyVoucher(selectedClassifyVoucher) || registerBlocked("paymentVouchers")}
+        >Save classification / 保存分类</Button></div>}
+      >
+        {selectedClassifyVoucher && <Form<{ paysVehicleSeller?: boolean; reason: string }>
+          id="financeVoucherClassification"
+          name="financeVoucherClassification"
+          key={selectedClassifyVoucher.id}
+          layout="vertical"
+          className="drawerForm"
+          onFinish={(values) => {
+            if (!canClassifyVoucher(selectedClassifyVoucher) || typeof values.paysVehicleSeller !== "boolean") return;
+            const input = { paysVehicleSeller: values.paysVehicleSeller, reason: values.reason.trim() };
+            void runLegacyMutation(
+              "paymentVouchers", `voucher-classification-${selectedClassifyVoucher.id}`,
+              async () => {
+                await onClassifyVoucherSellerPayment(selectedClassifyVoucher.id, input);
+                void reloadPurchaseInvoices();
+              },
+              () => setClassifyVoucherId(undefined)
+            );
+          }}
+        >
+          <Typography.Paragraph>{plateFor(vehicles, selectedClassifyVoucher.vehicleId)} · {selectedClassifyVoucher.payeeName} · {formatMoney(selectedClassifyVoucher.amount)}</Typography.Paragraph>
+          <Typography.Paragraph type="secondary">This classification can be recorded once. Other vehicle expenses release the voucher amount for trade-in credit where the seller balance permits. / 该分类只能记录一次。若卖家仍有应付余额，其他车辆费用可释放此凭证占用的置换抵扣额度。</Typography.Paragraph>
+          <VoucherSellerField required allowClear={false} />
+          <Form.Item name="reason" label="Classification reason / 分类原因" rules={[{ required: true, whitespace: true, max: 500, message: "Enter a reason (1–500 characters). / 请输入分类原因（1–500 字）。" }]}>
+            <Input.TextArea rows={3} maxLength={500} />
+          </Form.Item>
+        </Form>}
       </BusinessDialog>
       {financeTab === "daily" && <ProCard
         id="daily-spend-list-card"
@@ -2953,9 +3176,31 @@ export function FinancePage({
         destroyOnClose
         className="recordEditDrawer financeRecordDrawer"
       >
-        {selectedPurchaseInvoiceDetails && <OwnerPurchaseInvoiceDetails invoice={selectedPurchaseInvoiceDetails} allowCorrections={false} />}
+        {selectedPurchaseInvoiceDetails && <>
+          {selectedPurchaseInvoiceDetails.remainingSellerPayable != null && <Descriptions size="small" column={1}>
+            <Descriptions.Item label="Posted trade-in offsets / 已入账置换抵扣">{formatMoney(selectedPurchaseInvoiceDetails.tradeInOffsetTotal ?? 0)}</Descriptions.Item>
+            <Descriptions.Item label="Remaining seller payable / 应付卖家余额">{formatMoney(selectedPurchaseInvoiceDetails.remainingSellerPayable)}</Descriptions.Item>
+          </Descriptions>}
+          <OwnerPurchaseInvoiceDetails invoice={selectedPurchaseInvoiceDetails} allowCorrections={false} />
+        </>}
       </BusinessDialog>
     </Space>
+  );
+}
+
+function VoucherSellerField({ disabled = false, allowClear = true, required = false }: { disabled?: boolean; allowClear?: boolean; required?: boolean }) {
+  return (
+    <Form.Item name="paysVehicleSeller" label="Payment for / 付款用途分类"
+      rules={required ? [{ required: true, message: "Choose who this payment was for. / 请选择付款用途。" }] : undefined}
+      tooltip="An unclassified voucher reserves its amount when calculating available trade-in credit. / 未分类的凭证会占用可置换额度。"
+      getValueProps={(value?: boolean | null) => ({ value: value == null ? undefined : value ? "seller" : "expense" })}
+      normalize={(value?: string) => value == null ? null : value === "seller"}
+    >
+      <Select allowClear={allowClear && !disabled} disabled={disabled} placeholder="Unclassified / 未分类" options={[
+        { value: "seller", label: "Vehicle seller or nominee / 原车主或受托人" },
+        { value: "expense", label: "Other vehicle expense / 其他车辆费用" }
+      ]} />
+    </Form.Item>
   );
 }
 
@@ -2978,6 +3223,15 @@ export function FinanceV2BalanceSummary({ payment, vehicles, customers }: { paym
   );
 }
 
+const tradeInAccountingBooks: { value: InspectionCompany; label: string }[] = [
+  { value: "YSHengAuto", label: "YS Heng Auto" },
+  { value: "YSHengAutomotive", label: "YS Heng Automotive Sdn Bhd" }
+];
+
+function tradeInBookLabel(book?: InspectionCompany) {
+  return tradeInAccountingBooks.find(({ value }) => value === book)?.label;
+}
+
 const collectionMethodOptions: Array<{ value: Exclude<CollectionMethod, "Cash">; label: string }> = [
   { value: "BookingDeposit", label: "Booking deposit" },
   { value: "DownPayment", label: "Down payment" },
@@ -2985,12 +3239,12 @@ const collectionMethodOptions: Array<{ value: Exclude<CollectionMethod, "Cash">;
   { value: "BankDisbursement", label: "Bank financing disbursement" },
   { value: "Cheque", label: "Cheque" },
   { value: "Card", label: "Card" },
-  { value: "TradeInCredit", label: "Trade-in credit" },
+  { value: "TradeInCredit", label: "Trade-in credit / 置换抵扣" },
   { value: "Other", label: "Other non-cash payment" }
 ];
 
 function collectionMethodLabel(method: CollectionMethod) {
-  return ({ BookingDeposit: "Booking deposit", DownPayment: "Down payment", BankTransfer: "Bank transfer", BankDisbursement: "Bank financing disbursement", Cheque: "Cheque", Card: "Card", TradeInCredit: "Trade-in credit", Other: "Other", Cash: "Cash custody" } satisfies Record<CollectionMethod, string>)[method];
+  return ({ BookingDeposit: "Booking deposit", DownPayment: "Down payment", BankTransfer: "Bank transfer", BankDisbursement: "Bank financing disbursement", Cheque: "Cheque", Card: "Card", TradeInCredit: "Trade-in credit / 置换抵扣", Other: "Other", Cash: "Cash custody" } satisfies Record<CollectionMethod, string>)[method];
 }
 
 function collectionStatusLabel(status: CollectionTransaction["status"]) {

@@ -466,6 +466,8 @@ export type PurchaseInvoice = {
   autoCountKeyed?: boolean;
   autoCountKeyedBy?: string;
   autoCountKeyedAt?: string;
+  tradeInOffsetTotal?: number;
+  remainingSellerPayable?: number | null;
   /** Legacy supplier records remain revision zero. Owner-acquisition records start at one. */
   currentRevisionNumber?: number;
   /** The current snapshot is metadata only; official PDF bytes use the protected content route. */
@@ -1142,6 +1144,10 @@ export type DebtRecoveryCase = {
 export type PaymentVoucher = {
   id: string;
   vehicleId: string;
+  paysVehicleSeller?: boolean | null;
+  sellerClassificationReason?: string | null;
+  sellerClassifiedAt?: string | null;
+  sellerClassifiedBy?: string | null;
   payeeName: string;
   amount: number;
   purpose: string;
@@ -1231,6 +1237,30 @@ export type CollectionTransaction = {
   officialReceiptId?: string;
   officialReceiptNumber?: string;
   officialReceiptVoided?: boolean;
+  tradeInVehicleId?: string;
+  salesAccountingBook?: InspectionCompany;
+  purchaseAccountingBook?: InspectionCompany;
+  tradeInPlateNumber?: string;
+  tradeInAllocation?: {
+    tradeInVehicleId: string;
+    tradeInPlateNumber: string;
+    purchaseInvoiceId: string;
+    purchaseInvoiceNumber: string;
+    salesAccountingBook: InspectionCompany;
+    purchaseAccountingBook: InspectionCompany;
+    amount: number;
+  };
+};
+
+export type TradeInCreditOption = {
+  tradeInVehicleId: string;
+  plateNumber: string;
+  purchaseInvoiceId: string;
+  purchaseInvoiceNumber: string;
+  sellerPayableAmount: number;
+  availableAmount: number;
+  salesAccountingBook?: InspectionCompany | null;
+  purchaseAccountingBook?: InspectionCompany | null;
 };
 
 export type FinanceSaleInput = {
@@ -1252,6 +1282,9 @@ export type CollectionCreateInput = {
   idempotencyKey: string;
   amount: number;
   method: CollectionMethod;
+  tradeInVehicleId?: string;
+  salesAccountingBook?: InspectionCompany;
+  purchaseAccountingBook?: InspectionCompany;
   financingStatus: FinancingStatus;
   reference?: string;
   receivedDate: string;
@@ -3479,6 +3512,10 @@ export async function issueFinanceInvoice(paymentId: string): Promise<PaymentRec
   return request<PaymentRecord>(`/api/payments/${paymentId}/invoice`, { method: "POST" });
 }
 
+export function getTradeInCreditOptions(paymentId: string, signal?: AbortSignal): Promise<TradeInCreditOption[]> {
+  return request<TradeInCreditOption[]>(`/api/payments/${encodeURIComponent(paymentId)}/trade-in-options`, { signal }, "Unable to load eligible trade-in vehicles");
+}
+
 export async function createCollection(paymentId: string, input: CollectionCreateInput): Promise<PaymentRecord> {
   return request<PaymentRecord>(`/api/payments/${paymentId}/collections`, {
     method: "POST",
@@ -3636,6 +3673,13 @@ export async function updatePaymentVoucher(voucher: PaymentVoucher): Promise<Pay
 
 export async function approvePaymentVoucher(voucherId: string): Promise<PaymentVoucher> {
   return request<PaymentVoucher>(`/api/payment-vouchers/${voucherId}/approve`, { method: "POST" });
+}
+
+export function classifyVoucherSellerPayment(voucherId: string, input: { paysVehicleSeller: boolean; reason: string }): Promise<PaymentVoucher> {
+  return request<PaymentVoucher>(`/api/payment-vouchers/${encodeURIComponent(voucherId)}/classify-seller-payment`, {
+    method: "POST",
+    body: JSON.stringify(input)
+  });
 }
 
 export async function markPaymentVoucherPaid(voucherId: string, paymentEvidenceReference: string): Promise<PaymentVoucher> {

@@ -144,6 +144,7 @@ import {
   createOwner,
   createPayment,
   createPaymentVoucher,
+  classifyVoucherSellerPayment,
   createPurchaseInvoiceRevision,
   createRepairReceiptBatch,
   confirmRepairReceipt,
@@ -1598,6 +1599,7 @@ export default function App() {
               onCreatePaymentVoucher={(voucher) => runCreate(() => createPaymentVoucher(voucher), (record) => setPaymentVouchers((items) => [record, ...items]), "Payment voucher created")}
               onUpdatePaymentVoucher={(voucher) => runUpdate(() => updatePaymentVoucher(voucher), (record) => setPaymentVouchers((items) => replaceById(items, record)), "Payment voucher updated")}
               onApprovePaymentVoucher={(voucherId) => runUpdate(() => approvePaymentVoucher(voucherId), (record) => setPaymentVouchers((items) => replaceById(items, record)), "Payment voucher approved")}
+              onClassifyVoucherSellerPayment={(voucherId, input) => runUpdate(() => classifyVoucherSellerPayment(voucherId, input), (record) => setPaymentVouchers((items) => replaceById(items, record)), "Payment voucher classified")}
               onMarkPaymentVoucherPaid={(voucherId, evidence) => runUpdate(() => markPaymentVoucherPaid(voucherId, evidence), (record) => setPaymentVouchers((items) => replaceById(items, record)), "Payment voucher marked paid")}
               onExportPayments={() => exportPaymentsCsv()}
               onExportAutoCount={(from, to) => exportAutoCountWorkbook(from, to)}

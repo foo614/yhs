@@ -1,4 +1,4 @@
-import type { BrokerCommission, CollectionCreateInput, Customer, DailySpend, DebtRecoveryCase, FinanceSaleInput, Owner, PaymentRecord, PaymentVoucher, ReceivableStatus, SettlementReminder, VehicleLookup } from "./api";
+import type { BrokerCommission, CollectionCreateInput, Customer, DailySpend, DebtRecoveryCase, FinanceSaleInput, Owner, PaymentRecord, PaymentVoucher, ReceivableStatus, SettlementReminder, TradeInCreditOption, VehicleLookup } from "./api";
 
 export const financeDocumentCategories = ["PaymentReceipt", "PaymentInvoice"] as const;
 
@@ -44,13 +44,18 @@ export function financeSaleBlockReason(input: FinanceSaleInput, vehicles: Vehicl
   return undefined;
 }
 
-export function collectionCreateBlockReason(payment: PaymentRecord, input: CollectionCreateInput) {
+export function collectionCreateBlockReason(payment: PaymentRecord, input: CollectionCreateInput, tradeInOption?: TradeInCreditOption) {
   const available = payment.availableToAllocate ?? payment.balanceAmount ?? payment.nettPrice;
   if (input.amount <= 0) return "Payment amount must be greater than zero.";
   if (input.amount > available) return `Payment amount cannot exceed the available balance of RM ${available.toFixed(2)}.`;
   if (!input.receivedDate?.trim()) return "Received date is required.";
   if (!input.reference?.trim()) return "Enter a traceable payment reference.";
   if (input.method === "BankDisbursement" && input.financingStatus !== "Pending") return "New bank financing must start as Pending.";
+  if (input.method === "TradeInCredit") {
+    if (!tradeInOption || tradeInOption.tradeInVehicleId !== input.tradeInVehicleId) return "Choose an eligible trade-in vehicle. / 请选择符合条件的置换车辆。";
+    if (!input.salesAccountingBook || !input.purchaseAccountingBook) return "Confirm the accounting book for each invoice. / 请分别确认两张发票所属账套。";
+    if (input.amount > tradeInOption.availableAmount) return "The credit exceeds the seller payable available for this offset. / 抵扣额超过卖家应付账款的可用余额。";
+  }
   return undefined;
 }
 
