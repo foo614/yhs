@@ -117,7 +117,7 @@ type HrSalaryPageProps = {
   onUpdatePolicy: (policy: HrLeavePolicy) => Promise<void>;
   onCreateAdjustment: (adjustment: HrLeaveAdjustmentRequest) => Promise<void>;
   onUpdatePayrollProfile: (profile: HrPayrollProfile) => Promise<void>;
-  onCreatePayPeriod: (period: HrPayPeriod) => Promise<void>;
+  onCreatePayPeriod: (period: HrPayPeriod) => Promise<HrPayPeriod>;
   onGeneratePayslips: (payPeriodId: string, selections: HrPayslipSelection[]) => Promise<void>;
   onLoadPayslip?: (payslip: HrPayslip) => Promise<Blob>;
   onDownloadPayslip?: (payslip: HrPayslip) => Promise<void>;
@@ -275,22 +275,21 @@ export function HrAttendanceDashboard({ summary, staff, onReviewAttendance, punc
   const [range, setRange] = useState<"7" | "30" | "custom">("30");
   const [recordsView, setRecordsView] = useState<string>();
   const [detail, setDetail] = useState<{ id: string; name: string; day?: { date: string; person: HrAttendanceDashboardPerson } }>();
-  const [selectedDate, setSelectedDate] = useState(summary?.today ?? "");
+  const [expandedDate, setExpandedDate] = useState<string | null>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     setData(summary);
-    if (summary?.today) setSelectedDate(summary.today);
+    setExpandedDate(undefined);
     setRange("30");
   }, [summary]);
 
   if (!data) return punchLog ?? null;
 
   const activeRecordsView = recordsView ?? (punchLog && !staff ? "log" : "day");
-  const days = data.days ?? [];
+  const days = [...(data.days ?? [])].sort((left, right) => left.date.localeCompare(right.date));
   const todayDay = days.find(day => day.date === data.today);
-  const selectedDay = days.find(day => day.date === selectedDate) ?? todayDay ?? days.at(-1);
   const todayRoster = todayDay ?? summary?.days?.find(day => day.date === data.today);
   const todayPeople = todayRoster?.people ?? [];
   const checkedInPeople = todayPeople.filter(person => person.checkedIn);
@@ -301,6 +300,7 @@ export function HrAttendanceDashboard({ summary, staff, onReviewAttendance, punc
   const detailRecords = detail ? rows.find(row => row.id === detail.id)?.records.filter(record => record.date !== detail.day?.date) ?? [] : [];
   const firstDate = days[0]?.date;
   const lastDate = days.at(-1)?.date;
+  const openDate = expandedDate === undefined ? lastDate : expandedDate;
 
   const downloadReview = async () => {
     if (!firstDate || !lastDate) return;
@@ -321,7 +321,7 @@ export function HrAttendanceDashboard({ summary, staff, onReviewAttendance, punc
       const next = await getHrAttendanceDashboard(from, to);
       setData(next);
       setRange(nextRange);
-      setSelectedDate(next.today >= from && next.today <= to ? next.today : to);
+      setExpandedDate(undefined);
     } catch (cause) {
       setError(humanizeApiError(cause, "Attendance analytics could not be loaded. Please retry."));
     } finally {
@@ -349,30 +349,40 @@ export function HrAttendanceDashboard({ summary, staff, onReviewAttendance, punc
   );
 
   const roster = <section aria-labelledby="hr-attendance-day-heading" className="hrAttendanceRecordView">
-    <div className="hrAttendanceSectionHeading">
-      <Typography.Title level={4} id="hr-attendance-day-heading">Day roster / 每日员工状态</Typography.Title>
-      <Select
-        className="hrAttendanceDateSelect"
-        aria-label="Select roster date / 选择日期"
-        value={selectedDay?.date}
-        placeholder="Select date / 选择日期"
-        disabled={!days.length || loading}
-        onChange={setSelectedDate}
-        options={[...days].reverse().map(day => ({ value: day.date, label: dayjs(day.date).format("ddd, DD MMM YYYY") }))}
-      />
-    </div>
-    {selectedDay && <Space size={[6, 6]} wrap className="hrAttendanceStatusRow">
-      <Tag color="green">{selectedDay.checkedIn} Checked in / 已打卡</Tag>
-      <Tag color="gold">{selectedDay.fullDayLeave} Full-day leave / 全天休假</Tag>
-      <Tag color="blue">{selectedDay.outstation} Outstation / 外勤</Tag>
-      <Tag color="red">{selectedDay.scheduledReview} To review / 待核对</Tag>
-    </Space>}
-    {!selectedDay?.people.length
-      ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No attendance, leave, outstation, or schedule records / 没有打卡、休假、外勤或排班记录" />
-      : <ul className="hrAttendanceRecordList">{selectedDay.people.map(person => <li key={person.staffUserId}>
-        <div className="hrAttendanceRecordTitle">{personButton(person, selectedDay.date)}{personStatusTags(person)}</div>
-        <AttendanceRecordFields person={person} />
-      </li>)}</ul>}
+    <Typography.Title level={4} id="hr-attendance-day-heading">Day roster / 每日员工状态</Typography.Title>
+    {days.length === 0
+      ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No attendance dates in this period / 此期间没有出勤日期" />
+      : <ul className="hrAttendanceDateList">{[...days].reverse().map(day => {
+        const isOpen = openDate === day.date;
+        const detailsId = `hr-attendance-day-${day.date}`;
+        return <li className="hrAttendanceDateItem" key={day.date}>
+          <button
+            type="button"
+            className="hrAttendanceDateButton"
+            aria-expanded={isOpen}
+            aria-controls={detailsId}
+            disabled={loading}
+            onClick={() => setExpandedDate(isOpen ? null : day.date)}
+          >
+            <time dateTime={day.date}>{dayjs(day.date).format("ddd, DD MMM YYYY")}</time>
+            <span className="hrAttendanceStatusRow">
+              <Tag color={day.checkedIn ? "green" : undefined}>{day.checkedIn} Checked in / 已打卡</Tag>
+              <Tag color={day.fullDayLeave ? "gold" : undefined}>{day.fullDayLeave} Full-day leave / 全天休假</Tag>
+              <Tag color={day.outstation ? "blue" : undefined}>{day.outstation} Outstation / 外勤</Tag>
+              <Tag color={day.scheduledReview ? "red" : undefined}>{day.scheduledReview} To review / 待核对</Tag>
+            </span>
+            <span className="hrAttendanceDateChevron" aria-hidden="true" />
+          </button>
+          <div className="hrAttendanceDateDetails" id={detailsId} hidden={!isOpen}>
+            {isOpen && (day.people.length === 0
+              ? <Typography.Text type="secondary">No attendance, leave, outstation, or schedule records / 没有打卡、休假、外勤或排班记录</Typography.Text>
+              : <ul className="hrAttendanceRecordList">{day.people.map(person => <li key={person.staffUserId}>
+                <div className="hrAttendanceRecordTitle">{personButton(person, day.date)}{personStatusTags(person)}</div>
+                <AttendanceRecordFields person={person} />
+              </li>)}</ul>)}
+          </div>
+        </li>;
+      })}</ul>}
   </section>;
 
   const staffHistory = <section aria-labelledby="hr-attendance-staff-heading" className="hrAttendanceRecordView">
@@ -543,7 +553,7 @@ export function HrSalaryPage({
 }: HrSalaryPageProps) {
   const isHrManager = Boolean(currentUser?.roles.some((role) => role === "BossAdmin" || role === "HrSalary"));
   const isBossAdmin = Boolean(currentUser?.roles.includes("BossAdmin"));
-  const [entry, setEntry] = useState<"trip" | "network" | "leave" | "balance" | "adjustment" | "profile" | "period">();
+  const [entry, setEntry] = useState<"trip" | "network" | "leave" | "balance" | "adjustment" | "profile" | "month" | "period">();
   const [editingProfile, setEditingProfile] = useState<HrPayrollProfile>();
   const [selectedPunch, setSelectedPunch] = useState<HrAttendanceRecord>();
   const [createdLeaveId, setCreatedLeaveId] = useState<string>();
@@ -567,12 +577,12 @@ export function HrSalaryPage({
   const [previewError, setPreviewError] = useState("");
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewGeneratePeriodId, setPreviewGeneratePeriodId] = useState<string>();
+  const [previewRecalculateStaffId, setPreviewRecalculateStaffId] = useState<string>();
   const [previewSelections, setPreviewSelections] = useState<Record<string, "Prepare" | "Recalculate">>({});
   const [previewReviewing, setPreviewReviewing] = useState(false);
   const [preparingPayslips, setPreparingPayslips] = useState(false);
   const [payrollNotice, setPayrollNotice] = useState("");
   const previewRequestRef = useRef(0);
-  const [payPeriodForm] = Form.useForm();
   const [clockNow, setClockNow] = useState(() => new Date());
   const [holidayEditorOpen, setHolidayEditorOpen] = useState(false);
   const [editingHoliday, setEditingHoliday] = useState<HrPublicHoliday>();
@@ -585,7 +595,9 @@ export function HrSalaryPage({
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const decisionSubmittingRef = useRef(false);
   const [activeTab, setActiveTab] = useState("attendance");
-  const [selectedPayslipPeriodId, setSelectedPayslipPeriodId] = useState<string>();
+  const [savedPayslipPeriodId, setSavedPayslipPeriodId] = useState<string>();
+  const [draftPayMonth, setDraftPayMonth] = useState<dayjs.Dayjs>();
+  const selectedPayslipPeriodId = draftPayMonth ? undefined : savedPayslipPeriodId;
   const [selectedPayslipId, setSelectedPayslipId] = useState<string>();
   const selectedPayslip = selectedPayslipId ? payslips.find((slip) => slip.id === selectedPayslipId) : undefined;
   const [recordFilters, setRecordFilters] = useState<Record<HrRecordListKey, HrRecordFilters>>(initialHrRecordFilters);
@@ -657,7 +669,7 @@ export function HrSalaryPage({
   }, [createdLeaveId, leaveType]);
 
   useEffect(() => {
-    setSelectedPayslipPeriodId((current) => current && payPeriods.some((period) => period.id === current) ? current : payPeriods[0]?.id);
+    setSavedPayslipPeriodId((current) => current && payPeriods.some((period) => period.id === current) ? current : payPeriods[0]?.id);
   }, [payPeriods]);
 
   useEffect(() => {
@@ -676,7 +688,8 @@ export function HrSalaryPage({
     setPayrollPreview([]);
     setPreviewSelections({});
     setPreviewError("");
-  }, [payPeriods, payslips, payrollProfiles, attendance, leaveRequests]);
+    setPreviewBusy(false);
+  }, [payslips, payrollProfiles, attendance, leaveRequests]);
 
   const clockIn = async () => {
     setClockBusy(true);
@@ -703,10 +716,23 @@ export function HrSalaryPage({
     previewRequestRef.current += 1;
     setPreviewGeneratePeriodId(undefined); setPayrollPreview([]); setPreviewSelections({}); setLoanReviewCandidates([]); setLoanReviewInputs({}); setLoanReviewError(""); setPreviewError(""); setPreviewBusy(false);
   };
-  const loadPayrollPreview = async (recalculateStaffId?: string) => {
-    if (!isHrManager || !selectedPayslipPeriodId) return;
-    const periodId = selectedPayslipPeriodId;
+  const selectPayslipPeriod = (periodId?: string, draftMonth?: dayjs.Dayjs) => {
+    closePayrollPreview();
+    if (periodId) setSavedPayslipPeriodId(periodId);
+    setDraftPayMonth(draftMonth);
+    setSelectedPayslipId(undefined);
+    setPayrollNotice("");
+    setRecordPages((current) => ({ ...current, payslips: 1 }));
+  };
+  const selectPayrollMonth = (month: dayjs.Dayjs) => {
+    const { startDate, endDate } = payPeriodDefaults(month);
+    const saved = payPeriods.find(period => period.startDate === startDate.format("YYYY-MM-DD") && period.endDate === endDate.format("YYYY-MM-DD"));
+    selectPayslipPeriod(saved?.id, saved ? undefined : month);
+  };
+  const loadPayrollPreview = async (recalculateStaffId?: string, periodId = selectedPayslipPeriodId) => {
+    if (!isHrManager || !periodId) return;
     const requestId = ++previewRequestRef.current;
+    setPreviewRecalculateStaffId(recalculateStaffId);
     setPreviewBusy(true); setPreviewError(""); setLoanReviewError(""); setPayrollNotice(""); setPayrollPreview([]); setPreviewSelections({}); setLoanReviewCandidates([]); setLoanReviewInputs({}); setPreviewReviewing(Boolean(recalculateStaffId)); setPreviewGeneratePeriodId(periodId);
     try {
       const [candidates, reviewCandidates] = await Promise.all([
@@ -1508,6 +1534,7 @@ export function HrSalaryPage({
                 <div className="hrEntryActions"><Button type="primary" onClick={() => setEntry("leave")}>Request leave / 申请请假</Button></div>
                   {entry === "leave" && <HrEntryDialog title="Request leave / 申请请假" submitLabel={createdLeaveId ? "Finish / 完成" : "Submit request / 提交申请"} onClose={closeEntry} submitDisabled={!createdLeaveId && (calculatedLeaveDays <= 0 || leaveCalculationPreviewBusy || Boolean(leaveCalculationPreviewError))}
                     name="hrLeaveRequest"
+                    width={dialogWidths.formWide}
                     form={leaveForm}
                     className="leaveRequestForm"
                     onFinish={async (values) => {
@@ -1693,32 +1720,54 @@ export function HrSalaryPage({
                       </HrEntryDialog>}
                       <OperationsProTable rowKey="id" columns={payrollProfileColumns} dataSource={payrollProfiles} pagination={{ defaultPageSize: 10, showSizeChanger: true }} scroll={{ x: "max-content" }} locale={{ emptyText: "No payroll profiles yet / 暂无薪资资料" }} />
                     </ProCard>
-                    <div className="hrEntryActions"><Button type="primary" onClick={() => setEntry("period")}>Create pay period / 新增薪资月份</Button></div>
-                      {entry === "period" && <HrEntryDialog title="Create pay period / 新增薪资月份" submitLabel="Create / 新增" onClose={closeEntry} name="hrPayPeriod" form={payPeriodForm} className="formGrid" onFinish={(values) => onCreatePayPeriod(payPeriodFromValues(values))} initialValues={payPeriodDefaults(dayjs(today))}>
-                        <Form.Item name="payPeriod" label="Pay Period / 薪资月份" rules={[{ required: true }]}><DatePicker picker="month" className="fullWidth" format="MMMM YYYY" onChange={(value) => value && payPeriodForm.setFieldsValue(payPeriodDefaults(value))} /></Form.Item>
-                        <Form.Item name="startDate" label="Start / 开始" rules={[{ required: true }]}><DatePicker className="fullWidth" format="YYYY-MM-DD" disabled /></Form.Item>
-                        <Form.Item name="endDate" label="End / 结束" rules={[{ required: true }]}><DatePicker className="fullWidth" format="YYYY-MM-DD" disabled /></Form.Item>
-                        <Form.Item name="workingDays" label="Working Days / 工作天" tooltip={fieldTooltip("Auto-filled for Monday–Friday. Adjust for public holidays if needed.", "Working Days / 工作天 guidance")} rules={[{ required: true }]}><InputNumber className="fullWidth" min={1} /></Form.Item>
-                      </HrEntryDialog>}
                   </>
                 ) }]} />}
-                <Space wrap className="hrPayslipPeriodBar">
-                  <Typography.Text strong>Pay month / 薪资月份{(isHrManager) && <FieldHelp label="Payroll preparation guidance">Select staff, review the amounts, then confirm. Existing payslips are only changed through their separate Recalculate action. / 选择员工、核对金额后再确认；现有薪资单须另行点击重新计算。</FieldHelp>}{(isHrManager || currentUser?.roles.includes("Finance")) && <FieldHelp label="Payroll approval guidance">{"HR prepares → Finance approves → Admin approves & publishes"}<br />{"Enter employee and employer statutory amounts from the applicable assessment. Published and finalized historical payslips are locked. / 法定金额须按适用计算另行填写；已发布及已结算的旧薪资单已锁定。"}</FieldHelp>}</Typography.Text>
-                  <Select
-                    aria-label="Selected pay month / 选择薪资月份"
-                    style={{ width: 260, maxWidth: "100%" }}
-                    value={selectedPayslipPeriodId}
-                    options={payPeriods.map((period) => ({ value: period.id, label: `${period.name} / ${period.workingDays} days / 天` }))}
-                    onChange={(value) => { closePayrollPreview(); setSelectedPayslipPeriodId(value); setSelectedPayslipId(undefined); setRecordPages((current) => ({ ...current, payslips: 1 })); }}
-                    placeholder="Select pay month / 选择月份"
-                  />
-                  {isHrManager && <Button loading={exportingPayroll} disabled={!selectedPayslipPeriodId} onClick={() => void downloadPayroll()}>Export attendance &amp; payroll / 导出考勤与薪资</Button>}
-                  {isHrManager && <Button type="primary" style={{ minHeight: 44 }} disabled={!selectedPayslipPeriodId || previewBusy || preparingPayslips} onClick={() => void loadPayrollPreview()}>Prepare new payslips / 准备新薪资单</Button>}
-                </Space>
-
-
+                <div className="hrPayslipPeriodBar">
+                  <div className="hrPayslipMonthGroup">
+                    <Typography.Text strong>Pay month / 薪资月份{isHrManager && <FieldHelp label="Payroll preparation guidance">Select staff, review the amounts, then confirm. Existing payslips are only changed through their separate Recalculate action. / 选择员工、核对金额后再确认；现有薪资单须另行点击重新计算。</FieldHelp>}{(isHrManager || currentUser?.roles.includes("Finance")) && <FieldHelp label="Payroll approval guidance">{"HR prepares → Finance approves → Admin approves & publishes"}<br />{"Enter employee and employer statutory amounts from the applicable assessment. Published and finalized historical payslips are locked. / 法定金额须按适用计算另行填写；已发布及已结算的旧薪资单已锁定。"}</FieldHelp>}</Typography.Text>
+                    <Select
+                      aria-label="Selected pay month / 选择薪资月份"
+                      className="hrPayslipPeriodSelect"
+                      value={draftPayMonth ? "unsaved-month" : selectedPayslipPeriodId}
+                      options={[
+                        ...(isHrManager ? [{ value: "choose-month", label: "Choose another month / 选择其他月份" }] : []),
+                        ...payPeriods.map((period) => ({ value: period.id, label: `${period.name} / ${period.workingDays} days / 天` })),
+                        ...(draftPayMonth ? [{ value: "unsaved-month", label: `${draftPayMonth.format("MMMM YYYY")} · Unsaved / 未保存` }] : [])
+                      ]}
+                      onChange={(value) => {
+                        if (value === "choose-month") setEntry("month");
+                        else if (value !== "unsaved-month") selectPayslipPeriod(value);
+                      }}
+                      disabled={(!isHrManager && !payPeriods.length) || previewBusy || preparingPayslips}
+                      placeholder={isHrManager || payPeriods.length ? "Select pay month / 选择月份" : "No saved pay periods / 暂无薪资月份"}
+                    />
+                  </div>
+                  {isHrManager && <div className="hrPayslipPeriodActions">
+                    <Button loading={exportingPayroll} disabled={!selectedPayslipPeriodId} onClick={() => void downloadPayroll()}>Export attendance &amp; payroll / 导出考勤与薪资</Button>
+                    <Button type="primary" disabled={(!selectedPayslipPeriodId && !draftPayMonth) || previewBusy || preparingPayslips} onClick={() => {
+                      if (draftPayMonth) setEntry("period");
+                      else void loadPayrollPreview();
+                    }}>Prepare new payslips / 准备新薪资单</Button>
+                  </div>}
+                </div>
+                {isHrManager && entry === "month" && <HrEntryDialog title="Choose another month / 选择其他月份" submitLabel="Select month / 选择月份" onClose={closeEntry} name="hrPayMonth"
+                  initialValues={{ month: draftPayMonth ?? dayjs(payPeriods.find(period => period.id === selectedPayslipPeriodId)?.startDate ?? today) }}
+                  onFinish={(values) => selectPayrollMonth(values.month)}>
+                  <Form.Item name="month" label="Payroll month / 薪资月份" rules={[{ required: true }]}><DatePicker picker="month" className="fullWidth" format="MMMM YYYY" /></Form.Item>
+                </HrEntryDialog>}
+                {isHrManager && entry === "period" && draftPayMonth && <HrEntryDialog title="Review pay period / 核对薪资月份" submitLabel="Confirm & continue / 确认并继续" onClose={closeEntry} name="hrPayPeriod" className="formGrid"
+                  onFinish={async values => {
+                    const period = await onCreatePayPeriod(payPeriodFromValues({ ...values, payPeriod: draftPayMonth }));
+                    selectPayslipPeriod(period.id);
+                    void loadPayrollPreview(undefined, period.id);
+                  }}
+                  initialValues={payPeriodDefaults(draftPayMonth)}>
+                  <Typography.Paragraph style={{ gridColumn: "1 / -1" }}>{draftPayMonth.format("MMMM YYYY")} · Confirm these dates and working days to save the pay period and review staff. / 请确认日期和工作天数，以保存薪资月份并核对员工薪资。</Typography.Paragraph>
+                  <Form.Item name="startDate" label="Start / 开始" rules={[{ required: true }]}><DatePicker className="fullWidth" format="YYYY-MM-DD" disabled /></Form.Item>
+                  <Form.Item name="endDate" label="End / 结束" rules={[{ required: true }]}><DatePicker className="fullWidth" format="YYYY-MM-DD" disabled /></Form.Item>
+                  <Form.Item name="workingDays" label="Working Days / 工作天" tooltip={fieldTooltip("Auto-filled for Monday–Friday. Adjust for public holidays if needed.", "Working Days / 工作天 guidance")} rules={[{ required: true }, { type: "integer", min: 1 }]}><InputNumber className="fullWidth" min={1} precision={0} /></Form.Item>
+                </HrEntryDialog>}
                 {payrollNotice && <Alert type="error" showIcon message={payrollNotice} />}
-                {!payPeriods.length && <Empty description={isHrManager ? "Create a pay period in Payroll setup first. / 请先在薪资设置新增月份。" : "No pay periods available. / 暂无薪资月份。"} />}
                 <HrRecordFilterControls
                   filters={recordFilters.payslips}
                   total={payslipsForPeriod.length}
@@ -1779,6 +1828,7 @@ export function HrSalaryPage({
         onCancel={closePayrollPreview}
         footer={<Space wrap>
           <Button disabled={preparingPayslips} onClick={closePayrollPreview}>Cancel / 取消</Button>
+          {previewError && <Button disabled={previewBusy || preparingPayslips} onClick={() => void loadPayrollPreview(previewRecalculateStaffId, previewGeneratePeriodId)}>Retry preview / 重试预览</Button>}
           {previewReviewing && !Object.values(previewSelections).includes("Recalculate") && <Button disabled={preparingPayslips} onClick={() => setPreviewReviewing(false)}>Back to selection / 返回选择</Button>}
           {!previewReviewing ? <Button type="primary" disabled={previewBusy || Boolean(previewError) || Object.keys(previewSelections).length === 0} onClick={() => setPreviewReviewing(true)}>Review selected / 核对所选 ({Object.keys(previewSelections).length})</Button> :
             <Button type="primary" loading={preparingPayslips} disabled={previewBusy || Boolean(previewError) || Object.keys(previewSelections).length === 0} onClick={() => void reviewAndGeneratePayslips()}>{Object.values(previewSelections).includes("Recalculate") ? "Confirm recalculation / 确认重新计算" : "Confirm & prepare drafts / 确认生成草稿"} ({Object.keys(previewSelections).length})</Button>}

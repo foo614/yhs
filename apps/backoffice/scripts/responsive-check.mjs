@@ -205,6 +205,10 @@ export const emptyCollectionTemplate = emptyCollections;
 export async function runResponsiveWidth({ page, context, width, output, visualEvidence = false }) {
   const fixtureState = structuredClone(fixtureTemplate);
   const fixtures = fixtureState;
+  fixtures["/api/hr/pay-periods"] = ["08", "09"].map(month => ({
+    id: `period-${month}`, name: `2024-${month}`, startDate: `2024-${month}-01`,
+    endDate: `2024-${month}-${month === "08" ? 31 : 30}`, workingDays: 22, createdAt: "2024-08-01T00:00:00Z"
+  }));
   // Match Calendar's browser-local day, including UTC CI runs around midnight.
   const browserToday = await page.evaluate(() => {
     const now = new Date();
@@ -229,7 +233,11 @@ export async function runResponsiveWidth({ page, context, width, output, visualE
     date.setUTCDate(date.getUTCDate() - (29 - index));
     const dateString = date.toISOString().slice(0, 10);
     const isToday = dateString === browserToday;
-    return { date: dateString, checkedIn: isToday ? 1 : 3 + (index % 4), fullDayLeave: isToday ? 1 : index % 3, outstation: isToday ? 1 : index % 2, scheduledReview: isToday ? 1 : index % 4 === 0 ? 1 : 0, people: isToday ? attendancePeople : [] };
+    const isYesterday = index === 28;
+    const people = isToday ? attendancePeople : isYesterday ? [{
+      ...attendancePeople[0], firstCheckInAt: `${dateString}T01:15:00Z`, lastCheckOutAt: `${dateString}T09:15:00Z`, checkedOut: true, verificationMethod: "OfficeIp"
+    }] : [];
+    return { date: dateString, checkedIn: isToday || isYesterday ? 1 : 0, fullDayLeave: isToday ? 1 : 0, outstation: isToday ? 1 : 0, scheduledReview: isToday ? 1 : 0, people };
   });
   fixtures["/api/hr/dashboard"] = { today: browserToday, checkedInToday: 1, checkedOutToday: 0, openSessionsToday: 1, officeQrSessionsToday: 1, manualSessionsToday: 0, outstationSessionsToday: 0, pendingBusinessTripRequests: 1, activeOutstationToday: 0, upcomingApprovedTrips: 1, fullDayLeaveToday: 1, outstationToday: 1, scheduledReviewToday: 1, days: attendanceDays };
   const emptyCollectionState = new Set(emptyCollectionTemplate);
@@ -253,6 +261,13 @@ await context.route("**/api/**", async route => {
   const request = route.request();
   const url = new URL(request.url());
   const path = url.pathname === "/api/hr/availability-calendar" ? url.pathname + url.search : url.pathname;
+  if (path === "/api/hr/dashboard" && request.method() === "GET") {
+    const dashboard = fixtures[path];
+    const from = url.searchParams.get("from");
+    const to = url.searchParams.get("to");
+    await route.fulfill({ json: { ...dashboard, days: dashboard.days.filter(day => (!from || day.date >= from) && (!to || day.date <= to)) } });
+    return;
+  }
   if (path === "/api/hr/leave-requests/preview" && request.method() === "POST") {
     const body = request.postDataJSON() ?? {};
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ...fixtures[path], staffUserId: body.staffUserId ?? "responsive-test" }) });
@@ -1131,7 +1146,12 @@ try {
           const dashboard = page.locator(".hrAttendanceDashboard");
           await expect(dashboard.getByRole("heading", { name: /Today’s workforce/ })).toBeVisible();
           await expect(page.getByRole("tab", { name: /Attendance Dashboard/ })).toHaveCount(0);
-          await dashboard.getByRole("region", { name: /Day roster/ }).getByRole("button", { name: "Layout Test With A Longer Staff Name" }).click();
+          const roster = dashboard.getByRole("region", { name: /Day roster/ });
+          const rosterDays = roster.locator(".hrAttendanceDateButton");
+          await expect(rosterDays).toHaveCount(30);
+          await expect(rosterDays.first()).toHaveAttribute("aria-expanded", "true");
+          await expect(roster.getByRole("combobox")).toHaveCount(0);
+          await roster.getByRole("button", { name: "Layout Test With A Longer Staff Name" }).click();
           const staffDialog = page.getByRole("dialog", { name: "Layout Test With A Longer Staff Name" });
           await expect(staffDialog).toContainText("Office QR");
           await inspect("hr-attendance-staff-details", width);
@@ -1147,6 +1167,27 @@ try {
           await expect(page.getByRole("dialog")).toContainText("Punch details");
           await page.keyboard.press("Escape");
           await dashboard.getByRole("tab", { name: /By date/ }).click();
+          const weeklyRequest = page.waitForRequest(request => {
+            const url = new URL(request.url());
+            return url.pathname === "/api/hr/dashboard" && url.searchParams.get("from") === attendanceDays.at(-7).date && url.searchParams.get("to") === browserToday;
+          });
+          await dashboard.getByRole("button", { name: /7 days/ }).click();
+          await weeklyRequest;
+          await expect(rosterDays).toHaveCount(7);
+          expect(await rosterDays.locator("time").evaluateAll(dates => dates.map(date => date.dateTime))).toEqual(attendanceDays.slice(-7).reverse().map(day => day.date));
+          await expect(rosterDays.first()).toHaveAttribute("aria-expanded", "true");
+          await expect(rosterDays.first()).toContainText("1 To review");
+          await rosterDays.nth(1).click();
+          await expect(rosterDays.nth(1)).toHaveAttribute("aria-expanded", "true");
+          await expect(rosterDays.first()).toHaveAttribute("aria-expanded", "false");
+          await roster.getByRole("button", { name: "Layout Test With A Longer Staff Name" }).click();
+          await expect(staffDialog.locator(".hrAttendanceSelectedRecord")).toContainText("Office network");
+          await expect(staffDialog.locator(".hrAttendanceSelectedRecord time")).toHaveAttribute("datetime", attendanceDays.at(-2).date);
+          await page.keyboard.press("Escape");
+          await expect(staffDialog).toBeHidden();
+          await rosterDays.nth(2).click();
+          await expect(roster).toContainText("No attendance, leave, outstation, or schedule records");
+          await rosterDays.first().click();
           if (visualEvidence) await dashboard.screenshot({ path: `${output}/attendance-overview-${width}.png` });
           if (width <= 767) {
             await page.locator(".hrMobileSectionPicker .fullWidth").click();
@@ -1251,6 +1292,23 @@ try {
           await expect(leaveDialog.getByLabel(/End Date/)).toHaveValue(malaysiaToday);
           await expect(leaveDialog.getByText("AM / 上午", { exact: true })).toBeVisible();
           await expect(leaveDialog.getByText("PM / 下午", { exact: true })).toBeVisible();
+          if (visualEvidence) await leaveDialog.screenshot({ path: `${output}/request-leave-${width}.png` });
+          const periods = await leaveDialog.locator(".leaveDateGrid .ant-form-item").evaluateAll(items => items.map(item => {
+            const label = item.querySelector("label").getBoundingClientRect();
+            const input = item.querySelector(".ant-picker, .ant-select").getBoundingClientRect();
+            return { labelTop: label.top, inputTop: input.top, left: input.left };
+          }));
+          expect(periods).toHaveLength(4);
+          for (const [index, field] of periods.entries()) {
+            const previous = periods[index - 1];
+            if (previous && field.left > previous.left + 2) {
+              expect(Math.abs(field.labelTop - previous.labelTop), "Adjacent bilingual labels align").toBeLessThanOrEqual(2);
+              expect(Math.abs(field.inputTop - previous.inputTop), "Date and session inputs align").toBeLessThanOrEqual(2);
+            }
+          }
+          if (width >= 1000) {
+            expect(periods.every(field => Math.abs(field.inputTop - periods[0].inputTop) <= 2), "Four leave fields fit on one desktop row").toBe(true);
+          }
           await leaveDialog.getByLabel(/Reason/).fill("Unsaved draft");
           await leaveDialog.getByRole("button", { name: /Cancel/ }).click();
           await requestLeave.click();
@@ -1262,11 +1320,70 @@ try {
           await holiday.getByRole("button", { name: /Cancel/ }).click();
 
           await activateSection("Pay Slip / 薪资单");
-          await page.getByText("Payroll setup / 薪资设置", { exact: true }).click();
-          await page.getByRole("button", { name: /Create pay period/ }).click();
-          const period = page.getByRole("dialog", { name: /Create pay period/ });
-          await expect(period.getByLabel("Start / 开始")).toHaveValue(malaysiaToday.slice(0, 7) + "-01");
-          await period.getByRole("button", { name: /Cancel/ }).click();
+          const bar = page.locator(".hrPayslipPeriodBar");
+          if (width === 1440) {
+            await bar.getByRole("combobox", { name: /Selected pay month/ }).click();
+            await page.locator(".ant-select-item-option:visible").filter({ hasText: "2024-09" }).click();
+            await expect(bar).toContainText("2024-09");
+          }
+          const prepare = await bar.getByRole("button", { name: /Prepare new payslips/ }).boundingBox();
+          const exportButton = await bar.getByRole("button", { name: /Export attendance/ }).boundingBox();
+          expect(Math.abs(prepare.height - exportButton.height), "Payroll actions use the same height").toBeLessThanOrEqual(2);
+          await bar.getByRole("combobox", { name: /Selected pay month/ }).click();
+          await page.locator(".ant-select-item-option:visible").filter({ hasText: "Choose another month" }).click();
+          const pickerDialog = page.getByRole("dialog", { name: /Choose another month|Select pay month/i });
+          if (width === 1440 || width === 1008) {
+            const writes = [];
+            let previewPeriod;
+            const concurrentCreate = width === 1008;
+            const previewReads = [];
+            fixtures["/api/hr/loan-document-claims/review-candidates"] = [];
+            await page.route("**/api/hr/pay-periods", async route => {
+              if (route.request().method() !== "POST") return route.fallback();
+              const saved = { ...route.request().postDataJSON(), id: concurrentCreate ? "other-hr-period" : "new-server-pay-period" };
+              writes.push(saved);
+              fixtures["/api/hr/pay-periods"] = [...fixtures["/api/hr/pay-periods"], saved];
+              if (concurrentCreate) {
+                expectedHrErrors.set("/api/hr/pay-periods", "Failed to load resource: the server responded with a status of 409 (Conflict)");
+                return route.fulfill({ status: 409, json: { message: "Pay period already exists" } });
+              }
+              await route.fulfill({ status: 201, json: saved });
+            });
+            await page.route("**/api/hr/pay-periods/*/preview", async route => {
+              previewPeriod = new URL(route.request().url()).pathname.split("/").at(-2);
+              previewReads.push(previewPeriod);
+              if (concurrentCreate && previewReads.length === 1) {
+                expectedHrErrors.set(new URL(route.request().url()).pathname, "Failed to load resource: the server responded with a status of 503 (Service Unavailable)");
+                return route.fulfill({ status: 503, json: { message: "Temporary preview failure" } });
+              }
+              await route.fulfill({ json: [] });
+            });
+            await pickerDialog.getByLabel("Payroll month / 薪资月份").click();
+            const monthPicker = page.locator(".ant-picker-dropdown:visible");
+            await monthPicker.locator(".ant-picker-header-super-prev-btn").click();
+            await monthPicker.locator('td[title$="-02"]').click();
+            await pickerDialog.getByRole("button", { name: /Select month/ }).click();
+            await expect(pickerDialog).toBeHidden();
+            await expect(bar.getByRole("button", { name: /Export attendance/ })).toBeDisabled();
+            await bar.getByRole("button", { name: /Prepare new payslips/ }).click();
+            const review = page.getByRole("dialog", { name: /Review pay period/ });
+            await expect(review.getByRole("spinbutton")).toBeVisible();
+            expect(writes).toHaveLength(0);
+            await review.getByRole("button", { name: /Confirm.*continue/i }).click();
+            await expect(review).toBeHidden();
+            await expect.poll(() => previewPeriod).toBe(concurrentCreate ? "other-hr-period" : "new-server-pay-period");
+            if (concurrentCreate) {
+              await page.getByRole("button", { name: /Retry preview/ }).click();
+              await expect.poll(() => previewReads.length).toBe(2);
+              expect(previewReads).toEqual(["other-hr-period", "other-hr-period"]);
+            }
+            expect(writes).toHaveLength(1);
+            expect(writes[0].startDate).toMatch(/-02-01$/);
+            await expect(bar).toContainText(writes[0].name);
+            await page.keyboard.press("Escape");
+          } else {
+            await pickerDialog.getByRole("button", { name: /Cancel/ }).click();
+          }
         }
         if (route === "loans" && width <= 720) {
           const status = page.locator(".pageFilterMobileOnly .ant-select").first();

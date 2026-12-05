@@ -123,6 +123,7 @@
 }
 
 .hrAttendanceReviewList,
+.hrAttendanceDateList,
 .hrAttendanceRecordList,
 .hrAttendanceStaffList {
   display: grid;
@@ -145,17 +146,24 @@
 }
 
 .hrAttendanceDashboard .hrAttendancePersonButton {
+  display: block;
   min-width: 0;
+  max-width: 100%;
   min-height: 44px;
   height: auto;
   padding: 4px 0;
-  justify-content: flex-start;
   text-align: start;
   white-space: normal;
   overflow-wrap: anywhere;
   font-weight: 650;
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+.hrAttendancePersonButton > span {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .hrAttendanceTodayPeople summary {
@@ -212,8 +220,7 @@
   line-height: 1.35;
 }
 
-.hrAttendanceRangeControls .ant-picker-range,
-.hrAttendanceDashboard .hrAttendanceDateSelect {
+.hrAttendanceRangeControls .ant-picker-range {
   width: 100%;
   min-height: 44px;
 }
@@ -236,6 +243,75 @@
   display: grid;
   gap: 10px;
   min-width: 0;
+}
+
+.hrAttendanceDateList {
+  gap: 6px;
+}
+
+.hrAttendanceDateItem {
+  min-width: 0;
+  border: 1px solid #dce5e2;
+  border-radius: 6px;
+}
+
+.hrAttendanceDateButton {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: inherit;
+  background: #fff;
+  color: #233c34;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.hrAttendanceDateButton time {
+  font-weight: 650;
+}
+
+.hrAttendanceDateButton:hover,
+.hrAttendanceDateButton[aria-expanded="true"] {
+  background: #f3f8f6;
+}
+
+.hrAttendanceDateButton:focus-visible {
+  outline: 2px solid #0b705c;
+  outline-offset: -2px;
+}
+
+.hrAttendanceDateChevron {
+  grid-column: 2;
+  grid-row: 1;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 3px;
+  border-inline-end: 1px solid currentColor;
+  border-block-end: 1px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.hrAttendanceDateButton[aria-expanded="true"] .hrAttendanceDateChevron {
+  transform: rotate(45deg);
+}
+
+.hrAttendanceStatusRow {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  gap: 3px 6px;
+  min-width: 0;
+}
+
+.hrAttendanceDateDetails {
+  padding: 8px 10px 12px;
+  border-block-start: 1px solid #dce5e2;
 }
 
 .hrAttendanceStatusRow .ant-tag,
@@ -349,7 +425,6 @@
   .hrAttendanceRangeOptions { width: auto; grid-template-columns: repeat(3, auto); }
   .hrAttendanceRangeOptions .ant-btn { padding-inline: 12px; }
   .hrAttendanceRangeControls .ant-picker-range { width: min(100%, 292px); }
-  .hrAttendanceDashboard .hrAttendanceDateSelect { width: min(100%, 212px); }
   .hrAttendanceRecordList dl { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
@@ -358,6 +433,9 @@
   .hrAttendanceSurface { padding: 20px; }
   .hrAttendanceMetric { padding: 12px 16px; }
   .hrAttendanceStaffList { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hrAttendanceDateButton { grid-template-columns: minmax(145px, auto) minmax(0, 1fr) auto; }
+  .hrAttendanceDateButton .hrAttendanceStatusRow { grid-column: 2; }
+  .hrAttendanceDateChevron { grid-column: 3; }
   .hrAttendanceRecordView .hrAttendanceRecordList > li {
     display: grid;
     grid-template-columns: minmax(155px, 1fr) minmax(0, 3fr);

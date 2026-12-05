@@ -2884,7 +2884,8 @@ export const reviewLoanDocumentClaim = (id: string, approve: boolean, comment: s
 export const getHrLoanReviewCandidates = (payPeriodId: string) => request<HrLoanReviewCandidate[]>(`/api/hr/loan-document-claims/review-candidates?payPeriodId=${encodeURIComponent(payPeriodId)}`);
 export const reviewHrLoanCandidate = (loanId: string, decision: HrLoanCandidateDecision) => request(`/api/hr/loan-document-claims/review-candidates/${encodeURIComponent(loanId)}`, { method: "POST", body: JSON.stringify(decision) });
 
-export async function getHrPayPeriods(): Promise<HrPayPeriod[]> {
+export async function getHrPayPeriods({ allowFallback = true } = {}): Promise<HrPayPeriod[]> {
+  if (!allowFallback) return request<HrPayPeriod[]>("/api/hr/pay-periods", { cache: "no-store" });
   return getWithNetworkFallback("/api/hr/pay-periods", fallbackHrPayPeriods());
 }
 

@@ -1206,6 +1206,34 @@ export default function App() {
     }
   }
 
+  async function createPayPeriodForPreparation(period: HrPayPeriod): Promise<HrPayPeriod> {
+    const findSavedPeriod = (periods: HrPayPeriod[]) => {
+      setHrPayPeriods(periods);
+      const saved = periods.find(item => item.startDate === period.startDate && item.endDate === period.endDate);
+      if (saved && saved.workingDays !== period.workingDays) {
+        throw new Error(`${saved.name} is already saved with ${saved.workingDays} working days. Review and enter that number to use it. / 此薪资月份已保存为 ${saved.workingDays} 个工作天，请核对并输入该天数。`);
+      }
+      if (!saved && periods.some(item => item.startDate <= period.endDate && item.endDate >= period.startDate)) {
+        throw new Error("These dates overlap a saved pay period. Cancel and choose the saved period from the list. / 此日期范围与已保存的薪资月份重叠，请取消并从列表选择现有期间。");
+      }
+      return saved;
+    };
+    const existing = findSavedPeriod(await getHrPayPeriods({ allowFallback: false }));
+    if (existing) return existing;
+
+    try {
+      const saved = await createHrPayPeriod(period);
+      setHrPayPeriods((items) => replaceByIdOrPrepend(items, saved));
+      return saved;
+    } catch (error) {
+      // Another HR manager may have saved the same period, or the POST response may have been lost.
+      const periods = await getHrPayPeriods({ allowFallback: false }).catch(() => undefined);
+      const saved = periods && findSavedPeriod(periods);
+      if (saved) return saved;
+      throw error;
+    }
+  }
+
   async function runUpdate<T>(action: () => Promise<T>, success: (record: T) => void, text: string) {
     try {
       const record = await action();
@@ -1694,9 +1722,7 @@ export default function App() {
               onUpdatePayrollProfile={async (profile) => {
                 await runHrEntrySave(() => updateHrPayrollProfile(profile), (record) => setHrPayrollProfiles((items) => replaceByIdOrPrepend(items, record)), "Payroll profile updated");
               }}
-              onCreatePayPeriod={async (period) => {
-                await runHrEntrySave(() => createHrPayPeriod(period), (record) => setHrPayPeriods((items) => [record, ...items]), "Pay period created");
-              }}
+              onCreatePayPeriod={createPayPeriodForPreparation}
               onGeneratePayslips={async (payPeriodId: string, selections: HrPayslipSelection[]) => {
                 const records = await generateHrPayslips(payPeriodId, selections);
                 setHrPayslips((items) => mergeById(items, records));

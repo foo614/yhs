@@ -275,7 +275,7 @@ describe("HR attendance dashboard", () => {
       onUpdatePolicy: noOp,
       onCreateAdjustment: noOp,
       onUpdatePayrollProfile: noOp,
-      onCreatePayPeriod: noOp,
+      onCreatePayPeriod: async period => period,
       onGeneratePayslips: noOp
     };
 
