@@ -75,10 +75,10 @@ describe("finance module navigation", () => {
   });
 
   it("describes the actual searchable fields for each finance tab", () => {
-    expect(financeSearchCopy("payments").placeholder).toBe("Search plate, customer, sales invoice or reference");
+    expect(financeSearchCopy("payments").placeholder).toBe("Search plate");
     expect(financeSearchCopy("settlements").placeholder).toBe("Search plate, owner or deadline");
     expect(financeSearchCopy("commissions").placeholder).toBe("Search plate or broker");
-    expect(financeSearchCopy("debt").placeholder).toBe("Search plate, customer, date or notes");
+    expect(financeSearchCopy("debt").placeholder).toBe("Search plate");
     expect(financeSearchCopy("vouchers").placeholder).toBe("Search plate, payee, purpose or notes");
     expect(financeSearchCopy("daily").placeholder).toBe("Search description or due date");
   });

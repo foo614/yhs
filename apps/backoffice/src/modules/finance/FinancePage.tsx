@@ -27,6 +27,7 @@ import { settlementTotals } from "../../settlements";
 import {
   brokerCommissionCreateBlockReason,
   calculateFinanceNettPrice,
+  canAddDebtRecoveryPayment,
   canReconcilePayment,
   canReopenPaidDailySpend,
   collectionCreateBlockReason,
@@ -36,6 +37,7 @@ import {
   financeSaleNeedsApproval,
   isFinanceV2,
   paymentCreateBlockReason,
+  paymentForDebtRecovery,
   paymentReconcileBlockReason,
   paymentVoucherCreateBlockReason,
   receivableStatusColor,
@@ -329,13 +331,13 @@ export function financeSearchCopy(tab: string) {
     case "commissions":
       return { placeholder: "Search plate or broker", ariaLabel: "Search broker commissions by plate or broker" };
     case "debt":
-      return { placeholder: "Search plate, customer, date or notes", ariaLabel: "Search debt recovery by plate, customer, follow-up date, or notes" };
+      return { placeholder: "Search plate", ariaLabel: "Search debt recovery by plate" };
     case "vouchers":
       return { placeholder: "Search plate, payee, purpose or notes", ariaLabel: "Search payment vouchers by plate, payee, purpose, date, or notes" };
     case "daily":
       return { placeholder: "Search description or due date", ariaLabel: "Search daily spend by description or due date" };
     default:
-      return { placeholder: "Search plate, customer, sales invoice or reference", ariaLabel: "Search sales invoices and collections by plate, customer, invoice, or reference" };
+      return { placeholder: "Search plate", ariaLabel: "Search sales invoices and collections by plate" };
   }
 }
 
@@ -531,6 +533,7 @@ export function FinancePage({
   const eligibleInvoiceVehicles = approvedBuyerVehicles.filter((vehicle) => !payments.some((payment) => payment.vehicleId === vehicle.id));
   const canPrepareInvoice = !paymentRefreshing && !financeVehicleOptionRefreshing && canPrepareFinanceInvoice(paymentLoadError, financeVehicleOptionLoadError, eligibleInvoiceVehicles.length);
   const registerBlocked = (register: FinanceRegisterKey) => Boolean(registerLoadState?.[register]?.loading || registerLoadState?.[register]?.error);
+  const paymentsById = useMemo(() => new Map(payments.map((payment) => [payment.id, payment])), [payments]);
   const [uploadPaymentId, setUploadPaymentId] = useState(payments[0]?.id ?? "");
   const [editPaymentId, setEditPaymentId] = useState(payments[0]?.id ?? "");
   const [editDailySpendId, setEditDailySpendId] = useState(dailySpends[0]?.id ?? "");
@@ -613,6 +616,7 @@ export function FinancePage({
   const [purchaseInvoiceConfirmationError, setPurchaseInvoiceConfirmationError] = useState<{ invoiceId: string; message: string }>();
   const [adjustInvoicePrice, setAdjustInvoicePrice] = useState(false);
   const [collectionPaymentId, setCollectionPaymentId] = useState<string>();
+  const [collectionDebtId, setCollectionDebtId] = useState<string>();
   const [collectionIdempotencyKey, setCollectionIdempotencyKey] = useState<string>();
   const [v2DetailsPaymentId, setV2DetailsPaymentId] = useState<string>();
   const [reverseCollectionId, setReverseCollectionId] = useState<string>();
@@ -635,6 +639,11 @@ export function FinancePage({
   const legacyBrokerCommissions = useMemo(() => brokerCommissions.filter((commission) => !commission.approvalStatus), [brokerCommissions]);
   const selectedEditBrokerCommission = brokerCommissions.find((commission) => commission.id === editBrokerCommissionId);
   const selectedEditDebtRecovery = debtRecoveries.find((debt) => debt.id === editDebtRecoveryId) ?? debtRecoveries[0];
+  const selectedDebtPayment = selectedEditDebtRecovery && paymentForDebtRecovery(selectedEditDebtRecovery, paymentsById);
+  const collectionDebt = collectionDebtId && debtRecoveries.find((debt) => debt.id === collectionDebtId);
+  const collectionDebtBlocked = Boolean(collectionDebtId && (!collectionDebt || !selectedCollectionPayment ||
+    paymentForDebtRecovery(collectionDebt, paymentsById)?.id !== selectedCollectionPayment.id ||
+    !canAddDebtRecoveryPayment(collectionDebt, selectedCollectionPayment) || registerBlocked("debtRecoveries")));
   const selectedEditPaymentVoucher = paymentVouchers.find((voucher) => voucher.id === editPaymentVoucherId) ?? paymentVouchers[0];
   const selectedPurchaseInvoiceDetails = purchaseInvoices.find((invoice) => invoice.id === purchaseInvoiceDetailsId);
   const dashboardToday = singaporeTodayIsoDate();
@@ -924,6 +933,9 @@ export function FinancePage({
   const selectDebtRecovery = (debtId: string) => {
     setEditDebtRecoveryId(debtId);
     setFinanceEditorOpen("debtRecovery");
+    const debt = debtRecoveries.find((item) => item.id === debtId);
+    const payment = debt && paymentForDebtRecovery(debt, paymentsById);
+    if (payment) setUploadPaymentId(payment.id);
   };
 
   const selectPaymentVoucher = (voucherId: string) => {
@@ -1043,24 +1055,31 @@ export function FinancePage({
     }
   };
 
-  const openAddPayment = (payment: PaymentRecord) => {
-    const amount = payment.availableToAllocate ?? payment.balanceAmount ?? payment.nettPrice;
+  const openAddPayment = (payment: PaymentRecord, debtId?: string) => {
     setUploadPaymentId(payment.id);
     setCollectionPaymentId(payment.id);
+    setCollectionDebtId(debtId);
     setCollectionIdempotencyKey(newId());
     collectionForm.setFieldsValue({
-      amount,
+      amount: debtId ? undefined : payment.availableToAllocate ?? payment.balanceAmount ?? payment.nettPrice,
       method: "BankTransfer",
       tradeInVehicleId: undefined,
       financingStatus: "NotApplicable",
-      receivedDate: dayjs(),
+      receivedDate: debtId ? undefined : dayjs(),
       reference: undefined,
       notes: undefined
     });
   };
 
+  const closeCollection = () => {
+    setCollectionPaymentId(undefined);
+    setCollectionDebtId(undefined);
+    setCollectionIdempotencyKey(undefined);
+    collectionForm.resetFields();
+  };
+
   const submitCollection = async (values: CollectionFormValues) => {
-    if (!selectedCollectionPayment || !collectionIdempotencyKey) return;
+    if (!selectedCollectionPayment || !collectionIdempotencyKey || collectionDebtBlocked) return;
     const input: CollectionCreateInput = {
       idempotencyKey: collectionIdempotencyKey,
       amount: Number(values.amount ?? 0),
@@ -1083,12 +1102,15 @@ export function FinancePage({
     }
 
     const save = async () => {
+      if (collectionDebtId) requireCurrentData("debtRecoveries");
       const updated = await runV2Mutation(`collection-${selectedCollectionPayment.id}`, () => onCreateCollection(selectedCollectionPayment.id, input));
-      setCollectionPaymentId(undefined);
-      setCollectionIdempotencyKey(undefined);
-      collectionForm.resetFields();
-      setUploadPaymentId(updated.id);
-      setV2DetailsPaymentId(updated.id);
+      closeCollection();
+      if (collectionDebtId) {
+        selectDebtRecovery(collectionDebtId);
+      } else {
+        setUploadPaymentId(updated.id);
+        setV2DetailsPaymentId(updated.id);
+      }
     };
     const balance = selectedCollectionPayment.balanceAmount ?? selectedCollectionPayment.nettPrice;
     if (matchingTradeIn && input.method === "TradeInCredit") {
@@ -1410,17 +1432,21 @@ export function FinancePage({
     </Space>
   );
 
-  const renderDebtActions = (debt: DebtRecoveryCase) => (
-    <Space className="tableActionGroup" wrap size={6}>
-      <Button size="small" type="primary" onClick={() => selectDebtRecovery(debt.id)}>Details</Button>
-      <Button size="small" onClick={() => onOpenCustomer(debt.customerId)}>Customer 360</Button>
-      {debt.status === "Open" ? (
-        <Button size="small" disabled={legacySaving || registerBlocked("debtRecoveries")} onClick={() => void runLegacyMutation("debtRecoveries", `debt-${debt.id}`, () => onUpdateDebtRecovery({ ...debt, status: "FollowedUp" }))}>Mark followed up</Button>
-      ) : (
-        <Button size="small" onClick={() => void runLegacyMutation("debtRecoveries", `debt-${debt.id}`, () => onUpdateDebtRecovery({ ...debt, status: "Closed" }))} disabled={debt.status === "Closed" || legacySaving || registerBlocked("debtRecoveries")}>Close</Button>
-      )}
-    </Space>
-  );
+  const renderDebtActions = (debt: DebtRecoveryCase) => {
+    const payment = paymentForDebtRecovery(debt, paymentsById);
+    return (
+      <Space className="tableActionGroup" wrap size={6}>
+        <Button size="small" type="primary" onClick={() => selectDebtRecovery(debt.id)}>Details</Button>
+        {payment && canAddDebtRecoveryPayment(debt, payment) && <Button size="small" disabled={Boolean(paymentLoadError || paymentRefreshing || registerBlocked("debtRecoveries"))} onClick={() => openAddPayment(payment, debt.id)}>Add payment</Button>}
+        <Button size="small" onClick={() => onOpenCustomer(debt.customerId)}>Customer 360</Button>
+        {debt.status === "Open" ? (
+          <Button size="small" disabled={legacySaving || registerBlocked("debtRecoveries")} onClick={() => void runLegacyMutation("debtRecoveries", `debt-${debt.id}`, () => onUpdateDebtRecovery({ ...debt, status: "FollowedUp" }))}>Mark followed up</Button>
+        ) : (
+          <Button size="small" onClick={() => void runLegacyMutation("debtRecoveries", `debt-${debt.id}`, () => onUpdateDebtRecovery({ ...debt, status: "Closed" }))} disabled={debt.status === "Closed" || legacySaving || registerBlocked("debtRecoveries")}>Close</Button>
+        )}
+      </Space>
+    );
+  };
 
   const renderVoucherDocument = (voucher: PaymentVoucher) => (
     <DocumentPreviewButton
@@ -1453,19 +1479,7 @@ export function FinancePage({
         </Space>
       )
     },
-    {
-      title: "Customer / 客户",
-      render: (_, row) => {
-        const customerId = financePaymentCustomerId(row, vehicles, loans);
-        return customerId ? (
-          <Typography.Link href={`/customer-360?customerId=${encodeURIComponent(customerId)}`} onClick={(event) => { event.preventDefault(); onOpenCustomer(customerId); }}>
-            {financePaymentCustomerLabel(row, vehicles, customers, loans)}
-          </Typography.Link>
-        ) : <Typography.Text type="secondary">Not linked / 未关联</Typography.Text>;
-      }
-    },
     { title: "Created / 建立时间", dataIndex: "createdAt", render: (value) => formatDisplayDateTime(value) },
-    { title: "Sales Invoice Total / 销售发票总额", dataIndex: "nettPrice", render: (value, row) => formatMoney(isFinanceV2(row) ? row.invoice?.amount ?? value : value) },
     {
       title: "Collected / 已收",
       render: (_, row) => isFinanceV2(row) ? formatMoney(row.collectedAmount ?? 0) : <Tag color={row.status === "Reconciled" ? "green" : "orange"}>{row.status}</Tag>
@@ -1540,15 +1554,12 @@ export function FinancePage({
   ];
   const debtRecoveryColumns: ColumnsType<DebtRecoveryCase> = [
     { title: "Car Plate / 车牌", dataIndex: "vehicleId", render: (vehicleId) => plateFor(vehicles, vehicleId) },
-    { title: "Customer / 客户", dataIndex: "customerId", render: (customerId) => customerLabel(customers, customerId) },
     { title: "Balance / 欠款", dataIndex: "balanceAmount", render: (value) => formatMoney(value) },
-    { title: "Follow Up / 跟进", dataIndex: "followUpDate" },
     { title: "Status / 状态", dataIndex: "status", render: (status) => <Tag color={status === "Closed" ? "green" : status === "FollowedUp" ? "blue" : "orange"}>{financeStatusLabel(status)}</Tag> },
-    { title: "Notes / 备注", dataIndex: "notes", render: (value) => value || "-" },
     {
       title: "Action / 操作",
       fixed: "right",
-      width: 290,
+      width: 360,
       render: (_, row) => renderDebtActions(row)
     }
   ];
@@ -1602,25 +1613,14 @@ export function FinancePage({
   const outstandingLegacyCount = legacyPayments.filter(payment => payment.status !== "Reconciled").length;
   const salesInvoicePayments = newestRecordsFirst(visibleSalesInvoicePayments(payments), record => record.createdAt);
   const filteredPayments = filterFinanceRowsByFields(filterFinanceRows(salesInvoicePayments, financeKeyword, financeStatus, (payment) => [
-    plateFor(vehicles, payment.vehicleId),
-    financePaymentCustomerLabel(payment, vehicles, customers, loans),
-    payment.receiptNumber,
-    payment.invoiceNumber,
-    payment.invoice?.invoiceNumber,
-    payment.bankName,
-    payment.bankFollowUpDate,
-    ...(payment.collections ?? []).flatMap((collection) => [collection.reference, collection.method, collection.status, collection.financingStatus])
+    plateFor(vehicles, payment.vehicleId)
   ], (payment) => isFinanceV2(payment)
     ? [
         payment.receivableStatus ?? "Draft",
         ...(payment.collections ?? []).flatMap((collection) => [collection.status, collection.financingStatus])
       ]
     : payment.status), financeFieldFilters, (payment) => ({
-      plate: plateFor(vehicles, payment.vehicleId),
-      customer: financePaymentCustomerLabel(payment, vehicles, customers, loans),
-      receipt: payment.receiptNumber,
-      invoice: payment.invoiceNumber ?? payment.invoice?.invoiceNumber,
-      bank: payment.bankName
+      plate: plateFor(vehicles, payment.vehicleId)
     })).filter((payment) => matchesDashboardFinanceFocus(
     dashboardFocus,
     payment.vehicleId,
@@ -1634,8 +1634,8 @@ export function FinancePage({
     plateFor(vehicles, commission.vehicleId), commission.brokerName
   ], (commission) => brokerCommissionStatus(commission)), financeFieldFilters, (commission) => ({ plate: plateFor(vehicles, commission.vehicleId), broker: commission.brokerName })).filter((commission) => matchesDashboardFinanceFocus(dashboardFocus, commission.vehicleId)), { month: commissionMonth, broker: commissionBroker });
   const filteredDebtRecoveries = filterFinanceRowsByFields(filterFinanceRows(newestRecordsFirst(debtRecoveries, record => record.followUpDate), financeKeyword, financeStatus, (debt) => [
-    plateFor(vehicles, debt.vehicleId), customerLabel(customers, debt.customerId), debt.followUpDate, debt.notes
-  ], (debt) => debt.status), financeFieldFilters, (debt) => ({ plate: plateFor(vehicles, debt.vehicleId), customer: customerLabel(customers, debt.customerId), followUp: debt.followUpDate })).filter((debt) => matchesDashboardFinanceFocus(dashboardFocus, debt.vehicleId, dashboardFocus.attention === "open" ? debt.status !== "Closed" : true));
+    plateFor(vehicles, debt.vehicleId)
+  ], (debt) => debt.status), financeFieldFilters, (debt) => ({ plate: plateFor(vehicles, debt.vehicleId) })).filter((debt) => matchesDashboardFinanceFocus(dashboardFocus, debt.vehicleId, dashboardFocus.attention === "open" ? debt.status !== "Closed" : true));
   const filteredPaymentVouchers = filterFinanceRowsByFields(filterFinanceRows(newestRecordsFirst(paymentVouchers, record => record.issuedDate), financeKeyword, financeStatus, (voucher) => [
     plateFor(vehicles, voucher.vehicleId), voucher.payeeName, voucher.purpose, voucher.issuedDate, voucher.notes
   ], (voucher) => voucher.status), financeFieldFilters, (voucher) => ({ plate: plateFor(vehicles, voucher.vehicleId), payee: voucher.payeeName, purpose: voucher.purpose, issuedDate: voucher.issuedDate })).filter((voucher) => matchesDashboardFinanceFocus(dashboardFocus, voucher.vehicleId, dashboardFocus.attention === "open" ? voucher.status !== "Paid" : dashboardFocus.attention === "due" ? voucher.status !== "Paid" && voucher.issuedDate <= dashboardToday : true));
@@ -2075,7 +2075,6 @@ export function FinancePage({
           <div className="mobileRecordList">
           {!paymentLoadError && !paymentRefreshing && filteredPayments.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={paymentEmptyText} />}
           {visiblePayments.map((payment) => {
-            const customerId = financePaymentCustomerId(payment, vehicles, loans);
             if (isFinanceV2(payment)) {
               return (
                 <article className="mobileRecordCard financeV2MobileCard" key={payment.id}>
@@ -2084,12 +2083,10 @@ export function FinancePage({
                       <Typography.Text className="mobileRecordEyebrow">Car Plate / 车牌</Typography.Text>
                       <Typography.Text type="secondary">{plateFor(vehicles, payment.vehicleId)}</Typography.Text>
                       <Typography.Title level={5}>{financeVehicleDescription(vehicles, payment.vehicleId)}</Typography.Title>
-                      {customerId ? <Typography.Link href={`/customer-360?customerId=${encodeURIComponent(customerId)}`} onClick={(event) => { event.preventDefault(); onOpenCustomer(customerId); }}>{financePaymentCustomerLabel(payment, vehicles, customers, loans)}</Typography.Link> : <Typography.Text type="secondary">Customer not linked / 未关联客户</Typography.Text>}
                     </div>
                     <Tag color={receivableStatusColor(payment.receivableStatus)}>{receivableStatusLabel(payment.receivableStatus)}</Tag>
                   </div>
                   <div className="mobileRecordMeta">
-                    <span><small>Sales Invoice Total / 销售发票总额</small><strong>{formatMoney(payment.invoice?.amount ?? payment.nettPrice)}</strong></span>
                     <span><small>Collected / 已收</small><strong>{formatMoney(payment.collectedAmount ?? 0)}</strong></span>
                     <span><small>Balance Due / 未收</small><strong>{formatMoney(payment.balanceAmount ?? payment.nettPrice)}</strong></span>
                   </div>
@@ -2106,12 +2103,10 @@ export function FinancePage({
                   <Typography.Text className="mobileRecordEyebrow">Car Plate / 车牌</Typography.Text>
                   <Typography.Text type="secondary">{plateFor(vehicles, payment.vehicleId)}</Typography.Text>
                   <Typography.Title level={5}>{financeVehicleDescription(vehicles, payment.vehicleId)}</Typography.Title>
-                  {customerId ? <Typography.Link href={`/customer-360?customerId=${encodeURIComponent(customerId)}`} onClick={(event) => { event.preventDefault(); onOpenCustomer(customerId); }}>{financePaymentCustomerLabel(payment, vehicles, customers, loans)}</Typography.Link> : <Typography.Text type="secondary">Customer not linked / 未关联客户</Typography.Text>}
                 </div>
                 <Space wrap size={4}><Tag>Legacy</Tag><Tag color={payment.status === "Reconciled" ? "green" : "orange"}>{payment.status}</Tag></Space>
               </div>
               <div className="mobileRecordMeta">
-                <span><small>Nett Price / 净价</small><strong>{formatMoney(payment.nettPrice)}</strong></span>
                 <span><small>Bank Follow Up / 银行跟进</small><strong>{payment.bankFollowUpDate || "-"}</strong></span>
               </div>
               <div className="mobileRecordSection">
@@ -2131,7 +2126,7 @@ export function FinancePage({
           })}
           <Pagination className="mobileRecordPagination" current={paymentPage} pageSize={financePageSize} total={filteredPayments.length} showSizeChanger pageSizeOptions={[10, 20, 30, 50, 100]} onChange={(page, size) => { setFinancePage(size === financePageSize ? page : 1); setFinancePageSize(size); }} />
           </div>
-          <OperationsProTable className="desktopDataTable nativeSearchDesktopOnly" rowKey="id" columns={columns} dataSource={filteredPayments} nativeSearch={financeNativeSearch} pagination={tablePagination(filteredPayments.length, paymentPage, setFinancePage, financePageSize, setFinancePageSize)} scroll={{ x: 1120 }} locale={{ emptyText: paymentEmptyText }} />
+          <OperationsProTable className="desktopDataTable nativeSearchDesktopOnly" rowKey="id" columns={columns} dataSource={filteredPayments} nativeSearch={financeNativeSearch} pagination={tablePagination(filteredPayments.length, paymentPage, setFinancePage, financePageSize, setFinancePageSize)} scroll={{ x: 900 }} locale={{ emptyText: paymentEmptyText }} />
         </Space>
       </ProCard>}
       <Modal centered mask={{ closable: false }}
@@ -2231,14 +2226,12 @@ export function FinancePage({
         />}
       </Modal>
       <BusinessDialog mask={{ closable: false }}
-        footer={<div className="financeFormFooter"><Button form="financeCollection" type="primary" htmlType="submit" disabled={!selectedCollectionPayment || Boolean(paymentLoadError || paymentRefreshing) || (selectedCollectionMethod === "TradeInCredit" && !selectedTradeIn)} loading={v2MutationKey === `collection-${selectedCollectionPayment?.id}`}>{selectedCollectionMethod === "TradeInCredit" ? "Review credit / 检查抵扣" : "Add payment"}</Button></div>}
-        title="Add payment / 新增收款"
+        footer={<div className="financeFormFooter"><Button form="financeCollection" type="primary" htmlType="submit" disabled={!selectedCollectionPayment || Boolean(paymentLoadError || paymentRefreshing || collectionDebtBlocked) || (selectedCollectionMethod === "TradeInCredit" && !selectedTradeIn)} loading={v2MutationKey === `collection-${selectedCollectionPayment?.id}`}>{selectedCollectionMethod === "TradeInCredit" ? "Review credit / 检查抵扣" : "Add payment"}</Button></div>}
+        title={collectionDebtId ? "Add debt payment / 新增欠款收款" : "Add payment / 新增收款"}
         width={dialogWidths.data}
         open={Boolean(collectionPaymentId)}
         onClose={() => {
-          setCollectionPaymentId(undefined);
-          setCollectionIdempotencyKey(undefined);
-          collectionForm.resetFields();
+          if (!collectionDebtId || v2MutationKey !== `collection-${collectionPaymentId}`) closeCollection();
         }}
         destroyOnClose
         className="recordEditDrawer financeRecordDrawer financeV2Drawer financeCollectionDialog"
@@ -2246,6 +2239,7 @@ export function FinancePage({
         {selectedCollectionPayment && <div className="financeCollectionLayout">
           <div className="financeCollectionEntry">
             <FinanceV2BalanceSummary payment={selectedCollectionPayment} vehicles={vehicles} customers={customers} />
+            {collectionDebtBlocked && <Alert type="warning" showIcon message="Payment entry is unavailable for this debt case." />}
             <Form id="financeCollection" name="financeCollection" form={collectionForm} layout="vertical" className="drawerForm" onFinish={(values) => void submitCollection(values)}>
               <Form.Item name="method" label="Payment method / 收款方式" tooltip={fieldTooltip(<>{"For physical cash, use Cash Custody"}<br />{"Cash Custody records the actual partial amount, physical handover, independent checker, and official receipt."}</>, "Cash collection guidance")} rules={[{ required: true, message: "Choose a payment method." }]}><Select onChange={(method) => {
                 collectionForm.setFieldValue("financingStatus", method === "BankDisbursement" ? "Pending" : "NotApplicable");
@@ -2254,7 +2248,7 @@ export function FinancePage({
                   collectionForm.setFieldValue("amount", undefined);
                   setTradeInReloadKey((key) => key + 1);
                 } else if (selectedCollectionMethod === "TradeInCredit") {
-                  collectionForm.setFieldValue("amount", availableCollectionAmount);
+                  collectionForm.setFieldValue("amount", collectionDebtId ? undefined : availableCollectionAmount);
                 }
               }} options={collectionMethodOptions} /></Form.Item>
               {selectedCollectionMethod === "TradeInCredit" && <>
@@ -2279,7 +2273,7 @@ export function FinancePage({
                       collectionForm.setFieldsValue({
                         salesAccountingBook: option.salesAccountingBook ?? collectionForm.getFieldValue("salesAccountingBook"),
                         purchaseAccountingBook: option.purchaseAccountingBook ?? undefined,
-                        amount: Math.min(availableCollectionAmount, option.availableAmount)
+                        amount: collectionDebtId ? undefined : Math.min(availableCollectionAmount, option.availableAmount)
                       });
                     }}
                   />
@@ -2301,7 +2295,7 @@ export function FinancePage({
                 label={selectedCollectionMethod === "TradeInCredit" ? "Net credit / 实际抵扣金额" : "Amount received / 已收金额"}
                 rules={[{ required: true, message: "Enter the payment amount. / 请输入金额。" }]}
               >
-                <InputNumber className="fullWidth" min={0.01} max={selectedCollectionMethod === "TradeInCredit" ? undefined : availableCollectionAmount} disabled={selectedCollectionMethod === "TradeInCredit" && !selectedTradeIn} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} />
+                <InputNumber className="fullWidth" min={collectionDebtId ? undefined : 0.01} max={collectionDebtId || selectedCollectionMethod === "TradeInCredit" ? undefined : availableCollectionAmount} disabled={selectedCollectionMethod === "TradeInCredit" && !selectedTradeIn} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} />
               </Form.Item>
               {selectedTradeIn && <Descriptions size="small" column={1}>
                 <Descriptions.Item label="Open seller payable / 应付卖家余额">{formatMoney(selectedTradeIn.sellerPayableAmount)}</Descriptions.Item>
@@ -2313,7 +2307,7 @@ export function FinancePage({
               <Form.Item name="receivedDate" label={selectedCollectionMethod === "TradeInCredit" ? "Credit date / 抵扣日期" : "Received date / 收款日期"} rules={[{ required: true, message: "Choose the received date." }]}><DatePicker className="fullWidth" /></Form.Item>
               <Form.Item name="reference" label={selectedCollectionMethod === "TradeInCredit" ? "Trade-in agreement reference / 置换协议编号" : "Payment reference / 收款编号"} rules={[{ required: true, whitespace: true, message: "Enter a traceable reference. / 请输入可追溯的编号。" }]}><Input maxLength={100} /></Form.Item>
               <Form.Item name="notes" label="Notes / 备注"><Input.TextArea rows={2} maxLength={500} /></Form.Item>
-              <Button size="small" onClick={() => { setCollectionPaymentId(undefined); changeFinanceTab("cash-custody", undefined, selectedCollectionPayment.id); }}>Open Cash Custody</Button>
+              <Button size="small" disabled={collectionDebtBlocked} onClick={() => { closeCollection(); changeFinanceTab("cash-custody", undefined, selectedCollectionPayment.id); }}>Open Cash Custody</Button>
             </Form>
           </div>
           {collectionHistory(selectedCollectionPayment)}
@@ -2550,6 +2544,7 @@ export function FinancePage({
           <Form.Item name="receiptNumber" label="Customer Receipt No. / 客户收据号"><Input placeholder="RCPT-1001" /></Form.Item>
           <Form.Item name="invoiceNumber" label="Sales Invoice No. / 销售发票号"><Input placeholder="INV-1001" /></Form.Item>
           <Descriptions size="small" column={1} className="fullWidth">
+            {selectedEditPayment && <Descriptions.Item label="Customer / 客户">{financePaymentCustomerLabel(selectedEditPayment, vehicles, customers, loans)}</Descriptions.Item>}
             <Descriptions.Item label="Management Review / 管理层审核">{selectedEditPayment?.bossChecked ? "Reviewed" : "Pending"}</Descriptions.Item>
           </Descriptions>
           {canApproveManagementReview && selectedEditPayment && !selectedEditPayment.bossChecked && <Button disabled={Boolean(paymentLoadError || paymentRefreshing) || legacySaving} loading={legacySaving} onClick={() => approveManagementReview(selectedEditPayment)}>Approve Management Review</Button>}
@@ -2677,6 +2672,7 @@ export function FinancePage({
       >
         <Space direction="vertical" size={12} className="fullWidth">
           {financeFilters}
+          <FinanceListNotice label="Sales invoices and collections" loading={paymentRefreshing} error={paymentLoadError} onRetry={onRetryPayments} />
           <div className="mobileRecordList">
             {!registerLoadState?.debtRecoveries?.error && !registerLoadState?.debtRecoveries?.loading && filteredDebtRecoveries.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={debtRecoveryEmptyText} />}
             {visibleDebtRecoveries.map((debt) => (
@@ -2689,22 +2685,16 @@ export function FinancePage({
                   <Tag color={debt.status === "Closed" ? "green" : debt.status === "FollowedUp" ? "blue" : "orange"}>{financeStatusLabel(debt.status)}</Tag>
                 </div>
                 <div className="mobileRecordMeta">
-                  <span><small>Customer / 客户</small><strong>{customerLabel(customers, debt.customerId)}</strong></span>
                   <span><small>Balance / 欠款</small><strong>{formatMoney(debt.balanceAmount)}</strong></span>
                 </div>
-                <div className="mobileRecordSection">
-                  <Typography.Text className="mobileRecordLabel">Notes / 备注</Typography.Text>
-                  <div className="mobileRecordTextBlock"><span>{debt.notes || "-"}</span></div>
-                </div>
                 <div className="mobileRecordFooter">
-                  <Tag>Follow-up: {debt.followUpDate}</Tag>
                   {renderDebtActions(debt)}
                 </div>
               </article>
             ))}
             <Pagination className="mobileRecordPagination" current={debtRecoveryPage} pageSize={financePageSize} total={filteredDebtRecoveries.length} showSizeChanger pageSizeOptions={[10, 20, 30, 50, 100]} onChange={(page, size) => { setFinancePage(size === financePageSize ? page : 1); setFinancePageSize(size); }} />
           </div>
-          <OperationsProTable className="desktopDataTable nativeSearchDesktopOnly" rowKey="id" columns={debtRecoveryColumns} dataSource={filteredDebtRecoveries} nativeSearch={financeNativeSearch} pagination={tablePagination(filteredDebtRecoveries.length, debtRecoveryPage, setFinancePage, financePageSize, setFinancePageSize)} scroll={{ x: 960 }} locale={{ emptyText: debtRecoveryEmptyText }} />
+          <OperationsProTable className="desktopDataTable nativeSearchDesktopOnly" rowKey="id" columns={debtRecoveryColumns} dataSource={filteredDebtRecoveries} nativeSearch={financeNativeSearch} pagination={tablePagination(filteredDebtRecoveries.length, debtRecoveryPage, setFinancePage, financePageSize, setFinancePageSize)} scroll={{ x: 680 }} locale={{ emptyText: debtRecoveryEmptyText }} />
           <Modal centered mask={{ closable: false }}
         rootClassName="financeOverlay"
             title="New Debt Recovery Case / 新增欠款追讨"
@@ -2784,6 +2774,7 @@ export function FinancePage({
             <Form.Item name="notes" label="Notes / 备注"><Input placeholder="Balance reminder note" /></Form.Item>
 
           </Form>
+          {selectedDebtPayment && collectionHistory(selectedDebtPayment)}
       </BusinessDialog>
       {financeTab === "vouchers" && <ProCard title={<>Purchase invoice accounting review / 收车发票审核<FieldHelp label="Purchase invoice accounting guidance">{"Confirm the displayed official version, invoice date and classified fee lines before AutoCount export."}<br />{"Owner-acquisition corrections reset Finance confirmation. An issued official invoice and a pending Finance review are different states."}</FieldHelp></>}>
 
@@ -3309,9 +3300,7 @@ function financeKeywordSearchFields(tab: string) {
     { name: "broker", label: "Broker" }
   ];
   if (tab === "debt") return [
-    { name: "plate", label: "Plate" },
-    { name: "customer", label: "Customer" },
-    { name: "followUp", label: "Follow-up date" }
+    { name: "plate", label: "Plate" }
   ];
   if (tab === "vouchers") return [
     { name: "plate", label: "Plate" },
@@ -3323,13 +3312,7 @@ function financeKeywordSearchFields(tab: string) {
     { name: "description", label: "Description" },
     { name: "dueDate", label: "Due date" }
   ];
-  return [
-    { name: "plate", label: "Plate" },
-    { name: "customer", label: "Customer" },
-    { name: "receipt", label: "Customer Receipt" },
-    { name: "invoice", label: "Sales Invoice" },
-    { name: "bank", label: "Bank" }
-  ];
+  return [{ name: "plate", label: "Plate" }];
 }
 
 function addCalendarDays(isoDate: string, days: number) {

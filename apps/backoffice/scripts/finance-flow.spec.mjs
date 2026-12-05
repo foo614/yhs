@@ -120,7 +120,17 @@ for (const width of [320, 820, 1440]) {
       else await page.screenshot({ path: testInfo.outputPath(`${name}.png`), fullPage: true });
     };
 
-    await record("TEST1234").getByRole("button", { name: "Details", exact: true }).click();
+    const invoiceRow = record("TEST1234");
+    await expect(invoiceRow).toContainText("97,000.00");
+    await expect(invoiceRow).not.toContainText("98,000.00");
+    await expect(invoiceRow.locator('a[href*="customer-360"]')).toHaveCount(0);
+    if (width > 720) {
+      await expect(page.getByRole("columnheader", { name: /Customer \/ 客户|Sales Invoice Total/ })).toHaveCount(0);
+      const filters = page.locator(".ant-pro-table-search:visible");
+      await expect(filters.getByText("Plate", { exact: true })).toBeVisible();
+      await expect(filters.getByText(/^(Customer|Customer Receipt|Sales Invoice|Bank)$/)).toHaveCount(0);
+    }
+    await invoiceRow.getByRole("button", { name: "Details", exact: true }).click();
     const evidence = page.locator(".secureDocumentEvidence").filter({ hasText: "Synthetic long bilingual receipt" });
     await expect(evidence.getByRole("button", { name: /Preview$/ })).toBeVisible();
     await expect(page.locator(".secureDocumentEvidence iframe")).toHaveCount(0);
@@ -148,8 +158,8 @@ for (const width of [320, 820, 1440]) {
     await capture("commission-validation-footer"); await close();
 
     await activate(3);
-    await expect(record("Synthetic Customer").getByRole("button", { name: "Customer 360", exact: true })).toBeEnabled();
-    await expect(record("Synthetic Customer").getByRole("button", { name: "Mark followed up", exact: true })).toBeEnabled();
+    await expect(record("TEST1234").getByRole("button", { name: "Customer 360", exact: true })).toBeEnabled();
+    await expect(record("TEST1234").getByRole("button", { name: "Mark followed up", exact: true })).toBeEnabled();
     await activate(5);
     await expect(record("Synthetic paid electricity bill").getByRole("button", { name: "Mark paid", exact: true })).toBeDisabled();
     await expect(record("Synthetic paid electricity bill").getByRole("button", { name: "Reopen", exact: true })).toBeEnabled();
@@ -200,6 +210,120 @@ for (const width of [320, 820, 1440]) {
     await expect(page.getByRole("button", { name: /^Sign in$/i })).toBeVisible();
     expect(downloads).toEqual([]);
     await capture("expired-session");
+  });
+}
+
+// Record the operator's actual amount and date on the linked receivable.
+// Keep the original case balance while the collection is pending, including on retry.
+for (const width of [320, 820, 1440]) {
+  test(`Debt payment uses the linked receivable at ${width}px`, async ({ page, context, baseURL }) => {
+    if (!["localhost", "127.0.0.1"].includes(new URL(baseURL).hostname)) throw new Error("Use local fixtures only.");
+    const data = financeFixtures();
+    const [payment] = data["/api/payments"];
+    Object.assign(payment.invoice, { paymentRecordId: payment.id, vehicleId: payment.vehicleId, customerId: payment.customerId, createdAt: payment.createdAt });
+    let [debt] = data["/api/debt-recoveries"];
+    const [collection] = payment.collections;
+    const writes = [];
+    let reconciled = false;
+    await context.addInitScript(() => {
+      localStorage.setItem(`ysheng:module-guide:v2:${encodeURIComponent("responsive-test:BossAdmin")}:${encodeURIComponent("/finance")}`, "seen");
+    });
+    await context.route("**/api/**", async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const path = url.pathname;
+      if (request.method() === "GET") {
+        if (path === "/api/debt-recoveries") return route.fulfill({ json: [debt] });
+        return route.fulfill({ json: data[path] ?? [] });
+      }
+      if (path === "/api/vehicles/test-vehicle/documents" && request.method() === "POST") {
+        expect(url.searchParams.get("paymentRecordId")).toBe(payment.id);
+        expect(url.searchParams.get("collectionTransactionId")).toBe("debt-repayment");
+        const evidence = { ...data[path][0], id: "debt-evidence", collectionTransactionId: "debt-repayment" };
+        data[path].push(evidence);
+        return route.fulfill({ json: evidence });
+      }
+      if (path === "/api/collection-transactions/debt-repayment/reconcile" && request.method() === "POST") {
+        payment.collections[1].status = "Reconciled";
+        payment.collections[1].officialReceiptNumber = "DEBT-OR-1";
+        // The debt register can be ahead of the last payment aggregate served to the client.
+        debt = { ...debt, balanceAmount: 95_749.50 };
+        reconciled = true;
+        return route.fulfill({ json: payment });
+      }
+      const body = request.postDataJSON();
+      writes.push({ path, body });
+      if (path === `/api/debt-recoveries/${debt.id}` && request.method() === "PUT") {
+        debt = { ...body, balanceAmount: payment.balanceAmount };
+        return route.fulfill({ json: debt });
+      }
+      if (path === `/api/payments/${payment.id}/collections` && request.method() === "POST") {
+        if (writes.length === 2) return route.fulfill({ status: 503, json: { message: "Synthetic payment retry required." } });
+        payment.collections = [collection, { ...collection, ...body, id: "debt-repayment" }];
+        payment.availableToAllocate -= body.amount;
+        return route.fulfill({ json: payment });
+      }
+      return route.fulfill({ status: 400, json: { message: "Unexpected write" } });
+    });
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`${baseURL}/finance?tab=debt`);
+    const list = page.locator("#debt-recovery-list-card");
+    const row = list.locator(".mobileRecordCard:visible, .ant-table-row:visible").filter({ hasText: "TEST1234" });
+    const add = row.getByRole("button", { name: "Add payment", exact: true });
+    await expect(row).toBeVisible();
+    await expect(add).toHaveCount(0);
+    await row.getByRole("button", { name: "Details", exact: true }).click();
+    const details = page.getByRole("dialog", { name: /^Debt Case Details/ });
+    await details.getByLabel("Sales invoice / 销售发票", { exact: true }).click();
+    await page.locator(".ant-select-item-option:visible").filter({ hasText: payment.invoice.invoiceNumber }).click();
+    await details.getByRole("button", { name: "Update Debt Case" }).click();
+    await expect(details).toBeHidden();
+    await add.click();
+    expect(writes[0]).toMatchObject({ path: `/api/debt-recoveries/${debt.id}`, body: { paymentRecordId: payment.id } });
+
+    const entry = page.getByRole("dialog", { name: /^Add debt payment/ });
+    const amount = entry.getByRole("spinbutton", { name: /Amount received/ });
+    const date = entry.getByRole("textbox", { name: /Received date/ });
+    const submit = entry.getByRole("button", { name: /Add payment$/ });
+    await expect(amount).toHaveValue("");
+    await expect(date).toHaveValue("");
+    await amount.fill("1250.50");
+    await entry.getByRole("textbox", { name: /Payment reference/ }).fill("DEBT-1250");
+    await submit.click();
+    await expect(date).toHaveAttribute("aria-invalid", "true");
+    expect(writes).toHaveLength(1);
+    await date.fill("2026-09-08");
+    await date.press("Tab");
+    await amount.fill("97000.01");
+    await submit.click();
+    await expect(page.getByText(/cannot exceed the available balance/)).toBeVisible();
+    expect(writes).toHaveLength(1);
+
+    await amount.fill("1250.50");
+    await submit.click();
+    await expect(page.getByText("Synthetic payment retry required.")).toBeVisible();
+    await expect(amount).toHaveValue(/^1,250\.50?$/);
+    await expect(date).toHaveValue("2026-09-08");
+    await expect(submit).not.toHaveClass(/ant-btn-loading/);
+    await submit.click();
+    await expect(details).toBeVisible();
+    const history = details.getByRole("region", { name: "Collection history" });
+    const repayment = history.locator("article").filter({ hasText: "DEBT-1250" });
+    await expect(repayment).toContainText("RM 1,250.50");
+    await expect(repayment).toContainText("2026-09-08");
+    await expect(repayment).toContainText("Pending");
+    await expect(repayment.getByRole("button", { name: "Reconcile", exact: true })).toBeDisabled();
+    await expect(row).toContainText("RM 97,000.00");
+    expect(writes).toHaveLength(3);
+    expect(writes[1]).toMatchObject({ path: `/api/payments/${payment.id}/collections`, body: { amount: 1250.5, receivedDate: "2026-09-08", reference: "DEBT-1250", idempotencyKey: expect.any(String) } });
+    expect(writes[2]).toEqual(writes[1]);
+
+    await repayment.locator('input[type="file"]').setInputFiles({ name: "debt-transfer.pdf", mimeType: "application/pdf", buffer: syntheticPdf() });
+    await repayment.getByRole("button", { name: "Reconcile", exact: true }).click();
+    await page.getByRole("button", { name: "Reconcile & issue receipt" }).click();
+    await expect(repayment).toContainText("Official receipt issued");
+    await expect(row).toContainText("RM 95,749.50");
+    expect(reconciled).toBe(true);
   });
 }
 
