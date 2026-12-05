@@ -553,7 +553,7 @@ All HR endpoints require authenticated back-office access. Staff can access thei
 | `POST` | `/api/hr/attendance/check-in` | Create or update today's check-in for the current staff user. |
 | `POST` | `/api/hr/attendance/check-out` | Create or update today's check-out for the current staff user. |
 | `GET` | `/api/hr/dashboard?from=YYYY-MM-DD&to=YYYY-MM-DD` | Role-scoped Malaysia-day attendance analytics (maximum 93 days): unique checked-in people, approved full-day leave, approved outstation duty, due schedules needing check-in review, and privacy-safe person detail. Missing schedules are not treated as absence. |
-| `GET` | `/api/hr/availability-calendar` | Role-scoped approved leave and outstation availability; other staff details are reduced to busy status. |
+| `GET` | `/api/hr/availability-calendar` | Returns approved leave and outstation dates. With `requestDecisions=true`, returns the actual decision and omits private details. HR/Admin can also see rejected requests, and employees can see their own rejections. |
 | `GET` | `/api/hr/reminder-policies` | Read attendance reminder switches and lead-hour settings. |
 | `PUT` | `/api/hr/reminder-policies/{type}` | HR/Admin update an attendance reminder policy. |
 | `GET` | `/api/hr/reminders` | Role-scoped active reminders for pending approvals, upcoming outstation duty, and missing check-out. |
@@ -567,8 +567,8 @@ All HR endpoints require authenticated back-office access. Staff can access thei
 | `PUT` | `/api/hr/business-trips/{id}/decision` | HR/Admin approve or reject a pending business trip request. Approved trips do not consume leave balance. |
 | `POST` | `/api/hr/business-trips/{id}/cancel` | Staff cancel their own pending/approved request, or HR/Admin cancel any request, while the request end date is today or later in Malaysia. Ended, rejected, and already cancelled requests return structured validation errors. |
 | `GET` | `/api/hr/leave-requests` | List leave and MC requests scoped to the current staff user, or all staff for HR/Admin. |
-| `POST` | `/api/hr/leave-requests` | Submit a leave request. |
-| `PUT` | `/api/hr/leave-requests/{id}/decision` | HR/Admin approve or reject a leave request. A staff member cannot approve their own request. |
+| `POST` | `/api/hr/leave-requests` | Submit a leave request. Preview and submission return HTTP 409 when the same employee already has pending or approved leave or MC for an overlapping date and session. Separate AM and PM requests are allowed. |
+| `PUT` | `/api/hr/leave-requests/{id}/decision` | HR/Admin approve or reject a leave request. A staff member cannot approve their own request. Approval returns HTTP 409 if another approved request already covers the session. |
 | `PUT` | `/api/hr/leave-requests/{id}/cancel` | Staff cancel their own pending leave request; HR/Admin can cancel any pending staff leave request. |
 | `POST` | `/api/hr/leave-requests/{id}/mc` | Upload a medical certificate document for the leave request, max 10 MB. |
 | `GET` | `/api/hr/leave-requests/{id}/mc/content` | Download the medical certificate for the owner or HR/Admin. |
@@ -598,9 +598,14 @@ All HR endpoints require authenticated back-office access. Staff can access thei
 | `POST` | `/api/hr/pay-periods/{id}/generate-payslips` | HR/Admin prepare explicitly selected new payslips or explicitly recalculate editable ones from a current preview. Requires `selections`; never defaults to all staff. |
 | `GET` | `/api/hr/attendance/check-out-preview` | Own open session and scheduled finish; early-checkout indicator. |
 | `GET/PUT` | `/api/hr/work-schedules` | Staff see own dated schedules; HR/Admin set future shifts before attendance starts. Timestamps are UTC, attendance date is Malaysian. |
+| `POST` | `/api/hr/work-schedules/generate` | HR/Admin generate Broker shifts for an inclusive date range of up to 32 days. Targets two shifts per Broker per Monday–Sunday week and at least three Brokers per day. Returns dates with insufficient coverage in `uncoveredDates`. |
+| `POST` | `/api/hr/work-schedules/swap` | HR/Admin exchange two future shifts after schedule, attendance, and leave checks. |
+| `GET/POST` | `/api/hr/work-schedules/swaps` | Brokers see their sent and received requests. Submit `ownShiftId` and `peerShiftId` to request an exchange. |
+| `GET` | `/api/hr/work-schedules/swaps/options/{shiftId}` | Brokers see eligible peer shifts for their own future shift. |
+| `PUT` | `/api/hr/work-schedules/swaps/{id}/{accept}` | The receiving Broker accepts or declines using `true` or `false`. Acceptance revalidates the shifts and exchanges them atomically. Boss Admin receives an HR notification after acceptance. |
 | `GET/POST` | `/api/hr/attendance-corrections` | Self-scoped requests; HR/Admin may submit for staff. Check-in and reason are required; check-out may be omitted and is closed by the Malaysia 23:59 worker. Original times are snapshotted. |
 | `PUT` | `/api/hr/attendance-corrections/{id}/decision` | Separate HR/Admin approves or rejects; rejection requires notes. Approval updates attendance atomically and refuses overlaps, stale originals and payroll locks. |
-| `GET` | `/api/hr/notifications` | Current staff member's persisted manual-attendance request and decision notifications from the last 30 days. |
+| `GET` | `/api/hr/notifications` | Current staff member's attendance correction and Broker shift swap notifications from the last 30 days. |
 | `PUT` | `/api/hr/notifications/{id}/read` | Mark an owned HR attendance notification as read. |
 | `GET` | `/api/hr/pay-periods/{id}/preview` | HR/Admin read-only per-staff candidates with existing payslip, proposed draft, permitted action, blocking reason and preview token. |
 | `PUT` | `/api/hr/payslips/{id}/bonus` | HR/Admin replace the monthly bonus on a version-matched draft. Changed bonuses require reconfirming the statutory calculation reference. |
