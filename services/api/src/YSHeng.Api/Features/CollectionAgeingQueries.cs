@@ -17,9 +17,10 @@ public static class CollectionAgeingQueries
             .Select(collection => new CollectionTransaction { PaymentRecordId = collection.PaymentRecordId, Amount = collection.Amount, Status = collection.Status })
             .ToListAsync(cancellationToken);
         var collectionsByPayment = collections.ToLookup(collection => collection.PaymentRecordId);
+        var representedReceivables = payments.Where(payment => payment.FinanceWorkflowVersion == 2).Select(payment => payment.Id).ToHashSet();
         var debts = await db.DebtRecoveryCases.AsNoTracking()
-            .Where(debt => debt.Status != DebtRecoveryStatus.Closed)
-            .Select(debt => new { debt.Id, debt.VehicleId, debt.BalanceAmount })
+            .Where(debt => debt.Status == DebtRecoveryStatus.Open || debt.Status == DebtRecoveryStatus.FollowedUp)
+            .Select(debt => new { debt.Id, debt.VehicleId, debt.PaymentRecordId, debt.BalanceAmount })
             .ToListAsync(cancellationToken);
 
         // Neither source stores a contractual due date. Follow-up/issue dates are not substitutes.
@@ -27,7 +28,8 @@ public static class CollectionAgeingQueries
                 payment.FinanceWorkflowVersion == 2
                     ? FinanceV2Rules.Balance(payment, collectionsByPayment[payment.Id])
                     : payment.Status != PaymentStatus.Reconciled ? payment.NettPrice : 0m, null))
-            .Concat(debts.Select(debt => new CollectionAgeingRecord("DebtRecoveryCase", debt.Id, debt.VehicleId, debt.BalanceAmount, null)))
+            .Concat(debts.Where(debt => debt.PaymentRecordId is not { } paymentId || !representedReceivables.Contains(paymentId))
+                .Select(debt => new CollectionAgeingRecord("DebtRecoveryCase", debt.Id, debt.VehicleId, debt.BalanceAmount, null)))
             .Where(record => record.Amount != 0m)
             .OrderBy(record => record.SourceType).ThenBy(record => record.SourceId)
             .ToArray();

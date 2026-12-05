@@ -32,13 +32,15 @@ public sealed class WhatsAppDispatchOptions
     public long MaximumCostPerAttemptSen { get; init; }
     public bool CostCeilingConfirmed { get; init; }
     public WhatsAppApprovedTemplate[] Templates { get; init; } = [];
+    public WhatsAppDebtRecoveryGroupOptions DebtRecoveryGroup { get; init; } = new();
 
-    public bool WebhookReady => (CaptureEnabled || StaffCaptureEnabled || InvitationEnabled) && WebhookEnabled &&
+    internal bool IndividualWebhookEnabled => CaptureEnabled || StaffCaptureEnabled || InvitationEnabled;
+    public bool WebhookReady => (IndividualWebhookEnabled || DebtRecoveryGroup.Configured) && WebhookEnabled &&
         Id(PhoneNumberId) && Id(BusinessAccountId) && Secret(AppSecret) && Secret(VerifyToken);
 
     // Preserve the customer rollout's all-template manifest requirement.
     private WhatsAppApprovedTemplate[] LegacyTemplates => Templates.Where(template => !WhatsAppReminderV2.Known(template.Key) &&
-        template.Key is not (WhatsAppInspectionAttachment.TemplateKey or WhatsAppLeaveSubmission.TemplateKey)).ToArray();
+        template.Key is not (WhatsAppInspectionAttachment.TemplateKey or WhatsAppLeaveSubmission.TemplateKey or WhatsAppDebtRecoveryGroup.TemplateKey)).ToArray();
     private bool CustomerConfigured => CaptureEnabled && SendingEnabled && TransportConfigured && LegacyTemplates.Length > 0 &&
         LegacyTemplates.All(template => template.Valid) &&
         LegacyTemplates.Select(template => (template.Key, template.Language)).Distinct().Count() == LegacyTemplates.Length;
@@ -48,7 +50,10 @@ public sealed class WhatsAppDispatchOptions
     public bool InvitationSenderReady => InvitationEnabled && TransportReady;
     public bool InvitationReady => InvitationSenderReady && HasTemplate(WhatsAppStaffInvitation.TemplateKey);
 
-    internal bool DispatchConfigured => CustomerConfigured ||
+    internal bool DebtRecoveryGroupConfigured => DebtRecoveryGroup.Configured && TransportConfigured;
+    internal bool DebtRecoveryGroupReady => DebtRecoveryGroupConfigured && DailyAttemptLimit > 0;
+
+    internal bool DispatchConfigured => CustomerConfigured || DebtRecoveryGroupConfigured ||
         (StaffCaptureEnabled && StaffSendingEnabled && TransportConfigured && StaffTemplateConfigured) ||
         (InvitationEnabled && TransportConfigured && HasTemplate(WhatsAppStaffInvitation.TemplateKey));
 
@@ -64,7 +69,10 @@ public sealed class WhatsAppDispatchOptions
         return copy;
     }
 
-    public WhatsAppApprovedTemplate? TemplateFor(WhatsAppOutbox item) => TemplateFor(item.TemplateVersion, item.Language);
+    public WhatsAppApprovedTemplate? TemplateFor(WhatsAppOutbox item) =>
+        item.Audience == WhatsAppDebtRecoveryGroup.Audience
+            ? DebtRecoveryGroupReady && WhatsAppDebtRecoveryGroup.Matches(DebtRecoveryGroup, item) ? DebtRecoveryGroup.Template : null
+            : TemplateFor(item.TemplateVersion, item.Language);
 
     public WhatsAppApprovedTemplate? TemplateFor(string key, string language)
     {
@@ -141,7 +149,7 @@ public sealed class WhatsAppApprovedTemplate
     public bool Valid => Approved && (Key is "enquiry_ack_v1" or "business_update_v1" or "receipt_ready_v1" or "staff_notice_v1" or "staff_invite_v1" ||
         Key == WhatsAppInspectionAttachment.TemplateKey && HeaderFormat == "DOCUMENT" ||
         Key == WhatsAppLeaveSubmission.TemplateKey && Name == WhatsAppLeaveSubmission.TemplateKey && Language == "en_US" && HeaderFormat.Length == 0 ||
-        WhatsAppInsurance.ValidManifest(this) ||
+        WhatsAppInsurance.ValidManifest(this) || WhatsAppDebtRecoveryGroup.ValidManifest(this) ||
         WhatsAppReminderV2.Known(Key) && WhatsAppReminderV2.ValidManifest(this)) &&
         Language is "ms" or "en_US" && ValidName && ValidProviderLanguage &&
         WhatsAppDispatchOptions.Evidence(ApprovalEvidence);
@@ -197,22 +205,30 @@ public sealed class WhatsAppTemplateSender : IDisposable
 
     private async Task<WhatsAppSendResult> SendCoreAsync(WhatsAppDispatchOptions options, WhatsAppOutbox item, string? mediaId, CancellationToken ct)
     {
-        if (item.Audience switch { "Staff" => !options.StaffSenderReady, "Enrollment" => !options.InvitationSenderReady, _ => !options.Ready }) return new("Disabled");
+        var group = item.Audience == WhatsAppDebtRecoveryGroup.Audience;
+        if (item.Audience switch
+        {
+            WhatsAppDebtRecoveryGroup.Audience => !options.DebtRecoveryGroupReady,
+            "Staff" => !options.StaffSenderReady,
+            "Enrollment" => !options.InvitationSenderReady,
+            _ => !options.Ready
+        }) return new("Disabled");
         var template = options.TemplateFor(item);
         if (template is null || (item.TemplateVersion == WhatsAppInspectionAttachment.TemplateKey || WhatsAppInsurance.IsDocument(item)) != (mediaId is not null) || !WhatsAppNotificationDispatcher.Supported(item) ||
             (item.Audience == "Customer" && !Guid.TryParseExact(item.BusinessReference, "D", out _)) || string.IsNullOrWhiteSpace(item.TemplateReference) ||
             item.TemplateReference.Length > (item.Audience is "Staff" or "Enrollment" ? 1024 : 80) || item.TemplateReference.Any(char.IsControl)) return new("TemplateNotApproved");
-        var parameters = WhatsAppReminderV2.Known(item.TemplateVersion) ? WhatsAppReminderV2.Parameters(item) :
+        var parameters = group ? WhatsAppDebtRecoveryGroup.Parameters(item) :
+            WhatsAppReminderV2.Known(item.TemplateVersion) ? WhatsAppReminderV2.Parameters(item) :
             WhatsAppLeaveSubmission.IsSubmission(item) ? WhatsAppLeaveSubmission.Parameters(item) : [item.TemplateReference];
         if (parameters is null) return new("TemplateNotApproved");
         string recipient;
-        try { recipient = WhatsAppOutboxStore.NormalizeRecipient(item.Recipient); }
+        try { recipient = group ? options.DebtRecoveryGroup.Id : WhatsAppOutboxStore.NormalizeRecipient(item.Recipient); }
         catch (ArgumentException) { return new("InvalidRecipient"); }
 
         using var request = new HttpRequestMessage(HttpMethod.Post,
             $"https://graph.facebook.com/{options.GraphApiVersion}/{options.PhoneNumberId}/messages");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.AccessToken);
-        request.Content = JsonContent.Create(new
+        var payload = new
         {
             messaging_product = "whatsapp", to = recipient, type = "template",
             template = new
@@ -227,7 +243,10 @@ public sealed class WhatsAppTemplateSender : IDisposable
                         new { type = "body", parameters = parameters.Select(value => new { type = "text", text = value }).ToArray() }
                     }
             }
-        });
+        };
+        request.Content = group
+            ? JsonContent.Create(new { payload.messaging_product, recipient_type = "group", payload.to, payload.type, payload.template })
+            : JsonContent.Create(payload);
         try
         {
             using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);

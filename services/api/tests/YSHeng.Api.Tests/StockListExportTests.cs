@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text;
+using System.Xml.Linq;
 using YSHeng.Api.Domain;
 using YSHeng.Api.Features;
 using Xunit;
@@ -9,7 +10,7 @@ namespace YSHeng.Api.Tests;
 public sealed class StockListExportTests
 {
     [Fact]
-    public void Export_contains_only_slide_18_columns_and_source_codes()
+    public void Export_contains_only_slide_18_columns_and_current_stock()
     {
         var ksa = VehicleSeed.Available(publicVisible: false) with
         {
@@ -29,34 +30,51 @@ public sealed class StockListExportTests
             new StockListExportFilter(VehiclePurchaseSource.KSA));
         var sheet = ReadSheet(workbook);
 
-        Assert.Contains("Purchase Source", sheet);
         Assert.Contains("KLG", sheet);
         Assert.Contains("CIMB", sheet);
-        Assert.Contains("Yes", sheet);
+        Assert.Contains("YES", sheet);
         Assert.DoesNotContain("TIN", sheet, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("PurchasePrice", sheet, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("999999", sheet, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("123456", sheet, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("SOLD123", sheet, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("UCD Date", sheet);
         Assert.DoesNotContain("<f>", sheet, StringComparison.OrdinalIgnoreCase); // Values are inline strings, never formulas.
     }
 
-    [Fact]
-    public void Export_defaults_to_current_stock_and_keeps_ucd_date_blank()
+    [Theory]
+    [InlineData(VehiclePurchaseSource.Carro, "MY YS HENG", true, "YES")]
+    [InlineData(VehiclePurchaseSource.Carsome, "CAR YS HENG", false, "-")]
+    [InlineData(VehiclePurchaseSource.YSHeng, "YS HENG", null, "")]
+    [InlineData(VehiclePurchaseSource.KSA, "KLG", true, "YES")]
+    public void Workbook_and_pdf_use_intake_date_and_customer_sample_labels(
+        VehiclePurchaseSource source, string sourceLabel, bool? hasSpareKey, string spareKeyLabel)
     {
         var vehicle = VehicleSeed.Available(publicVisible: false) with
         {
             PlateNumber = "TEST123",
-            PurchaseSource = VehiclePurchaseSource.Carro,
-            HasSpareKey = false
+            IntakeDate = new DateOnly(2025, 12, 19),
+            PurchaseSource = source,
+            HasSpareKey = hasSpareKey
         };
 
-        var sheet = ReadSheet(StockListExport.Export([vehicle], [], new StockListExportFilter()));
+        var filter = new StockListExportFilter();
+        var sheet = XDocument.Parse(ReadSheet(StockListExport.Export([vehicle], [], filter)));
+        XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        var cells = sheet.Descendants(ns + "c").ToDictionary(cell => (string)cell.Attribute("r")!, cell => cell.Value);
+        Assert.Equal(new[] { "", "DATE", "VEHICLE NO", "MODEL", "YEAR", "", "", "", "S.KEY" },
+            sheet.Descendants(ns + "row").First().Elements(ns + "c").Select(cell => cell.Value));
+        Assert.Equal("19/12/2025", cells["B2"]);
+        Assert.Equal(sourceLabel, cells["F2"]);
+        Assert.Empty(cells["G2"]);
+        Assert.Equal(spareKeyLabel, cells["I2"]);
 
-        Assert.Contains("MY", sheet);
-        Assert.Contains("S.Key", sheet);
-        Assert.Contains("<c r=\"G2\" t=\"inlineStr\"><is><t xml:space=\"preserve\"></t>", sheet);
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(
+            StockListPdf.Export([vehicle], [], filter, new DateOnly(2026, 12, 5)));
+        var page = pdf.GetPage(1);
+        Assert.Contains(sourceLabel, page.Text);
+        Assert.Single(page.GetWords(), word => word.Text == "19/12/2025");
+        if (spareKeyLabel.Length > 0)
+            Assert.Contains(page.GetWords(), word => word.Text == spareKeyLabel);
     }
 
     [Fact]
@@ -93,10 +111,9 @@ public sealed class StockListExportTests
         Assert.True(pdf.NumberOfPages > 1);
         foreach (var page in pdf.GetPages())
         {
-            Assert.Contains("Vehicle No", page.Text);
-            Assert.Contains("Purchase Source", page.Text);
-            Assert.Contains("UCD Date", page.Text);
-            Assert.Contains("Bank Loan", page.Text);
+            Assert.Contains("VEHICLE NO", page.Text);
+            Assert.Contains("S.KEY", page.Text);
+            Assert.DoesNotContain("UCD", page.Text);
             Assert.Contains("41 vehicles", page.Text);
         }
 
@@ -109,7 +126,7 @@ public sealed class StockListExportTests
         Assert.DoesNotContain("DEMO042", words);
         Assert.DoesNotContain("DEMO043", words);
         Assert.Equal(selected.Length, words.Count(word => word == "CASH"));
-        Assert.Equal(selected.Length, words.Count(word => word == "Yes"));
+        Assert.Equal(selected.Length, words.Count(word => word == "YES"));
     }
 
     private static string ReadSheet(byte[] workbook)

@@ -23,6 +23,150 @@ public sealed class WhatsAppOutboxTests
     private const string Recipient = "60123456789";
     private const long Now = 1800000000;
 
+    [Fact]
+    public async Task Monthly_group_reminder_uses_Malaysia_date_fresh_amounts_and_a_durable_case_key()
+    {
+        await using var fixture = await Fixture.Create();
+        await using var db = fixture.Open();
+        var time = new DateTimeOffset(2026, 11, 25, 1, 0, 0, TimeSpan.Zero); // 09:00 in Malaysia.
+        var now = time.ToUnixTimeSeconds();
+        var customer = new Customer { Name = "PRIVATE_CUSTOMER", Phone = Recipient };
+        var vehicle = new Vehicle { PlateNumber = "ABC1234", CustomerId = customer.Id };
+        var payment = new PaymentRecord
+        {
+            VehicleId = vehicle.Id, CustomerId = customer.Id, NettPrice = 1000m, FinanceWorkflowVersion = 2
+        };
+        var debt = new DebtRecoveryCase
+        {
+            VehicleId = vehicle.Id, CustomerId = customer.Id, PaymentRecordId = payment.Id, BalanceAmount = 1000m,
+            Notes = "PRIVATE_NOTE"
+        };
+        db.AddRange(customer, vehicle, payment, debt,
+            new FinanceInvoice
+            {
+                PaymentRecordId = payment.Id, VehicleId = vehicle.Id, CustomerId = customer.Id,
+                Amount = 1000m, CreatedAt = time.UtcDateTime.AddDays(-2), InvoiceNumber = "PRIVATE_INVOICE"
+            },
+            new CollectionTransaction
+            {
+                PaymentRecordId = payment.Id, Amount = 100m, Status = CollectionStatus.Reconciled,
+                ReconciledAt = time.UtcDateTime.AddMinutes(-1)
+            });
+        await db.SaveChangesAsync();
+
+        var options = DebtGroupDispatch(groupId: "120363404694233820");
+        await WhatsAppDebtRecoveryGroup.EnqueueAsync(db, options, now - 540 * 60 - 1);
+        await WhatsAppDebtRecoveryGroup.EnqueueAsync(db, options, now - 1);
+        await WhatsAppDebtRecoveryGroup.EnqueueAsync(db, DebtGroupDispatch(approved: false), now);
+        await WhatsAppDebtRecoveryGroup.EnqueueAsync(db, DebtGroupDispatch(groupId: Recipient), now);
+        Assert.Empty(await db.WhatsAppOutbox.ToListAsync());
+
+        await WhatsAppDebtRecoveryGroup.EnqueueAsync(db, options, now);
+        await using var replica = fixture.Open();
+        await WhatsAppDebtRecoveryGroup.EnqueueAsync(replica, options, now + 1);
+        var staged = Assert.Single(await replica.WhatsAppOutbox.AsNoTracking().ToListAsync());
+        Assert.Equal(options.DebtRecoveryGroup.Id, staged.Recipient);
+        Assert.Equal("", staged.Body); // Only references are persisted.
+        Assert.Equal(debt.Id.ToString("D"), staged.BusinessReference);
+
+        var handler = new DebtGroupHandler();
+        using var sender = new WhatsAppTemplateSender(new HttpClient(handler));
+        Assert.True(await WhatsAppNotificationDispatcher.DispatchOneAsync(replica, options,
+            (row, token) => sender.SendAsync(options, row, token), now + 1));
+        Assert.Equal("RetryScheduled", (await replica.WhatsAppOutbox.AsNoTracking().SingleAsync()).State);
+        Assert.Equal(new[] { "ABC1234", "November 2026", "RM100.00", "RM900.00" }, Assert.Single(handler.Parameters));
+
+        replica.CollectionTransactions.Add(new CollectionTransaction
+        {
+            PaymentRecordId = payment.Id, Amount = 100m, Status = CollectionStatus.Reconciled,
+            ReconciledAt = time.UtcDateTime.AddSeconds(10)
+        });
+        await replica.SaveChangesAsync();
+        await using var retry = fixture.Open();
+        Assert.True(await WhatsAppNotificationDispatcher.DispatchOneAsync(retry, options,
+            (row, token) => sender.SendAsync(options, row, token), now + 31));
+        Assert.Equal(new[] { "ABC1234", "November 2026", "RM200.00", "RM800.00" }, handler.Parameters[1]);
+        Assert.Equal("Accepted", (await retry.WhatsAppOutbox.AsNoTracking().SingleAsync()).State);
+        Assert.False(await WhatsAppNotificationDispatcher.DispatchOneAsync(retry, options,
+            (row, token) => sender.SendAsync(options, row, token), now + 32));
+        Assert.All(handler.Routes, route => Assert.Equal(("group", options.DebtRecoveryGroup.Id), route));
+        Assert.DoesNotContain("PRIVATE_", string.Join(" ", handler.Parameters.SelectMany(parameters => parameters)));
+
+        var status = System.Text.Json.Nodes.JsonNode.Parse(Callback(status: "sent", id: "wamid.syntheticGroup"))!;
+        var callback = status["entry"]![0]!["changes"]![0]!["value"]!["statuses"]![0]!;
+        callback["recipient_type"] = "group";
+        callback["recipient_id"] = options.DebtRecoveryGroup.Id;
+        using var sent = JsonDocument.Parse(status.ToJsonString());
+        Assert.True(await WhatsAppNotificationWebhook.ApplyAsync(retry, sent.RootElement, options, now + 33));
+        Assert.Equal("Sent", (await retry.WhatsAppOutbox.AsNoTracking().SingleAsync()).State);
+    }
+
+    [Theory]
+    [InlineData("next-day")]
+    [InlineData("closed")]
+    [InlineData("different-group")]
+    public async Task Monthly_group_reminder_suppresses_ineligible_queued_cases(string mode)
+    {
+        await using var fixture = await Fixture.Create();
+        await using var db = fixture.Open();
+        var now = new DateTimeOffset(2026, 11, 25, 1, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+        var vehicle = new Vehicle { PlateNumber = "ABC1234" };
+        db.Vehicles.Add(vehicle);
+        var debt = new DebtRecoveryCase { VehicleId = vehicle.Id, BalanceAmount = 900m };
+        db.DebtRecoveryCases.Add(debt);
+        await db.SaveChangesAsync();
+        var options = DebtGroupDispatch(groupId: "120363404694233820");
+        await WhatsAppDebtRecoveryGroup.EnqueueAsync(db, options, now);
+        if (mode == "closed")
+            await db.DebtRecoveryCases.Where(row => row.Id == debt.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(row => row.Status, DebtRecoveryStatus.Closed));
+        if (mode == "different-group")
+            options = DebtGroupDispatch(groupId: "Y2FwaV9ncm91cDotherSyntheticGroup");
+
+        Assert.True(await WhatsAppNotificationDispatcher.DispatchOneAsync(db, options,
+            (_, _) => throw new Xunit.Sdk.XunitException("Ineligible group reminder reached submission"),
+            mode == "next-day" ? now + 86400 : now));
+        Assert.Equal("Suppressed", (await db.WhatsAppOutbox.AsNoTracking().SingleAsync()).State);
+    }
+
+    private static WhatsAppDispatchOptions DebtGroupDispatch(bool approved = true, string groupId = "Y2FwaV9ncm91cDsyntheticStaffGroup") => new()
+    {
+        WebhookEnabled = true, SenderApproved = true, SenderApprovalEvidence = "synthetic sender approval",
+        GraphApiVersion = "v27.0", PhoneNumberId = "12345", BusinessAccountId = "45678",
+        AccessToken = "synthetic-token", AppSecret = "synthetic-secret", VerifyToken = "synthetic-verify", DailyAttemptLimit = 10,
+        DebtRecoveryGroup = new WhatsAppDebtRecoveryGroupOptions
+        {
+            Enabled = true, Id = groupId,
+            Template = new WhatsAppApprovedTemplate
+            {
+                Key = WhatsAppDebtRecoveryGroup.TemplateKey, Name = WhatsAppDebtRecoveryGroup.TemplateKey,
+                Language = "en_US", BodyText = WhatsAppDebtRecoveryGroup.BodyText, Approved = approved,
+                ApprovalEvidence = "synthetic group template approval"
+            }
+        }
+    };
+
+    private sealed class DebtGroupHandler : HttpMessageHandler
+    {
+        public List<(string? Type, string? Recipient)> Routes { get; } = [];
+        public List<string[]> Parameters { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            var root = document.RootElement;
+            Routes.Add((root.GetProperty("recipient_type").GetString(), root.GetProperty("to").GetString()));
+            var template = root.GetProperty("template");
+            Assert.Equal(WhatsAppDebtRecoveryGroup.TemplateKey, template.GetProperty("name").GetString());
+            Parameters.Add(template.GetProperty("components")[0].GetProperty("parameters").EnumerateArray()
+                .Select(parameter => parameter.GetProperty("text").GetString()!).ToArray());
+            return Parameters.Count == 1
+                ? new HttpResponseMessage(HttpStatusCode.TooManyRequests) { Content = JsonContent.Create(new { error = new { code = 4 } }) }
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { messages = new[] { new { id = "wamid.syntheticGroup" } } }) };
+        }
+    }
+
+
     [Theory]
     [InlineData("approved")]
     [InlineData("approved-no-ms-v1")]
@@ -1345,6 +1489,18 @@ public sealed class WhatsAppOutboxTests
         await using var fixture = await Fixture.Create(); await using var db = fixture.Open();
         await WhatsAppOutboxStore.SetConsentAsync(db, Recipient, true, "synthetic approval", Now);
         db.WhatsAppOutbox.Add(WhatsAppDispatchTestData.Item()); await db.SaveChangesAsync();
+        var assistant = StaffAssistant();
+        await AddStaffBinding(db, assistant);
+        var group = System.Text.Json.Nodes.JsonNode.Parse(Callback(command: "STOP"))!;
+        var inbound = group["entry"]![0]!["changes"]![0]!["value"]!["messages"]![0]!;
+        inbound["group_id"] = "Y2FwaV9ncm91cDsyntheticStaffGroup";
+        inbound["timestamp"] = Now.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        using var groupCallback = JsonDocument.Parse(group.ToJsonString());
+        Assert.True(await WhatsAppNotificationWebhook.ApplyAsync(db, groupCallback.RootElement, WhatsAppDispatchTestData.Options(), Now));
+        Assert.True(await WhatsAppStaffWebhook.ProcessAsync(db, assistant, groupCallback.RootElement, Now));
+        Assert.True((await db.WhatsAppConsents.AsNoTracking().SingleAsync()).OptedIn);
+        Assert.Null((await db.WhatsAppStaffBindings.AsNoTracking().SingleAsync()).RevokedAt);
+
         var payload = System.Text.Encoding.UTF8.GetBytes(Callback(command: "STOP"));
         var context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
         context.Request.Headers["X-Hub-Signature-256"] = "sha256=" + Convert.ToHexString(System.Security.Cryptography.HMACSHA256.HashData(
