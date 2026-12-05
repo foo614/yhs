@@ -821,6 +821,13 @@ public static class SeedData
                 "StartAt" timestamp with time zone NOT NULL, "EndAt" timestamp with time zone NOT NULL
             );
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_HrWorkSchedules_StaffUserId_AttendanceDate" ON "HrWorkSchedules" ("StaffUserId", "AttendanceDate");
+            CREATE TABLE IF NOT EXISTS "HrBrokerSwapRequests" (
+                "Id" uuid PRIMARY KEY, "RequesterId" text NOT NULL, "RequesterName" text NOT NULL,
+                "RequesterShiftId" uuid NOT NULL, "RequesterStartAt" timestamp with time zone NOT NULL, "RequesterEndAt" timestamp with time zone NOT NULL,
+                "PeerId" text NOT NULL, "PeerName" text NOT NULL, "PeerShiftId" uuid NOT NULL,
+                "PeerStartAt" timestamp with time zone NOT NULL, "PeerEndAt" timestamp with time zone NOT NULL,
+                "Status" integer NOT NULL, "CreatedAt" timestamp with time zone NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS "HrAttendanceCorrections" (
                 "Id" uuid PRIMARY KEY, "AttendanceRecordId" uuid NULL, "StaffUserId" text NOT NULL,
                 "AttendanceDate" date NOT NULL, "OriginalCheckInAt" timestamp with time zone NULL,

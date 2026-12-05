@@ -840,7 +840,7 @@ export function HrSalaryPage({
   const leaveColumns: ColumnsType<HrLeaveRequest> = [
     { title: "Staff / 员工", dataIndex: "staffUserId", render: (id: string) => staffName(id, visibleStaff) },
     { title: "Type / 类型", dataIndex: "type", render: (type: HrLeaveType) => <Tag>{leaveTypeLabel(type)}</Tag> },
-    { title: "Dates / 日期", render: (_, record) => `${record.startDate} to ${record.endDate}` },
+    { title: "Dates / 日期", render: (_, record) => leaveDateRangeLabel(record) },
     { title: "Days / 天数", dataIndex: "days" },
     { title: "Status / 状态", dataIndex: "status", render: (status: HrLeaveStatus) => <Tag color={leaveStatusColor(status)}>{leaveStatusLabel(status)}</Tag> },
     { title: "Reason / 原因", dataIndex: "reason", render: (value?: string) => value || "-" },
@@ -1117,8 +1117,7 @@ export function HrSalaryPage({
           <div className="mobileRecordGrid">
             <div><span>Type / 类型</span><strong>{leaveTypeLabel(record.type)}</strong></div>
             <div><span>Days / 天数</span><strong>{record.days}</strong></div>
-            <div><span>Start / 开始</span><strong>{record.startDate}</strong></div>
-            <div><span>End / 结束</span><strong>{record.endDate}</strong></div>
+            <div><span>Dates / 日期</span><strong>{leaveDateRangeLabel(record)}</strong></div>
           </div>
           <div className="mobileRecordSection">
             <Typography.Text className="mobileRecordLabel">Reason / 原因</Typography.Text>
@@ -1426,19 +1425,24 @@ export function HrSalaryPage({
             label: "Staff Availability / 员工忙碌安排",
             children: (
               <Space direction="vertical" size={12} className="fullWidth">
-                  <Typography.Text type="secondary">The shared Operations Calendar is on Dashboard. This HR list keeps approved staff availability details without duplicating the delivery calendar. / 共享工作日历已放在 Dashboard；这里仅保留已批准的员工忙碌安排，不重复显示出车日历。</Typography.Text>
+                  <Typography.Text type="secondary">Only approved dates affect staff availability. / 仅已批准的日期计入员工安排。</Typography.Text>
                   <OperationsProTable
-                    rowKey={(item) => `${item.staffUserId}-${item.kind}-${item.startDate}-${item.endDate}`}
+                    rowKey={(item) => `${item.kind}-${item.requestId}`}
                     dataSource={availabilityCalendar}
                     pagination={{ defaultPageSize: 10, showSizeChanger: true, pageSizeOptions: [10, 20, 30] }}
                     columns={[
-                      { title: "Staff / 员工", dataIndex: "staffDisplayName" },
-                      { title: "Dates / 日期", dataIndex: "startDate", defaultSortOrder: "descend", sorter: (a, b, order) => compareRecordDates(a.startDate, b.startDate, order ?? "ascend"), render: (_: unknown, item: HrAvailabilityCalendarItem) => `${item.startDate} to ${item.endDate}` },
-                      { title: "Type / 类型", dataIndex: "kind", render: (kind: HrAvailabilityCalendarItem["kind"]) => kind === "Outstation" ? "Outstation / 外勤" : "Leave / 请假" },
-                      { title: "Status / 状态", dataIndex: "status", render: () => <Tag color="orange">Busy / 忙碌</Tag> },
-                      { title: "Details / 详情", render: (_: unknown, item: HrAvailabilityCalendarItem) => item.location || item.purpose || "Busy / 忙碌" }
+                      { title: "Staff / 员工", dataIndex: "staffDisplayName", render: (name: string, item: HrAvailabilityCalendarItem) => <>
+                        {name}
+                        <div className="hrAvailabilityMobileSummary">
+                          <span>{leaveDateRangeLabel(item)}</span>
+                          <span>{availabilityTypeLabel(item.kind)}</span>
+                        </div>
+                      </> },
+                      { title: "Dates / 日期", dataIndex: "startDate", responsive: ["sm"], defaultSortOrder: "descend", sorter: (a, b, order) => compareRecordDates(a.startDate, b.startDate, order ?? "ascend"), render: (_: unknown, item: HrAvailabilityCalendarItem) => leaveDateRangeLabel(item) },
+                      { title: "Type / 类型", dataIndex: "kind", responsive: ["sm"], render: availabilityTypeLabel },
+                      { title: "Status / 状态", dataIndex: "status", render: (status: HrAvailabilityCalendarItem["status"]) => <Tag color={leaveStatusColor(status)}>{leaveStatusLabel(status)}</Tag> }
                     ]}
-                    locale={{ emptyText: "No approved leave or outstation plans / 暂无已批准请假或外勤安排" }}
+                    locale={{ emptyText: "No leave or outstation decisions / 暂无请假或外勤审批记录" }}
                   />
               </Space>
             )
@@ -1478,7 +1482,7 @@ export function HrSalaryPage({
                     <div className="fullWidth">
                       <Form.Item name="reason" label="Reason / 原因"><Input.TextArea rows={3} /></Form.Item>
                     </div>
-                    {leaveCalculationPreviewError && <Alert type="warning" showIcon message="Leave preview unavailable / 请假预览暂不可用" description={leaveCalculationPreviewError} />}
+                    {leaveCalculationPreviewError && <Alert type="warning" showIcon message={leaveCalculationPreviewError} />}
                     {shouldShowOptionalMcUpload(leaveType) && (
                       <Form.Item label="MC document (optional) / 病假单（可选）" tooltip={fieldTooltip("Upload a PDF or image before approval. Without an MC at approval, annual leave is used if it covers the full request; otherwise the full request is unpaid leave. Maximum 10 MB.", "MC document (optional) / 病假单（可选） guidance")}>
                         <Space direction="vertical" size={4}>
@@ -2133,6 +2137,19 @@ function tablePagination(pageSize = hrRecordPageSize): TablePaginationConfig {
 
 function hrRecordEmptyText(total: number, filtered: number, emptyText: string, filteredEmptyText: string) {
   return total > 0 && filtered === 0 ? filteredEmptyText : emptyText;
+}
+
+function availabilityTypeLabel(kind: HrAvailabilityCalendarItem["kind"]) {
+  return kind === "Outstation" ? "Outstation / 外勤" : "Leave / 请假";
+}
+
+function leaveDateRangeLabel({ startDate, endDate, startSession, endSession }: Pick<HrAvailabilityCalendarItem, "startDate" | "endDate" | "startSession" | "endSession">) {
+  const startHalf = startSession?.toUpperCase();
+  const endHalf = endSession?.toUpperCase();
+  if (startDate === endDate) {
+    return startHalf && startHalf === endHalf ? `${startDate} (${startHalf})` : startDate;
+  }
+  return `${startDate}${startHalf === "PM" ? " (PM)" : ""} to ${endDate}${endHalf === "AM" ? " (AM)" : ""}`;
 }
 
 function leaveTypeLabel(type: HrLeaveType) {

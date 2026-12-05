@@ -76,7 +76,10 @@ public sealed record HrAvailabilityCalendarItem(
     string Kind,
     string Status,
     string? Location,
-    string? Purpose);
+    string? Purpose,
+    Guid RequestId,
+    string? StartSession = null,
+    string? EndSession = null);
 public sealed record HrAttendanceReminderPolicyRequest(bool IsEnabled, int LeadHours);
 public sealed record HrAttendanceReminderItem(HrAttendanceReminderType Type, string StaffUserId, string Message, DateOnly DueDate);
 public sealed record HrAttendanceNotificationItem(Guid Id, HrAttendanceReminderType Type, Guid? AttendanceCorrectionId, string Message, DateTime CreatedAt, DateTime? ReadAt);
@@ -402,6 +405,54 @@ public static class DepartmentAccess
 
     public static bool CanAccessHrStaff(ClaimsPrincipal principal, string staffUserId) =>
         IsHrManager(principal) || string.Equals(principal.FindFirstValue(ClaimTypes.NameIdentifier), staffUserId, StringComparison.Ordinal);
+}
+
+public static class HrRosterRules
+{
+    public static DateOnly WeekStart(DateOnly date) => date.AddDays(-((int)date.DayOfWeek + 6) % 7);
+
+    public static (IReadOnlyList<(string StaffId, DateOnly Date)> Generated, IReadOnlyList<DateOnly> UncoveredDates) Generate(
+        DateOnly start, DateOnly end, IReadOnlyList<string> brokerIds,
+        IReadOnlySet<(string StaffId, DateOnly Date)> existing, Func<string, DateOnly, bool> available)
+    {
+        var generated = new List<(string StaffId, DateOnly Date)>();
+        var uncovered = new List<DateOnly>();
+        var history = brokerIds.ToDictionary(id => id, id => existing.Count(item => item.StaffId == id && item.Date < WeekStart(start)));
+        for (var week = WeekStart(start); week <= end; week = week.AddDays(7))
+        {
+            var weekEnd = week.AddDays(6);
+            var dates = Enumerable.Range(0, 7).Select(week.AddDays).Where(date => date >= start && date <= end).ToArray();
+            var counts = brokerIds.ToDictionary(id => id, id => existing.Count(item => item.StaffId == id && item.Date >= week && item.Date <= weekEnd));
+            var daily = dates.ToDictionary(date => date, date => brokerIds.Where(id => existing.Contains((id, date))).ToHashSet());
+
+            foreach (var date in dates)
+            {
+                var candidates = brokerIds.Where(id => !existing.Contains((id, date)) && available(id, date))
+                    .OrderBy(id => counts[id]).ThenBy(id => history[id]).ThenBy(id => id, StringComparer.Ordinal);
+                foreach (var id in candidates.Take(Math.Max(0, 3 - daily[date].Count)).ToArray())
+                {
+                    daily[date].Add(id);
+                    generated.Add((id, date));
+                    counts[id]++;
+                }
+                if (daily[date].Count < 3) uncovered.Add(date);
+            }
+
+            foreach (var id in brokerIds.Where(id => counts[id] < 2).OrderBy(id => counts[id]).ThenBy(id => history[id]))
+            {
+                var candidates = dates.Where(date => !daily[date].Contains(id) && !existing.Contains((id, date)) && available(id, date))
+                    .OrderBy(date => daily[date].Count).ThenBy(date => date).Take(2 - counts[id]).ToArray();
+                foreach (var date in candidates)
+                {
+                    daily[date].Add(id);
+                    generated.Add((id, date));
+                    counts[id]++;
+                }
+            }
+            foreach (var id in brokerIds) history[id] += counts[id];
+        }
+        return (generated, uncovered);
+    }
 }
 
 public static class DashboardAnalyticsPeriodRules
