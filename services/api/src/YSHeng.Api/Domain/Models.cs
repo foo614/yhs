@@ -405,6 +405,10 @@ public sealed record PurchaseInvoice
     public IReadOnlyList<PurchaseInvoiceLine> Lines { get; init; } = [];
     [NotMapped]
     public PurchaseInvoiceRevision? CurrentRevision { get; init; }
+    [NotMapped]
+    public decimal? TradeInOffsetTotal { get; init; }
+    [NotMapped]
+    public decimal? RemainingSellerPayable { get; init; }
 }
 
 public sealed record PurchaseInvoiceLine
@@ -826,6 +830,10 @@ public sealed record PaymentVoucher
     public string PayeeName { get; init; } = "";
     public decimal Amount { get; init; }
     public string Purpose { get; init; } = "";
+    public bool? PaysVehicleSeller { get; init; }
+    public string? SellerClassificationReason { get; init; }
+    public string? SellerClassifiedBy { get; init; }
+    public DateTime? SellerClassifiedAt { get; init; }
     public PaymentVoucherStatus Status { get; init; } = PaymentVoucherStatus.Pending;
     public DateOnly IssuedDate { get; init; }
     public DisbursementMethod PaymentMethod { get; init; } = DisbursementMethod.BankTransfer;
@@ -846,6 +854,7 @@ public sealed record PaymentVoucher
 }
 
 public sealed record MarkPaymentVoucherPaidRequest(string PaymentEvidenceReference);
+public sealed record ClassifyLegacyPaymentVoucherRequest(bool? PaysVehicleSeller, string? Reason);
 
 public sealed record CashHandover
 {
@@ -902,6 +911,11 @@ public sealed record CollectionTransaction
     public string IdempotencyFingerprint { get; init; } = "";
     public decimal Amount { get; init; }
     public CollectionMethod Method { get; init; }
+    public Guid? TradeInVehicleId { get; init; }
+    public string? TradeInPlateNumber { get; init; }
+    public InspectionCompany? SalesAccountingBook { get; init; }
+    public InspectionCompany? PurchaseAccountingBook { get; init; }
+    public TradeInAllocation? TradeInAllocation { get; init; }
     public CollectionStatus Status { get; init; } = CollectionStatus.Pending;
     public FinancingStatus FinancingStatus { get; init; } = FinancingStatus.NotApplicable;
     public string? Reference { get; init; }
@@ -919,6 +933,37 @@ public sealed record CollectionTransaction
     public Guid? OfficialReceiptId { get; init; }
     public string? OfficialReceiptNumber { get; init; }
     public bool OfficialReceiptVoided { get; init; }
+}
+
+public sealed record TradeInAllocation
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public Guid CollectionTransactionId { get; init; }
+    public Guid PaymentRecordId { get; init; }
+    public Guid FinanceInvoiceId { get; init; }
+    public string SalesInvoiceNumber { get; init; } = "";
+    public Guid SalesVehicleId { get; init; }
+    public string SalesPlateNumber { get; init; } = "";
+    public Guid BuyerCustomerId { get; init; }
+    public string BuyerName { get; init; } = "";
+    public Guid TradeInVehicleId { get; init; }
+    public string TradeInPlateNumber { get; init; } = "";
+    public Guid PurchaseInvoiceId { get; init; }
+    public string PurchaseInvoiceNumber { get; init; } = "";
+    public int PurchaseInvoiceRevisionNumber { get; init; }
+    public string? AutoCountPurchaseInvoiceNumber { get; init; }
+    public Guid SellerOwnerId { get; init; }
+    public string SellerName { get; init; } = "";
+    public StockOwner StockOwner { get; init; }
+    public InspectionCompany SalesAccountingBook { get; init; }
+    public InspectionCompany PurchaseAccountingBook { get; init; }
+    public decimal Amount { get; init; }
+    public decimal SellerPayableBefore { get; init; }
+    public decimal SellerPayableAfter { get; init; }
+    public DateTime PostedAt { get; init; }
+    public string PostedBy { get; init; } = "";
+    public DateTime? ReversedAt { get; init; }
+    public string? ReversedBy { get; init; }
 }
 
 public sealed record HrAttendanceRecord

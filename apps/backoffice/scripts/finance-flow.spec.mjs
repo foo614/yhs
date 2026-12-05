@@ -414,3 +414,114 @@ for (const width of [320, 820, 1440]) {
     }
   });
 }
+
+for (const width of [320, 820, 1440]) {
+  test(`Trade-in credit selects two books and checks available seller payable at ${width}px`, async ({ page, context, baseURL }) => {
+    const data = financeFixtures();
+    const tradeInPath = "/api/payments/test-payment/trade-in-options";
+    const collectionPath = "/api/payments/test-payment/collections";
+    const savedBooks = { salesAccountingBook: "YSHengAuto", purchaseAccountingBook: "YSHengAutomotive" };
+    data[tradeInPath] = [{
+      tradeInVehicleId: "old-car", plateNumber: "OLD1234", purchaseInvoiceId: "old-pi",
+      purchaseInvoiceNumber: "PI-TRADE-001", sellerPayableAmount: 10000, availableAmount: 6500,
+      ...(width === 820 ? savedBooks : {})
+    }];
+    const drafts = [];
+
+    await context.addInitScript(() => {
+      localStorage.setItem(`ysheng:module-guide:v2:${encodeURIComponent("responsive-test:BossAdmin")}:${encodeURIComponent("/finance")}`, "seen");
+    });
+    await context.route("**/api/**", async (route) => {
+      const request = route.request();
+      const pathname = new URL(request.url()).pathname;
+      if (request.method() !== "GET") {
+        if (pathname !== collectionPath) return route.fulfill({ status: 405 });
+        const draft = request.postDataJSON();
+        drafts.push(draft);
+        const payment = data["/api/payments"][0];
+        const collection = { ...draft, id: "trade-credit", status: "Pending", paymentRecordId: payment.id, tradeInPlateNumber: "OLD1234", createdAt: "2026-12-06T00:00:00Z" };
+        payment.collections.push(collection);
+        return route.fulfill({ json: payment });
+      }
+      return route.fulfill({ json: data[pathname] ?? [] });
+    });
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`${baseURL}/finance?tab=payments`);
+    await page.getByRole("button", { name: "Details", exact: true }).click();
+    await page.getByRole("dialog", { name: "Sales invoice & collection details / 销售发票与收款详情" })
+      .getByRole("button", { name: "Add payment", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Add payment / 新增收款" });
+    const choose = async (label, option) => {
+      const select = dialog.getByRole("combobox", { name: label });
+      await select.click();
+      await expect(select).toHaveAttribute("aria-expanded", "true");
+      const popupId = await select.getAttribute("aria-controls");
+      const dropdown = page.locator(`.ant-select-dropdown:has([id="${popupId}"])`);
+      await dropdown.locator(".ant-select-item-option").filter({ hasText: option }).click();
+      await expect(select).toHaveAttribute("aria-expanded", "false");
+    };
+    await choose("Payment method / 收款方式", "Trade-in credit");
+    await choose("Trade-in vehicle / 置换车辆", "OLD1234");
+    if (width === 820) {
+      await expect(dialog.getByRole("combobox", { name: "Sales invoice book / 销售发票账套" })).toBeDisabled();
+      await expect(dialog.getByRole("combobox", { name: "Old-car purchase invoice book / 旧车收车发票账套" })).toBeDisabled();
+    } else {
+      await choose("Sales invoice book / 销售发票账套", /^YS Heng Auto$/);
+      await choose("Old-car purchase invoice book / 旧车收车发票账套", /^YS Heng Automotive Sdn Bhd$/);
+    }
+    await expect(dialog.getByText("Cross-company offset / 跨公司抵扣")).toBeVisible();
+    await expect(dialog.getByText("RM 10,000.00")).toBeVisible();
+    const amount = dialog.getByRole("spinbutton", { name: "Net credit / 实际抵扣金额" });
+    await amount.fill("6500.01");
+    await dialog.getByRole("textbox", { name: "Trade-in agreement reference / 置换协议编号" }).fill("AG-001");
+    await dialog.getByRole("button", { name: "Review credit / 检查抵扣" }).click();
+    await expect(page.getByText(/The credit exceeds the seller payable/)).toBeVisible();
+    expect(drafts).toHaveLength(0);
+    await amount.fill("6500");
+    await dialog.getByRole("button", { name: "Review credit / 检查抵扣" }).click();
+    await page.getByRole("button", { name: "Add credit / 添加抵扣" }).click();
+    const details = page.getByRole("dialog", { name: "Sales invoice & collection details / 销售发票与收款详情" });
+    await expect(details.getByText("OLD1234")).toBeVisible();
+    await expect(details.getByText("Awaiting posting / 待入账")).toBeVisible();
+    await expect(details.getByRole("button", { name: "Post credit / 抵扣入账" })).toBeDisabled();
+    expect(drafts).toEqual([expect.objectContaining({
+      method: "TradeInCredit", tradeInVehicleId: "old-car", amount: 6500, reference: "AG-001",
+      ...savedBooks
+    })]);
+  });
+}
+
+test("Boss Admin can classify a historical paid voucher without changing its payment", async ({ page, context, baseURL }) => {
+  const data = financeFixtures();
+  const voucher = data["/api/payment-vouchers"][0];
+  voucher.status = "Paid";
+  voucher.paysVehicleSeller = null;
+  const writes = [];
+  await context.addInitScript(() => {
+    localStorage.setItem("ysheng:module-guide:v2:responsive-test%3ABossAdmin:%2Ffinance", "seen");
+  });
+  await context.route("**/api/**", async route => {
+    const req = route.request(), path = new URL(req.url()).pathname;
+    if (req.method() === "GET") return route.fulfill({ json: data[path] ?? [] });
+    if (req.method() !== "POST" || path !== `/api/payment-vouchers/${voucher.id}/classify-seller-payment`) return route.fulfill({ status: 405 });
+    const body = req.postDataJSON();
+    writes.push(body);
+    Object.assign(voucher, { paysVehicleSeller: body.paysVehicleSeller, sellerClassificationReason: body.reason });
+    return route.fulfill({ json: voucher });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${baseURL}/finance?tab=vouchers`);
+  const row = page.getByRole("row").filter({ hasText: voucher.payeeName });
+  const classify = row.getByRole("button", { name: "Classify payment / 分类付款" });
+  await classify.click();
+  const dialog = page.getByRole("dialog", { name: "Classify voucher payment / 分类凭证付款" });
+  await dialog.getByRole("combobox", { name: "Payment for / 付款用途分类" }).click();
+  await page.locator(".ant-select-item-option:visible").filter({ hasText: "Other vehicle expense / 其他车辆费用" }).click();
+  await dialog.getByRole("textbox", { name: "Classification reason / 分类原因" }).fill("WORKSHOP RECEIPT MATCHED TO A SEPARATE REPAIR.");
+  await dialog.getByRole("button", { name: "Save classification / 保存分类" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(classify).toHaveCount(0);
+  await expect(row).toContainText("Paid");
+  await expect(row).toContainText("300.00");
+  expect(writes).toEqual([{ paysVehicleSeller: false, reason: "WORKSHOP RECEIPT MATCHED TO A SEPARATE REPAIR." }]);
+});

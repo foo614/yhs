@@ -302,7 +302,8 @@ public static class OfficialReceiptFactory
         FinanceInvoice invoice,
         DocumentBlob evidence,
         string createdBy,
-        DateTime now)
+        DateTime now,
+        TradeInAllocation? tradeIn = null)
     {
         var receipt = new OfficialReceipt
         {
@@ -318,13 +319,17 @@ public static class OfficialReceiptFactory
         var evidenceReference = string.IsNullOrWhiteSpace(collection.Reference)
             ? evidence.FileName
             : $"{collection.Reference.Trim()} / {evidence.FileName}";
+        if (tradeIn is not null)
+            evidenceReference = $"{tradeIn.TradeInPlateNumber} / {tradeIn.PurchaseInvoiceNumber} / {evidenceReference}";
         return receipt with
         {
-            Content = CreatePdf(receipt, $"{invoice.VehiclePlateNumber} {invoice.VehicleDescription}".Trim(), invoice.CustomerName, invoice.CustomerPhone, collection.Method.ToString(), evidenceReference, createdBy)
+            Content = CreatePdf(receipt, $"{invoice.VehiclePlateNumber} {invoice.VehicleDescription}".Trim(), invoice.CustomerName, invoice.CustomerPhone,
+                tradeIn is null ? collection.Method.ToString() : "Trade-in credit (noncash)", evidenceReference, createdBy, tradeIn is not null)
         };
     }
 
-    private static byte[] CreatePdf(OfficialReceipt receipt, string vehicle, string customer, string? customerPhone, string method, string? evidenceReference, string acceptedBy)
+    private static byte[] CreatePdf(OfficialReceipt receipt, string vehicle, string customer, string? customerPhone, string method,
+        string? evidenceReference, string acceptedBy, bool isTradeIn = false)
     {
         var customerName = Clean(customer);
         var customerContact = Clean(customerPhone, "Not provided");
@@ -342,9 +347,11 @@ public static class OfficialReceiptFactory
         var continuationChunks = continuationLines.Chunk(34).ToList();
         var pageCount = 1 + continuationChunks.Count;
         var page = new StringBuilder();
-        BrandedPdf.Header(page, "OFFICIAL RECEIPT", receipt.ReceiptNumber, "PAID");
+        BrandedPdf.Header(page, "OFFICIAL RECEIPT", receipt.ReceiptNumber, isTradeIn ? "TRADE-IN CREDIT" : "PAID");
         BrandedPdf.Text(page, 36, 696, 19, "Official Receipt", bold: true, color: BrandedPdf.Dark);
-        BrandedPdf.Text(page, 36, 678, 10, "Issued after Finance verified and reconciled the received payment.", color: BrandedPdf.Muted);
+        BrandedPdf.Text(page, 36, 678, 10, isTradeIn
+            ? "Issued after Finance verified and applied the trade-in credit."
+            : "Issued after Finance verified and reconciled the received payment.", color: BrandedPdf.Muted);
 
         BrandedPdf.Fill(page, 36, 564, 523, 88, BrandedPdf.PaleGray);
         Field(page, 56, 626, "RECEIPT NUMBER", receipt.ReceiptNumber);
@@ -360,14 +367,16 @@ public static class OfficialReceiptFactory
         BrandedPdf.TextBlock(page, 56, 434, 10, Fit(evidence, 470, 10, 2), 470, 14, 2, BrandedPdf.Dark);
 
         BrandedPdf.Fill(page, 36, 292, 523, 92, BrandedPdf.PaleBlue);
-        BrandedPdf.Text(page, 56, 352, 9, "AMOUNT RECEIVED", bold: true, color: BrandedPdf.Blue);
+        BrandedPdf.Text(page, 56, 352, 9, isTradeIn ? "AMOUNT OFFSET" : "AMOUNT RECEIVED", bold: true, color: BrandedPdf.Blue);
         BrandedPdf.Text(page, 56, 319, 25, $"RM {receipt.Amount:N2}", bold: true, color: BrandedPdf.Navy);
         BrandedPdf.Text(page, 315, 352, 9, "CONFIRMED BY", bold: true, color: BrandedPdf.Blue);
         BrandedPdf.TextBlock(page, 315, 329, 11, Fit(checker, 220, 11, 2), 220, 15, 2, BrandedPdf.Dark);
 
         BrandedPdf.Line(page, 36, 258, 559, 258, BrandedPdf.Rule);
         BrandedPdf.Text(page, 36, 232, 10, "PAYMENT ACKNOWLEDGEMENT", bold: true, color: BrandedPdf.Navy);
-        BrandedPdf.TextBlock(page, 36, 211, 9, "This receipt acknowledges the amount received for the vehicle shown above. Keep it with the related Sales Invoice for your records.", 523, 14, 3, BrandedPdf.Muted);
+        BrandedPdf.TextBlock(page, 36, 211, 9, isTradeIn
+            ? "This receipt acknowledges the trade-in credit applied to the sale shown above. Keep it with the related Sales Invoice for your records."
+            : "This receipt acknowledges the amount received for the vehicle shown above. Keep it with the related Sales Invoice for your records.", 523, 14, 3, BrandedPdf.Muted);
         BrandedPdf.Footer(page, receipt.ReceiptNumber, 1, pageCount, "YS Heng - Customer copy");
 
         var searchable = new[] { receipt.ReceiptNumber, customer, customerPhone ?? "", vehicle, method, evidenceReference ?? "", acceptedBy };
