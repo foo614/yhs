@@ -1336,6 +1336,8 @@ try {
             const writes = [];
             let previewPeriod;
             const concurrentCreate = width === 1008;
+            const previewReads = [];
+            fixtures["/api/hr/loan-document-claims/review-candidates"] = [];
             await page.route("**/api/hr/pay-periods", async route => {
               if (route.request().method() !== "POST") return route.fallback();
               const saved = { ...route.request().postDataJSON(), id: concurrentCreate ? "other-hr-period" : "new-server-pay-period" };
@@ -1349,6 +1351,11 @@ try {
             });
             await page.route("**/api/hr/pay-periods/*/preview", async route => {
               previewPeriod = new URL(route.request().url()).pathname.split("/").at(-2);
+              previewReads.push(previewPeriod);
+              if (concurrentCreate && previewReads.length === 1) {
+                expectedHrErrors.set(new URL(route.request().url()).pathname, "Failed to load resource: the server responded with a status of 503 (Service Unavailable)");
+                return route.fulfill({ status: 503, json: { message: "Temporary preview failure" } });
+              }
               await route.fulfill({ json: [] });
             });
             await pickerDialog.getByLabel("Payroll month / 薪资月份").click();
@@ -1365,6 +1372,11 @@ try {
             await review.getByRole("button", { name: /Confirm.*continue/i }).click();
             await expect(review).toBeHidden();
             await expect.poll(() => previewPeriod).toBe(concurrentCreate ? "other-hr-period" : "new-server-pay-period");
+            if (concurrentCreate) {
+              await page.getByRole("button", { name: /Retry preview/ }).click();
+              await expect.poll(() => previewReads.length).toBe(2);
+              expect(previewReads).toEqual(["other-hr-period", "other-hr-period"]);
+            }
             expect(writes).toHaveLength(1);
             expect(writes[0].startDate).toMatch(/-02-01$/);
             await expect(bar).toContainText(writes[0].name);
