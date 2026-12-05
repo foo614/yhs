@@ -848,6 +848,14 @@ async function verifyRepairReceiptBatch() {
   await review.click();
   await expect(first.getByText(/This reference is already in use/)).toBeVisible();
   await firstNumber.fill("R-101");
+  await first.getByText("Payment terms / 付款条款", { exact: true }).click();
+  const firstDueDate = first.getByRole("textbox", { name: /Payment due date/ });
+  await firstDueDate.fill("2026-10-31");
+  await firstDueDate.press("Enter");
+  await review.click();
+  await expect(first.getByText(/Payment due date cannot be before/)).toBeVisible();
+  await firstDueDate.fill("2026-11-15");
+  await firstDueDate.press("Enter");
   await first.getByRole("button", { name: /Add vehicle/ }).click();
   const firstPlates = first.getByRole("combobox", { name: /Car plate/ });
   const amounts = first.getByRole("spinbutton", { name: /Allocated amount/ });
@@ -882,6 +890,7 @@ async function verifyRepairReceiptBatch() {
   await review.click();
   const confirmation = page.getByRole("dialog", { name: /Confirm repair receipts/ });
   await expect(confirmation.getByText(/Batch total.*125\.50/)).toBeVisible();
+  await expect(confirmation.getByText(/Payment due date.*2026-11-15/)).toBeVisible();
   expect(mutations).toHaveLength(0);
   await inspect("repair-receipt-batch-confirmation", width);
   await confirmation.getByRole("button", { name: /Save receipts/ }).click();
@@ -889,6 +898,7 @@ async function verifyRepairReceiptBatch() {
   expect(mutations).toHaveLength(1);
   expect(mutations[0].files).toEqual(["first.pdf", "replacement.jpg"]);
   expect(mutations[0].batch.supplierId).toBe("batch-supplier");
+  expect(mutations[0].batch.receipts.map(receipt => receipt.dueDate)).toEqual(["2026-11-15", undefined]);
   expect(mutations[0].batch.receipts.map(receipt => [receipt.invoiceNumber, receipt.invoiceDate, receipt.totalAmount, receipt.allocations.map(({ vehicleId, amount }) => [vehicleId, amount])])).toEqual([
     ["R-101", "2026-11-01", 100.05, [[vehicle.id, 60.02], [secondVehicle.id, 40.03]]],
     ["R-200", "2026-11-02", 25.45, [[secondVehicle.id, 25.45]]]

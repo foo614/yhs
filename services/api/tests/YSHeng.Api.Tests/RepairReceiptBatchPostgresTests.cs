@@ -63,7 +63,7 @@ public sealed class RepairReceiptBatchPostgresTests
         var split = new RepairReceiptBatchEntry("INV-2026", date, 110.01m,
             [new(first.Id, 50m, PlateNumberOnInvoice: first.PlateNumber,
                 Items: [new("Recorded labour", null, 50m, 0, "1", "UNIT", 50m)]),
-             new(second.Id, 60.01m)]);
+             new(second.Id, 60.01m)], DueDate: date.AddDays(14));
         var single = new RepairReceiptBatchEntry("SINGLE-2026", date, 70m, [new(third.Id, 70m)]);
         using var unauthorized = factory.CreateClient();
         using var denied = await Submit(unauthorized, supplier.Id, original, split);
@@ -111,6 +111,7 @@ public sealed class RepairReceiptBatchPostgresTests
         Assert.Equal(new[] { "INV-2026 (1)", "INV-2026 (2)" }, allocations.Select(item => item.GetProperty("invoice").GetProperty("invoiceNumber").GetString()));
         var singleAllocation = entries[1].GetProperty("allocations")[0];
         Assert.Equal("SINGLE-2026", singleAllocation.GetProperty("invoice").GetProperty("invoiceNumber").GetString());
+        Assert.Equal(JsonValueKind.Null, singleAllocation.GetProperty("invoice").GetProperty("dueDate").ValueKind);
         var photoDocumentId = singleAllocation.GetProperty("receipt").GetProperty("documentId").GetGuid();
         Assert.Equal(originalPhoto, await repairUser.GetByteArrayAsync($"/api/vehicles/{third.Id}/documents/{photoDocumentId}/content"));
         Assert.Equal("Recorded labour", allocations[0].GetProperty("items")[0].GetProperty("description").GetString());
@@ -127,6 +128,9 @@ public sealed class RepairReceiptBatchPostgresTests
         Assert.Equal(2, savedDocs.Count);
         Assert.Single(savedDocs, document => document.Content.SequenceEqual(original));
         Assert.Single(savedDocs, document => document.Content.Length == 0 && document.OriginalRepairDocumentId == source.GetProperty("documentId").GetGuid());
+        var savedDueDates = await db.SupplierInvoices.AsNoTracking().Where(invoice => invoice.SourceRepairReceiptId == sourceId)
+            .Select(invoice => invoice.DueDate).ToListAsync();
+        Assert.Equal(new DateOnly?[] { split.DueDate, split.DueDate }, savedDueDates);
 
         var savedInvoice = allocations[0].GetProperty("invoice").Deserialize<SupplierInvoice>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         var repairId = allocations[0].GetProperty("repair").GetProperty("id").GetGuid();

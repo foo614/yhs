@@ -4,7 +4,7 @@ import { Alert, AutoComplete, Button, Checkbox, DatePicker, Form, Input, InputNu
 import dayjs from "dayjs";
 import { extractRepairReceipt, humanizeApiError, isRepairReceiptReferenceAvailable, type OcrLineItem, type RepairReceiptBatchInput, type Supplier, type VehicleLookup } from "../../api";
 import { formatMoney, formatMoneyInputWithTwoDecimals, parseMoneyInput } from "../../money";
-import { isSupplierUsable, normalizePlate, normalizeReference, receiptTotalFromInput, receiptVehicleMatchFromOcr, repairReceiptCents, repairReceiptPlateError, supplierMasterMatchFromOcr, type SupplierOcrMatchInput } from "../../repairs";
+import { isSupplierUsable, normalizePlate, normalizeReference, receiptTotalFromInput, receiptVehicleMatchFromOcr, repairReceiptCents, repairReceiptPlateError, supplierInvoiceDateBlockReason, supplierMasterMatchFromOcr, type SupplierOcrMatchInput } from "../../repairs";
 import { BusinessDialog } from "../shared/BusinessDialog";
 import { DocumentPreviewDrawer } from "../shared/DocumentPreviewDrawer";
 import { isOcrImageMimeType } from "../shared/OcrUploadReview";
@@ -24,6 +24,7 @@ type ReceiptDraft = {
   file?: File;
   invoiceNumber: string;
   invoiceDate: string;
+  dueDate?: string;
   totalAmount: number | null;
   allocations: AllocationDraft[];
   items: ReceiptItemDraft[];
@@ -79,6 +80,8 @@ function validateReceipt(receipt: ReceiptDraft, receipts: ReceiptDraft[], vehicl
     errors.push("This receipt number is duplicated in the batch. / 此批次内有重复的收据编号。");
   }
   if (!receipt.invoiceDate) errors.push("Enter the date printed on the receipt. / 请输入收据日期。");
+  const dateError = supplierInvoiceDateBlockReason(receipt);
+  if (dateError) errors.push(`${dateError} / 付款到期日不能早于收据日期。`);
   if (supplierNeedsConfirmation(receipt, suppliers, supplierId) && receipt.confirmedSupplierId !== supplierId) {
     errors.push("Confirm the supplier mismatch. / 请确认供应商不符。");
   }
@@ -272,6 +275,7 @@ export function RepairReceiptBatchForm({
         receipts: receipts.map((receipt) => ({
           invoiceNumber: receipt.invoiceNumber.trim(),
           invoiceDate: receipt.invoiceDate,
+          dueDate: receipt.dueDate,
           totalAmount: repairReceiptCents(receipt.totalAmount) / 100,
           allocations: receipt.allocations.map((allocation) => {
             const items = receipt.includeItems
@@ -421,7 +425,17 @@ export function RepairReceiptBatchForm({
                     {difference < 0 ? "Overallocated / 超额分配" : "Unallocated / 未分配"} {formatMoney(Math.abs(difference) / 100)}
                   </Typography.Text>}
                 </div>
-                {receipt.items.length > 0 && <details className="repairBatchItems">
+                <details className="repairBatchDetails">
+                  <summary>Payment terms / 付款条款</summary>
+                  <div className="repairBatchGrid">
+                    <Form.Item label="Payment due date / 付款到期日" htmlFor={`${receipt.id}-due-date`}>
+                      <DatePicker id={`${receipt.id}-due-date`} className="fullWidth" format="YYYY-MM-DD"
+                        value={receipt.dueDate ? dayjs(receipt.dueDate) : null}
+                        onChange={(date) => updateReceipt(receipt.id, (current) => ({ ...current, dueDate: date?.format("YYYY-MM-DD") }))} />
+                    </Form.Item>
+                  </div>
+                </details>
+                {receipt.items.length > 0 && <details className="repairBatchDetails">
                   <summary>Scanned items / 扫描项目 ({receipt.items.length})</summary>
                   <Checkbox checked={receipt.includeItems} onChange={(event) => {
                   updateReceipt(receipt.id, (current) => ({ ...current, includeItems: event.target.checked }));
@@ -486,6 +500,7 @@ export function RepairReceiptBatchForm({
                 return receipt.allocations.length === 1 ? plate : `${plate} ${formatMoney(repairReceiptCents(allocation.amount) / 100)}`;
               }).join(" · ")}
             </Typography.Text>
+            {receipt.dueDate && <div><Typography.Text type="secondary">Payment due date / 付款到期日 {receipt.dueDate}</Typography.Text></div>}
           </div>)}
           <Typography.Text strong>Batch total / 批次总额 {formatMoney(totalCents / 100)}</Typography.Text>
           {requestError && <Alert type="error" showIcon message={requestError} />}

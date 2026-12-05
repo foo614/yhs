@@ -3222,13 +3222,13 @@ button .navActionBadge .navActionBadgeUrgent {
   overflow-wrap: anywhere;
 }
 
-.repairBatchItems > summary {
+.repairBatchDetails > summary {
   color: var(--yhs-green, #14644f);
   cursor: pointer;
 }
 
-.repairBatchItems[open] > summary,
-.repairBatchItems > .ant-checkbox-wrapper {
+.repairBatchDetails[open] > summary,
+.repairBatchDetails > .ant-checkbox-wrapper {
   margin-bottom: 10px;
 }
 
