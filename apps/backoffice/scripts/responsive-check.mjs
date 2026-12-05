@@ -8,7 +8,13 @@ export const widths = (process.env.RESPONSIVE_WIDTHS ?? "360,390,720,721,767,768
 const vehicle = { id: "test-vehicle", plateNumber: "TEST1234", make: "Toyota", model: "Corolla Cross Hybrid Premium", year: 2024, stockOwner: "YSHeng", customerId: "test-customer", status: "Available", isPublic: false, purchasePrice: 80000, sellingPrice: 98000, additionalCharges: 0, refurbishmentTotal: 0, commissionTotal: 0, bossConfirmed: true };
 const fixtures = {
   "/api/debt-recoveries/monthly-reminders": { availability: "Available", reminders: [] },
-  "/api/dashboard/updates": { news: [], reminders: Array.from({ length: 6 }, (_, index) => ({ id: `update-${index}`, kind: "Loan", plate: `TEST${index}`, title: "Loan case / 贷款个案", status: "Pending", date: "2026-11-01", daysOpen: 17, recordedBy: "Synthetic Staff", path: "/loans" })) },
+  "/api/dashboard/updates": {
+    news: Array.from({ length: 7 }, (_, index) => ({
+      id: `news-${index}`, kind: "NewStock", plate: `STOCK${index + 1}`, title: "Synthetic vehicle",
+      status: "Available", date: `2026-11-${19 - index}`, askingPrice: 45000, recordedBy: "Synthetic Staff", path: "/vehicles"
+    })),
+    reminders: Array.from({ length: 6 }, (_, index) => ({ id: `update-${index}`, kind: "Loan", plate: `TEST${index}`, title: "Loan case / 贷款个案", status: "Pending", date: "2026-11-01", daysOpen: 17, recordedBy: "Synthetic Staff", path: "/loans" }))
+  },
   "/api/auth/me": { isAuthenticated: true, id: "responsive-test", name: "Layout Test", roles: ["BossAdmin"] },
   "/api/vehicles": [vehicle],
   "/api/vehicle-lookup": [vehicle],
@@ -655,13 +661,56 @@ async function verifyDashboardActionIdentity() {
 
 async function verifyDashboardPendingWork() {
   const pendingWork = page.locator(".dashboardPending");
+  const news = page.getByRole("region", { name: "Company news / 公司动态" });
   await expect(pendingWork.locator(".ant-list-item")).toHaveCount(5);
+  await expect(news.locator("article")).toHaveCount(5);
+  if (visualEvidence) await page.locator(".dashboardUpdates").screenshot({ path: `${output}/updates-${width}.png` });
+  if (width >= 1280) {
+    const pendingBounds = await pendingWork.boundingBox();
+    const newsBounds = await news.boundingBox();
+    expect(Math.abs(pendingBounds.width - newsBounds.width)).toBeLessThanOrEqual(2);
+    const pendingPager = await pendingWork.locator(".ant-pagination").boundingBox();
+    const newsPager = await news.locator(".ant-pagination").boundingBox();
+    expect(Math.abs(pendingPager.y - newsPager.y), "Both pagers share a baseline").toBeLessThanOrEqual(2);
+    const lastRow = await pendingWork.locator(".ant-list-item").last().boundingBox();
+    expect(pendingPager.y - lastRow.y - lastRow.height, "No empty half-panel below the pending rows").toBeLessThanOrEqual(32);
+    expect(lastRow.y + lastRow.height).toBeLessThanOrEqual(pendingPager.y);
+  }
+  const lastNewsAction = news.locator("article").last().getByRole("button", { name: "Open / 查看" });
+  await lastNewsAction.scrollIntoViewIfNeeded();
+  await expect(lastNewsAction).toBeInViewport();
+  await news.locator(".ant-pagination-next button").click();
+  await expect(news.locator("article")).toHaveCount(2);
+  await expect(news.locator("article").first()).toContainText("STOCK6");
+  await news.locator(".ant-pagination-prev button").click();
   await expect(pendingWork.getByText("Pending / 待处理", { exact: true })).toHaveCount(5);
   await expect(pendingWork.getByText("Approved / 已批准", { exact: true })).toHaveCount(0);
   await pendingWork.locator(".ant-pagination-next button").click();
   await expect(pendingWork.locator(".ant-list-item")).toHaveCount(1);
   await expect(pendingWork).toContainText("TEST5");
+  if (width >= 1280) {
+    const row = await pendingWork.locator(".ant-list-item").boundingBox();
+    const pager = await pendingWork.locator(".ant-pagination").boundingBox();
+    expect(pager.y - row.y - row.height, "A short pending page stays compact").toBeLessThanOrEqual(96);
+  }
   await pendingWork.locator(".ant-pagination-prev button").click();
+  if (width === 1440) {
+    const updates = fixtures["/api/dashboard/updates"];
+    const refresh = page.locator(".dashboardUpdates").getByRole("button", { name: "Refresh / 刷新" });
+    try {
+      fixtures["/api/dashboard/updates"] = { news: updates.news, reminders: [] };
+      await refresh.click();
+      await expect(pendingWork).toContainText("No pending work");
+      await expect(news.locator("article")).toHaveCount(5);
+      fixtures["/api/dashboard/updates"] = { news: [], reminders: updates.reminders };
+      await refresh.click();
+      await expect(news).toContainText("No news");
+      await expect(pendingWork.locator(".ant-list-item")).toHaveCount(5);
+    } finally {
+      fixtures["/api/dashboard/updates"] = updates;
+      await refresh.click();
+    }
+  }
 }
 
 async function verifyDashboardClarity() {

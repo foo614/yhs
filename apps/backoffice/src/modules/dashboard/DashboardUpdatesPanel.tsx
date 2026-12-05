@@ -9,6 +9,8 @@ import { DocumentPreviewButton } from "../shared/DocumentPreviewButton";
 import { formatDisplayDate } from "../../dateDisplay";
 import "./dashboardUpdates.css";
 
+const pageSize = 5;
+
 const labels: Record<string, string> = {
   NewStock: "New stock / 新库存", Loan: "Loan / 贷款", LoanApproved: "Loan approved / 贷款已批",
   Deal: "Deal / 成交", Delivery: "Delivery / 交车", MissingDealPrice: "Deal price / 成交价", Task: "Task / 任务"
@@ -33,10 +35,12 @@ function newsDate(item: DashboardUpdate) {
 
 export function DashboardUpdatesPanel({ roles, onNavigate }: { roles: string[]; onNavigate: (path: string) => void }) {
   const [data, setData] = useState<DashboardUpdatesResponse>();
+  const [reminderPage, setReminderPage] = useState(1);
   const [newsPage, setNewsPage] = useState(1);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const requestId = useRef(0);
+  const newsList = useRef<HTMLDivElement>(null);
   const roleKey = roles.join(",");
   async function refresh() {
     const id = ++requestId.current;
@@ -50,6 +54,7 @@ export function DashboardUpdatesPanel({ roles, onNavigate }: { roles: string[]; 
   }
   useEffect(() => {
     setData(undefined);
+    setReminderPage(1);
     setNewsPage(1);
     void refresh();
     return () => { requestId.current += 1; };
@@ -59,9 +64,10 @@ export function DashboardUpdatesPanel({ roles, onNavigate }: { roles: string[]; 
   const reminders = data?.reminders ?? [];
   const hasNews = news.length > 0;
   const hasReminders = reminders.length > 0;
-  const currentNewsPage = Math.min(newsPage, Math.max(1, Math.ceil(news.length / 5)));
+  const currentReminderPage = Math.min(reminderPage, Math.max(1, Math.ceil(reminders.length / pageSize)));
+  const currentNewsPage = Math.min(newsPage, Math.max(1, Math.ceil(news.length / pageSize)));
   const newsGroups = new Map<string, DashboardUpdate[]>();
-  for (const item of news.slice((currentNewsPage - 1) * 5, currentNewsPage * 5)) {
+  for (const item of news.slice((currentNewsPage - 1) * pageSize, currentNewsPage * pageSize)) {
     const date = newsDate(item);
     newsGroups.set(date, [...(newsGroups.get(date) ?? []), item]);
   }
@@ -100,20 +106,29 @@ export function DashboardUpdatesPanel({ roles, onNavigate }: { roles: string[]; 
       <div className={`dashboardUpdatesColumns${hasNews && hasReminders ? " dashboardUpdatesColumnsSplit" : ""}`}>
         <section className="dashboardPending" aria-label={roles.includes("BossAdmin") ? "Pending work / 待办事项" : "My reminders / 我的待办"}>
           <Typography.Title level={5}>{roles.includes("BossAdmin") ? "Pending work / 待办事项" : "My reminders / 我的待办"}</Typography.Title>
-          {hasReminders && <div className="dashboardPendingColumns" aria-hidden="true"><span>Plate / Entity<br />车牌 / 项目</span><span>Module / Status<br />模块 / 状态</span><span>Waiting / Date<br />等待时长 / 日期</span><span>Handler<br />处理人</span><span>Action<br />操作</span></div>}
-          <List dataSource={reminders} renderItem={renderPending} pagination={hasReminders ? { pageSize: 5, size: "small", showSizeChanger: false } : false} locale={{ emptyText: <Typography.Text type="secondary">No pending work / 暂无待办</Typography.Text> }} />
+          <div className="dashboardUpdatesList">
+            {hasReminders && <div className="dashboardPendingColumns" aria-hidden="true"><span>Plate / Entity<br />车牌 / 项目</span><span>Module / Status<br />模块 / 状态</span><span>Waiting / Date<br />等待时长 / 日期</span><span>Handler<br />处理人</span><span>Action<br />操作</span></div>}
+            <List
+              dataSource={reminders.slice((currentReminderPage - 1) * pageSize, currentReminderPage * pageSize)}
+              renderItem={renderPending}
+              locale={{ emptyText: <Typography.Text type="secondary">No pending work / 暂无待办</Typography.Text> }}
+            />
+          </div>
+          {hasReminders && <Pagination size="small" current={currentReminderPage} onChange={setReminderPage} pageSize={pageSize} total={reminders.length} showSizeChanger={false} />}
         </section>
         <section className="dashboardNews" aria-label="Company news / 公司动态">
           <div className="dashboardNewsHeading"><Typography.Title level={5}>Company news / 公司动态</Typography.Title>
             <Typography.Text type="secondary">Recent 30 days · latest 60 updates / 近30天，最新60项</Typography.Text></div>
-          {hasNews ? <>
-            {[...newsGroups].map(([date, items]) => <div className="dashboardNewsGroup" key={date}>
+          <div className="dashboardUpdatesList" ref={newsList} role="group" aria-label="News items / 动态列表" tabIndex={hasNews ? 0 : undefined}>
+            {hasNews ? [...newsGroups].map(([date, items]) => <div className="dashboardNewsGroup" key={date}>
               <div className="dashboardNewsDate"><CalendarOutlined aria-hidden="true" /><time dateTime={date || undefined}>{date ? formatDisplayDate(date) : "Date not recorded / 未记录日期"}</time></div>
               <List dataSource={items} renderItem={item => <List.Item key={item.id}>
                 <article className="dashboardNewsItem">
-                  <Typography.Text strong>{item.plate ? `${item.plate} · ` : ""}{item.kind === "NewStock" ? labels.NewStock : item.title}</Typography.Text>
+                  <div className="dashboardNewsItemHeading">
+                    <Typography.Text strong>{item.plate ? `${item.plate} · ` : ""}{item.kind === "NewStock" ? labels.NewStock : item.title}</Typography.Text>
+                    {!((item.kind === "LoanApproved" && item.status === "Approved") || (item.kind === "Deal" && item.status === "Sold")) && renderStatus(item)}
+                  </div>
                   {item.kind === "NewStock" && <span className="dashboardUpdateSecondary">{item.title}</span>}
-                  {!((item.kind === "LoanApproved" && item.status === "Approved") || (item.kind === "Deal" && item.status === "Sold")) && <div>{renderStatus(item)}</div>}
                   <div className="dashboardNewsMetadata">
                     {item.recordedBy && <span>{item.kind === "Delivery" ? "Booked by / 预约人" : "Handled by / 处理人"}: {item.recordedBy}</span>}
                     {((item.date && item.date !== date) || item.time) && <span>Date / 日期: {formatDisplayDate(item.date)}{item.time ? ` · ${item.time} MYT` : ""}</span>}
@@ -123,9 +138,12 @@ export function DashboardUpdatesPanel({ roles, onNavigate }: { roles: string[]; 
                   {renderActions(item)}
                 </article>
               </List.Item>} />
-            </div>)}
-            <Pagination size="small" current={currentNewsPage} onChange={setNewsPage} pageSize={5} total={news.length} showSizeChanger={false} />
-          </> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No news / 暂无动态" style={{ marginBlock: 8 }} styles={{ image: { height: 32, marginBottom: 4 } }} />}
+            </div>) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No news / 暂无动态" style={{ marginBlock: 8 }} styles={{ image: { height: 32, marginBottom: 4 } }} />}
+          </div>
+          {hasNews && <Pagination size="small" current={currentNewsPage} onChange={page => {
+            if (newsList.current) newsList.current.scrollTop = 0;
+            setNewsPage(page);
+          }} pageSize={pageSize} total={news.length} showSizeChanger={false} />}
         </section>
       </div>
     </Spin>}
