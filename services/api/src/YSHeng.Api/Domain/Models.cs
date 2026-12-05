@@ -800,6 +800,7 @@ public sealed record DebtRecoveryCase
     public Guid Id { get; init; } = Guid.NewGuid();
     public Guid VehicleId { get; init; }
     public Guid CustomerId { get; init; }
+    public Guid? PaymentRecordId { get; init; }
     public decimal BalanceAmount { get; init; }
     public DebtRecoveryStatus Status { get; init; } = DebtRecoveryStatus.Open;
     public DateOnly FollowUpDate { get; init; }

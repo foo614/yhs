@@ -95,7 +95,7 @@ public static class StockListPdf
         BrandedPdf.Fill(page, Margin, 535, Width - Margin * 2, 25, BrandedPdf.Navy);
         BrandedPdf.Text(page, Margin + 10, 543, 10, "YS HENG   /   VEHICLE INVENTORY", bold: true, color: "1 1 1");
         BrandedPdf.Text(page, Margin, 506, 21, "Stock List", bold: true, color: BrandedPdf.Dark);
-        var source = filter.Source is { } selected ? StockListExport.SourceCode(selected) : "All sources";
+        var source = filter.Source is { } selected ? StockListExport.SourceLabel(selected) : "All sources";
         var scope = filter.IncludeSold ? "Includes sold vehicles" : "Current stock";
         var date = reportDate.ToString("dd MMM yyyy", CultureInfo.InvariantCulture);
         BrandedPdf.Text(page, Margin, 487, 9, $"{date}  |  {source}  |  {scope}  |  {count} vehicles", color: BrandedPdf.Muted);

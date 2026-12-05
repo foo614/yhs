@@ -209,6 +209,12 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
         builder.Entity<FinanceInvoice>().Property(invoice => invoice.Content).HasColumnType("bytea");
         builder.Entity<FinanceInvoice>().HasIndex(invoice => invoice.PaymentRecordId).IsUnique();
         builder.Entity<FinanceInvoice>().HasIndex(invoice => invoice.InvoiceNumber).IsUnique();
+        builder.Entity<DebtRecoveryCase>()
+            .HasOne<PaymentRecord>().WithOne().HasForeignKey<DebtRecoveryCase>(debt => debt.PaymentRecordId)
+            .OnDelete(DeleteBehavior.Restrict);
+        builder.Entity<DebtRecoveryCase>().HasIndex(debt => debt.PaymentRecordId)
+            .HasDatabaseName("UX_DebtRecoveryCases_PaymentRecordId")
+            .HasFilter("\"PaymentRecordId\" IS NOT NULL").IsUnique();
         builder.Entity<PaymentRecord>()
             .HasIndex(payment => payment.VehicleId)
             .HasDatabaseName("IX_PaymentRecords_VehicleId_FinanceV2")

@@ -23,7 +23,7 @@ This is an integration checkpoint, not a completion or release declaration. Chan
 - Inspection listing/forms/API/documents and report-before-completion; booked appointments appear in the Dashboard calendar.
 - Purchase invoice Private/Company seller snapshots, SBI, KSA sold gate, AutoCount keyed tracking and dealer selection.
 - Invoice generation uses Modified Purchase when present; legacy null falls back to Purchase Price. Explicit zero is rejected. Existing issued snapshots are unchanged.
-- Slide 18 stock workbook download with source filter, no private fields, blank UCD Date, and Bank Loan column using the recorded bank name, CASH for explicit no-debt/settled bank loans, and blank when unknown.
+- Slide 18 stock listing uses the nine columns in the Stock List attachment in `Request Document.docx`. The Excel and PDF headers are blank in A and F–H. DATE in B is the vehicle intake date. F displays MY YS HENG (Carro), CAR YS HENG (Carsome), YS HENG or KLG (KSA). The sample has five date entries in G with no heading or definition, so the export leaves G blank. H displays the recorded bank name, CASH for explicit no-debt/settled bank loans, or a blank when unknown. S.KEY displays YES for a spare key, a dash for a recorded absence and a blank for unknown.
 - Individual new-stock notification queue, configurable event delay, assigned-calendar-task reminders with dispatch-time refresh.
 - Boss WhatsApp asking-price preview/confirmation, expiry, identity validation, duplicate protection and stale-price rejection.
 - Dealer-only Processing, Trailer, Parking, Late Charge and Discount inputs, nullable storage, Boss-only response fields and negative-value validation. Existing invoice and profit formulas are unchanged.
@@ -45,7 +45,7 @@ This is an integration checkpoint, not a completion or release declaration. Chan
 - All requested News/delivery triggers and template-content editing require completion review; only the listed notification slices are verified.
 - Role-specific Broker/Admin/Worker Dashboard pages remain incomplete: the existing Dashboard route is still Boss/Admin-only. This release adds Boss task assignment and Broker workboard deal-price entry, not the complete staff Dashboard experience. Do not widen access to private management metrics to satisfy that follow-up.
 - Inspection AutoCount export requires confirmed template/company/account mappings. No guessed accounting format is accepted.
-- UCD Date meaning and purchase-invoice Excel TIN placement remain unresolved source details. The user confirmed that WhatsApp intake reuses the existing vehicle-intake fields; the minimum template is no longer pending clarification.
+- Purchase-invoice Excel TIN placement remains unresolved. The user confirmed that WhatsApp intake reuses the existing vehicle-intake fields; the minimum template is no longer pending clarification.
 - Dealer charge inputs and all slide-specific details require final source-to-code audit before closing the parent ticket.
 - Global adjustable page size remains incomplete: the App and HR list helpers still have fixed page sizes; vehicle sublists also need alignment. Vehicle main listing, Finance lists, bank settlements and collection ageing records default to 10 and support 10/20/50/100. Finance desktop and mobile use the same selected size for slicing and page counts.
 

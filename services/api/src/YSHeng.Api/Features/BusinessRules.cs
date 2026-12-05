@@ -2654,7 +2654,7 @@ public static class ReminderRules
         DateOnly.FromDateTime(payment.CreatedAt.ToUniversalTime()) <= today;
 
     public static bool IsDebtRecoveryFollowUpDue(DebtRecoveryCase debt, DateOnly today) =>
-        debt.Status != DebtRecoveryStatus.Closed &&
+        debt.Status is (DebtRecoveryStatus.Open or DebtRecoveryStatus.FollowedUp) &&
         debt.BalanceAmount > 0 &&
         debt.FollowUpDate <= today;
 
@@ -3075,6 +3075,11 @@ public static class FinanceRules
     public static ValidationResult ValidateDebtRecovery(DebtRecoveryCase debt, IEnumerable<Vehicle> vehicles, IEnumerable<Customer> customers)
     {
         var errors = new List<ValidationError>();
+        if (!Enum.IsDefined(debt.Status))
+        {
+            errors.Add(new ValidationError("invalid_debt_status", "Debt recovery status is invalid."));
+        }
+
         if (!vehicles.Any(vehicle => vehicle.Id == debt.VehicleId))
         {
             errors.Add(new ValidationError("vehicle_not_found", "Debt recovery case must be linked to an existing car plate."));
@@ -3085,7 +3090,7 @@ public static class FinanceRules
             errors.Add(new ValidationError("customer_not_found", "Debt recovery case must be linked to an existing customer."));
         }
 
-        if (debt.BalanceAmount <= 0)
+        if (debt.PaymentRecordId is null && debt.BalanceAmount <= 0)
         {
             errors.Add(new ValidationError("invalid_debt_balance_amount", "Debt recovery balance amount must be greater than zero."));
         }
@@ -4844,7 +4849,9 @@ public static class DashboardMetrics
         var outstandingPayment = paymentList.Sum(payment => payment.FinanceWorkflowVersion == 2
             ? FinanceV2Rules.Balance(payment, collectionsByPayment.GetValueOrDefault(payment.Id) ?? [])
             : payment.Status != PaymentStatus.Reconciled ? payment.NettPrice : 0m);
-        var openDebtRecovery = debtRecoveryList.Where(debt => debt.Status != DebtRecoveryStatus.Closed).Sum(debt => debt.BalanceAmount);
+        var representedReceivables = paymentList.Where(payment => payment.FinanceWorkflowVersion == 2).Select(payment => payment.Id).ToHashSet();
+        var openDebtRecovery = debtRecoveryList.Where(debt => debt.Status is (DebtRecoveryStatus.Open or DebtRecoveryStatus.FollowedUp) &&
+            (debt.PaymentRecordId is not { } paymentId || !representedReceivables.Contains(paymentId))).Sum(debt => debt.BalanceAmount);
         var dueSettlements = settlementList
             .Where(settlement => ReminderRules.IsSettlementDue(settlement, today) && SettlementRules.IsPayable(settlement))
             .ToArray();

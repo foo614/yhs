@@ -1331,6 +1331,11 @@ public static class SeedData
                 CONSTRAINT "PK_DebtRecoveryCases" PRIMARY KEY ("Id")
             );
 
+            ALTER TABLE "DebtRecoveryCases" ADD COLUMN IF NOT EXISTS "PaymentRecordId" uuid NULL
+                REFERENCES "PaymentRecords" ("Id") ON DELETE RESTRICT;
+            CREATE UNIQUE INDEX IF NOT EXISTS "UX_DebtRecoveryCases_PaymentRecordId" ON "DebtRecoveryCases" ("PaymentRecordId")
+                WHERE "PaymentRecordId" IS NOT NULL;
+
             CREATE TABLE IF NOT EXISTS "PaymentVouchers" (
                 "Id" uuid NOT NULL,
                 "VehicleId" uuid NOT NULL,

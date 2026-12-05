@@ -1131,6 +1131,7 @@ export type DebtRecoveryCase = {
   id: string;
   vehicleId: string;
   customerId: string;
+  paymentRecordId?: string | null;
   balanceAmount: number;
   status: DebtRecoveryStatus;
   followUpDate: string;
@@ -2406,6 +2407,24 @@ export async function getDebtRecoveries(): Promise<DebtRecoveryCase[]> {
   return request<DebtRecoveryCase[]>("/api/debt-recoveries");
 }
 
+export type DebtRecoveryMonthlyReminder = {
+  debtRecoveryId: string;
+  vehicleId: string;
+  vehiclePlate: string;
+  dueDate: string;
+  monthlyRepaidAmount: number | null;
+  outstandingAmount: number;
+};
+
+export type DebtReminderMonth = {
+  availability: "Available" | "NotYetAvailable" | "Unavailable";
+  reminders: DebtRecoveryMonthlyReminder[];
+};
+
+export function getDebtReminderMonth(month: string) {
+  return request<DebtReminderMonth>(`/api/debt-recoveries/monthly-reminders?month=${encodeURIComponent(month)}`);
+}
+
 export async function getPaymentVouchers(): Promise<PaymentVoucher[]> {
   return request<PaymentVoucher[]>("/api/payment-vouchers");
 }
@@ -3543,8 +3562,9 @@ export async function createDebtRecovery(debt: DebtRecoveryCase): Promise<DebtRe
   });
 }
 
-export async function updateDebtRecovery(debt: DebtRecoveryCase): Promise<DebtRecoveryCase> {
-  return request<DebtRecoveryCase>(`/api/debt-recoveries/${debt.id}`, {
+export async function updateDebtRecovery(debt: DebtRecoveryCase, unlinkPaymentRecord = false): Promise<DebtRecoveryCase> {
+  const path = `/api/debt-recoveries/${debt.id}`;
+  return request<DebtRecoveryCase>(unlinkPaymentRecord ? `${path}?unlinkPaymentRecord=true` : path, {
     method: "PUT",
     body: JSON.stringify(debt)
   });

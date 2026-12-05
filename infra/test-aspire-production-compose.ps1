@@ -36,6 +36,10 @@ function Assert-Equal {
 $testEnvironment = [ordered]@{
   WHATSAPP_INSPECTION_EN_TEMPLATE_APPROVED = $null
   WHATSAPP_LEAVE_SUBMISSION_EN_TEMPLATE_APPROVED = $null
+  WHATSAPP_DEBT_RECOVERY_GROUP_ENABLED = $null
+  WHATSAPP_DEBT_RECOVERY_GROUP_ID = $null
+  WHATSAPP_DEBT_RECOVERY_GROUP_TEMPLATE_APPROVED = $null
+  WHATSAPP_DEBT_RECOVERY_GROUP_TEMPLATE_APPROVAL_EVIDENCE = $null
   POSTGRES_USER = "ysheng"
   POSTGRES_PASSWORD = "test-postgres-password"
   SEED_DATA_ENABLED = "false"
@@ -185,6 +189,8 @@ try {
   Assert-Equal -Name "Shared challenge token" -Actual $whatsApp.WhatsApp__VerifyToken -Expected $compose.services.api.environment.WhatsAppAssistant__VerifyToken
   Assert-Equal -Name "Sender approval evidence" -Actual $whatsApp.WhatsApp__SenderApprovalEvidence -Expected "synthetic-sender-approval"
   Assert-Equal -Name "Budget owner" -Actual $whatsApp.WhatsApp__BudgetOwner -Expected "synthetic-budget-owner"
+  Assert-Equal -Name "Staff debt group disabled by default" -Actual $whatsApp.WhatsApp__DebtRecoveryGroup__Enabled -Expected "false"
+  Assert-Equal -Name "Staff debt template requires explicit approval" -Actual $whatsApp.WhatsApp__DebtRecoveryGroup__Template__Approved -Expected "false"
   Assert-Equal -Name "Daily attempt limit" -Actual $whatsApp.WhatsApp__DailyAttemptLimit -Expected "10"
   Assert-Equal -Name "Monthly budget" -Actual $whatsApp.WhatsApp__MonthlyBudgetSen -Expected "1000"
   Assert-Equal -Name "Maximum cost per attempt" -Actual $whatsApp.WhatsApp__MaximumCostPerAttemptSen -Expected "10"
@@ -301,9 +307,17 @@ try {
   foreach ($setting in @("WHATSAPP_INSPECTION_EN_TEMPLATE_APPROVED", "WHATSAPP_LEAVE_SUBMISSION_EN_TEMPLATE_APPROVED")) {
     [Environment]::SetEnvironmentVariable($setting, "false", "Process")
   }
+  $env:WHATSAPP_DEBT_RECOVERY_GROUP_ENABLED = "true"
+  $env:WHATSAPP_DEBT_RECOVERY_GROUP_ID = "synthetic-group-id"
+  $env:WHATSAPP_DEBT_RECOVERY_GROUP_TEMPLATE_APPROVED = "true"
+  $env:WHATSAPP_DEBT_RECOVERY_GROUP_TEMPLATE_APPROVAL_EVIDENCE = "synthetic-approval"
   $rollbackOutput = & docker compose --project-directory $projectDirectory -f $composePath -f $overridePath config --format json 2>&1
   if ($LASTEXITCODE -ne 0) { throw "Could not render v2 rollback configuration." }
   $rollback = ($rollbackOutput | ConvertFrom-Json).services.api.environment
+  Assert-Equal -Name "Staff debt group switch" -Actual $rollback.WhatsApp__DebtRecoveryGroup__Enabled -Expected "true"
+  Assert-Equal -Name "Staff debt group destination" -Actual $rollback.WhatsApp__DebtRecoveryGroup__Id -Expected "synthetic-group-id"
+  Assert-Equal -Name "Staff debt template approval" -Actual $rollback.WhatsApp__DebtRecoveryGroup__Template__Approved -Expected "true"
+  Assert-Equal -Name "Staff debt template evidence" -Actual $rollback.WhatsApp__DebtRecoveryGroup__Template__ApprovalEvidence -Expected "synthetic-approval"
   foreach ($index in 4..13) {
     Assert-Equal -Name "WhatsApp rollback slot $index" -Actual $rollback."WhatsApp__Templates__${index}__Approved" -Expected "false"
   }

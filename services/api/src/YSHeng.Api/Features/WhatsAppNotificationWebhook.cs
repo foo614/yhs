@@ -48,7 +48,8 @@ public static class WhatsAppNotificationWebhook
                     !Object(value, "metadata", out var metadata) || Text(metadata, "phone_number_id") != options.PhoneNumberId) continue;
                 foreach (var message in Array(value, "messages"))
                 {
-                    if (Text(message, "type") != "text" || !Object(message, "text", out var text)) continue;
+                    if (!options.IndividualWebhookEnabled || Text(message, "group_id") is not null ||
+                        Text(message, "type") != "text" || !Object(message, "text", out var text)) continue;
                     var command = Text(text, "body")?.Trim();
                     if (command is null || !(command.Equals("stop", StringComparison.OrdinalIgnoreCase) ||
                         command.Equals("berhenti", StringComparison.OrdinalIgnoreCase) || command == "退订")) continue;
@@ -69,7 +70,11 @@ public static class WhatsAppNotificationWebhook
                 }
                 foreach (var status in Array(value, "statuses"))
                 {
-                    var recipient = Recipient(Text(status, "recipient_id"));
+                    var group = Text(status, "recipient_type") == "group";
+                    var recipientId = Text(status, "recipient_id");
+                    var recipient = group
+                        ? options.DebtRecoveryGroupConfigured && recipientId == options.DebtRecoveryGroup.Id ? recipientId : null
+                        : options.IndividualWebhookEnabled ? Recipient(recipientId) : null;
                     var id = Text(status, "id");
                     var state = Text(status, "status");
                     if (recipient is null || id is not { Length: > 0 and <= 512 } || state is not ("sent" or "delivered" or "read" or "failed")) continue;

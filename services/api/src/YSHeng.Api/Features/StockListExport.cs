@@ -10,7 +10,7 @@ public sealed record StockListExportFilter(VehiclePurchaseSource? Source = null,
 
 public static class StockListExport
 {
-    public static readonly string[] Headers = ["No", "Date", "Vehicle No", "Model", "Year", "Purchase Source", "UCD Date", "Bank Loan", "S.Key"];
+    public static readonly string[] Headers = ["", "DATE", "VEHICLE NO", "MODEL", "YEAR", "", "", "", "S.KEY"];
 
     public static byte[] Export(IEnumerable<Vehicle> vehicles, IEnumerable<SettlementReminder> settlements, StockListExportFilter filter)
     {
@@ -51,10 +51,10 @@ public static class StockListExport
                 vehicle.PlateNumber,
                 vehicle.Model,
                 vehicle.Year.ToString(CultureInfo.InvariantCulture),
-                SourceCode(vehicle.PurchaseSource),
-                "", // UCD Date remains blank until the source field is mapped and confirmed.
+                SourceLabel(vehicle.PurchaseSource),
+                "", // The customer sample leaves column G untitled and does not define its dates.
                 BankLoanLabel(vehicle, settlementByVehicle.GetValueOrDefault(vehicle.Id) ?? []),
-                vehicle.HasSpareKey switch { true => "Yes", false => "No", _ => "" }
+                vehicle.HasSpareKey switch { true => "YES", false => "-", _ => "" }
             ]);
         }
 
@@ -69,6 +69,14 @@ public static class StockListExport
         if (vehicle.HasBankDebt == false || settlements.Any(item => item.Direction == SettlementDirection.PayBank && item.IsPaid)) return "CASH";
         return "";
     }
+
+    internal static string SourceLabel(VehiclePurchaseSource source) => source switch
+    {
+        VehiclePurchaseSource.Carro => "MY YS HENG",
+        VehiclePurchaseSource.Carsome => "CAR YS HENG",
+        VehiclePurchaseSource.YSHeng => "YS HENG",
+        _ => SourceCode(source)
+    };
 
     public static string SourceCode(VehiclePurchaseSource source) => source switch
     {
@@ -101,7 +109,18 @@ public static class StockListExport
             body.Append("</row>");
         }
 
-        return $"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>{body}</sheetData></worksheet>";
+        return $"""
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <cols>
+                <col min="1" max="1" width="5" customWidth="1"/>
+                <col min="2" max="3" width="15" customWidth="1"/>
+                <col min="4" max="4" width="34" customWidth="1"/>
+                <col min="6" max="8" width="18" customWidth="1"/>
+              </cols>
+              <sheetData>{body}</sheetData>
+            </worksheet>
+            """;
     }
 
     private static string ColumnName(int zeroBased)

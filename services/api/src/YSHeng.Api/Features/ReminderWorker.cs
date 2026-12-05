@@ -20,7 +20,7 @@ public sealed class ReminderWorker(IServiceScopeFactory scopeFactory, ILogger<Re
                 var deliveries = await db.DeliverySchedules.AsNoTracking().ToListAsync(stoppingToken);
                 var payments = await db.PaymentRecords.AsNoTracking().ToListAsync(stoppingToken);
                 var dailySpends = await db.DailySpends.AsNoTracking().ToListAsync(stoppingToken);
-                var debtRecoveries = await db.DebtRecoveryCases.AsNoTracking().ToListAsync(stoppingToken);
+                var debtRecoveries = await DebtRecoveryReminderQuery.LoadCasesAsync(db, stoppingToken);
                 var paymentVouchers = await db.PaymentVouchers.AsNoTracking().ToListAsync(stoppingToken);
 
                 logger.LogInformation(

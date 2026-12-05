@@ -51,6 +51,7 @@ public sealed class WhatsAppPostgresTests
                     ALTER TABLE "DeliverySchedules" DROP COLUMN IF EXISTS "InsurancePrice";
                     ALTER TABLE "DeliverySchedules" DROP COLUMN IF EXISTS "InsuranceSumInsured";
                     ALTER TABLE "DeliverySchedules" DROP COLUMN IF EXISTS "RoadTaxPaidViaEAuto";
+                    ALTER TABLE "DebtRecoveryCases" DROP COLUMN IF EXISTS "PaymentRecordId";
                     """);
                 await SeedData.EnsureFinanceRepairEnhancementSchemaAsync(db);
                 await SeedData.EnsureFinanceRepairEnhancementSchemaAsync(db);
@@ -68,6 +69,13 @@ public sealed class WhatsAppPostgresTests
                 Assert.Null(legacy.InsurancePrice);
                 Assert.Null(legacy.InsuranceSumInsured);
                 Assert.Null(legacy.RoadTaxPaidViaEAuto);
+                var legacyDebtLinks = await db.Database.SqlQueryRaw<string>("""
+                    SELECT column_name AS "Value"
+                    FROM information_schema.columns
+                    WHERE table_schema = current_schema() AND table_name = 'DebtRecoveryCases'
+                      AND column_name = 'PaymentRecordId' AND is_nullable = 'YES'
+                    """).ToListAsync();
+                Assert.Equal(["PaymentRecordId"], legacyDebtLinks);
             }
         }
         finally
@@ -705,6 +713,96 @@ public sealed class WhatsAppPostgresTests
         Assert.True((await finance.PostAsJsonAsync("/api/auth/login?useCookies=true", new { email = "ageing-finance@example.test", password = "Synthetic-CI-123!" })).IsSuccessStatusCode);
         Assert.Equal(HttpStatusCode.OK, (await finance.GetAsync(recordsPath)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await finance.GetAsync(summaryPath)).StatusCode);
+        await VerifyMonthlyDebtReminderApplicationAsync(factory, finance, sales, anonymous);
+    }
+
+    private static async Task VerifyMonthlyDebtReminderApplicationAsync(StaffApplicationFactory factory, HttpClient finance, HttpClient sales, HttpClient anonymous)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var today = BusinessClock.SingaporeDate(now);
+        var monthStart = new DateOnly(today.Year, today.Month, 1);
+        var month = monthStart.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture);
+        var path = $"/api/debt-recoveries/monthly-reminders?month={month}";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await sales.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await finance.GetAsync("/api/debt-recoveries/monthly-reminders?month=invalid")).StatusCode);
+
+        var customer = new Customer { Name = "Synthetic debt recipient" };
+        var vehicle = new Vehicle { PlateNumber = "PGDEBT1", CustomerId = customer.Id };
+        var payment = new PaymentRecord { VehicleId = vehicle.Id, CustomerId = customer.Id, FinanceWorkflowVersion = 2, NettPrice = 1_000m };
+        var postingTime = BusinessClock.SingaporeDayStartUtc(monthStart);
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Customers.Add(customer);
+            db.Vehicles.Add(vehicle);
+            db.PaymentRecords.Add(payment);
+            db.FinanceInvoices.Add(new FinanceInvoice
+            {
+                InvoiceNumber = "PG-DEBT-TEST-1", PaymentRecordId = payment.Id, VehicleId = vehicle.Id,
+                CustomerId = customer.Id, Amount = 1_000m, CreatedAt = postingTime.AddDays(-1)
+            });
+            db.CollectionTransactions.AddRange(
+                new CollectionTransaction
+                {
+                    PaymentRecordId = payment.Id, Amount = 100m, Status = CollectionStatus.Reconciled,
+                    ReconciledAt = postingTime, OfficialReceiptVoided = true
+                },
+                new CollectionTransaction
+                {
+                    PaymentRecordId = payment.Id, Amount = 200m, Status = CollectionStatus.Reversed,
+                    ReconciledAt = postingTime, OfficialReceiptVoided = true
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var debt = new DebtRecoveryCase
+        {
+            VehicleId = vehicle.Id, CustomerId = customer.Id, PaymentRecordId = payment.Id, BalanceAmount = 50m, FollowUpDate = today
+        };
+        const string debtPath = "/api/debt-recoveries";
+        using var invalidCreate = await finance.PostAsJsonAsync(debtPath, debt with { Status = (DebtRecoveryStatus)99 });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidCreate.StatusCode);
+        using var created = await finance.PostAsJsonAsync(debtPath, debt);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var linked = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        Assert.Equal(900m, linked.RootElement.GetProperty("balanceAmount").GetDecimal());
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var onDay25 = new DateTimeOffset(BusinessClock.SingaporeDayStartUtc(monthStart.AddDays(24)));
+            var row = Assert.Single(await DebtRecoveryReminderQuery.LoadAsync(db, monthStart, onDay25, caseId: debt.Id));
+            Assert.Equal(100m, row.MonthlyRepaidAmount);
+            Assert.Equal(900m, row.OutstandingAmount);
+        }
+        using var duplicate = await finance.PostAsJsonAsync(debtPath, debt with { Id = Guid.NewGuid() });
+        Assert.Equal(HttpStatusCode.BadRequest, duplicate.StatusCode);
+        using var reminders = JsonDocument.Parse(await finance.GetStringAsync(path));
+        var availability = reminders.RootElement.GetProperty("availability").GetString();
+        if (availability == "Available")
+        {
+            var row = Assert.Single(reminders.RootElement.GetProperty("reminders").EnumerateArray(),
+                reminder => reminder.GetProperty("debtRecoveryId").GetGuid() == debt.Id);
+            Assert.Equal(100m, row.GetProperty("monthlyRepaidAmount").GetDecimal());
+            Assert.Equal(900m, row.GetProperty("outstandingAmount").GetDecimal());
+        }
+        else
+        {
+            Assert.Contains(availability, new[] { "NotYetAvailable", "Unavailable" });
+            Assert.Empty(reminders.RootElement.GetProperty("reminders").EnumerateArray());
+        }
+
+        using var updated = await finance.PutAsJsonAsync($"{debtPath}/{debt.Id}", debt with { PaymentRecordId = null, BalanceAmount = 1m, Notes = "Reviewed" });
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+        using var preserved = JsonDocument.Parse(await updated.Content.ReadAsStringAsync());
+        Assert.Equal(payment.Id, preserved.RootElement.GetProperty("paymentRecordId").GetGuid());
+        Assert.Equal(900m, preserved.RootElement.GetProperty("balanceAmount").GetDecimal());
+        using var invalidUpdate = await finance.PutAsJsonAsync($"{debtPath}/{debt.Id}", debt with { Status = (DebtRecoveryStatus)99 });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidUpdate.StatusCode);
+        using var unlinked = await finance.PutAsJsonAsync($"{debtPath}/{debt.Id}?unlinkPaymentRecord=true", debt with { PaymentRecordId = null, BalanceAmount = 155m });
+        Assert.Equal(HttpStatusCode.OK, unlinked.StatusCode);
+        using var manual = JsonDocument.Parse(await unlinked.Content.ReadAsStringAsync());
+        Assert.Equal(155m, manual.RootElement.GetProperty("balanceAmount").GetDecimal());
     }
 
     private static async Task VerifyRepairPaymentApplicationAsync(StaffApplicationFactory factory, HttpClient admin, HttpClient sales, HttpClient anonymous)
