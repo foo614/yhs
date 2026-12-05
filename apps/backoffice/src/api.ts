@@ -2794,7 +2794,7 @@ export async function cancelHrLeaveRequest(leaveId: string): Promise<HrLeaveRequ
 }
 
 export async function uploadHrMedicalCertificate(leaveId: string, file: File) {
-  return uploadFile(`/api/hr/leave-requests/${leaveId}/mc`, file);
+  return uploadFile<{ id: string }>(`/api/hr/leave-requests/${leaveId}/mc`, file);
 }
 
 export function hrMedicalCertificateContentUrl(leaveId: string) {

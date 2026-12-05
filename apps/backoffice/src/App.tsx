@@ -495,12 +495,12 @@ export function createVehicleIntakeFromVehiclePage<T>(
   return createIntake(input, identityCard ?? undefined, voc, settlementEvidence, chargeDocuments);
 }
 
-export async function createVehicleIntakeWithRefresh<T>(
-  create: () => Promise<T>,
+async function saveRecordWithRefresh<T>(
+  save: () => Promise<T>,
   onSaved: (record: T) => void,
   refresh: () => Promise<void>
 ): Promise<{ record: T; refreshed: true } | { record: T; refreshed: false; error: unknown }> {
-  const record = await create();
+  const record = await save();
   onSaved(record);
   try {
     await refresh();
@@ -509,6 +509,8 @@ export async function createVehicleIntakeWithRefresh<T>(
     return { record, refreshed: false, error };
   }
 }
+
+export const createVehicleIntakeWithRefresh = saveRecordWithRefresh;
 
 export function activeLoanForVehicle(loans: LoanApplication[], vehicleId: string) {
   return loans.find((loan) => loan.vehicleId === vehicleId && ["Pending", "Approved", "Done"].includes(loan.status));
@@ -537,6 +539,10 @@ function hrCalendarMonthRange(value = new Date()): [string, string] {
   const to = new Date(year, month + 1, 0);
   const format = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
   return [format(from), format(to)];
+}
+
+function loadHrBossCalendar(from: string, to: string) {
+  return getHrBossCalendar(from, to, { allowLocalFallback: false });
 }
 
 export default function App() {
@@ -944,6 +950,14 @@ export default function App() {
     }
     setMobileNavOpen(false);
   };
+  const navigateToLoan = (loanId?: string) => {
+    const params = new URLSearchParams(routeUrl.split("?")[1]);
+    params.delete("ocrJobId");
+    if (loanId) params.set("loanId", loanId);
+    else params.delete("loanId");
+    const search = params.toString();
+    navigateTo(search ? `/loans?${search}` : "/loans");
+  };
   const notifySuccess = useCallback((messageText: string, description?: string) => {
     notificationApi.success({
       message: messageText,
@@ -1169,6 +1183,25 @@ export default function App() {
       notifySuccess(text, "The file is stored and linked to the selected vehicle.");
     } catch (error) {
       notifyError("Upload failed", humanizeApiError(error, "Please check the file and try again."));
+      throw error;
+    }
+  }
+
+  async function runHrEntrySave<T>(action: () => Promise<T>, onSaved: (record: T) => void, text: string): Promise<T> {
+    try {
+      const result = await saveRecordWithRefresh(action, onSaved, () => loadBackOfficeData(currentRoles));
+      if (result.refreshed) {
+        notifySuccess(text, "The change has been saved and synced.");
+      } else {
+        notificationApi.warning({
+          title: text,
+          description: "The change was saved. Refresh the page to reload the latest HR records.",
+          duration: 0
+        });
+      }
+      return result.record;
+    } catch (error) {
+      notifyError("Request failed", humanizeApiError(error));
       throw error;
     }
   }
@@ -1454,7 +1487,8 @@ export default function App() {
               resumeOcrJobId={new URLSearchParams(routeUrl.split("?")[1] ?? "").get("ocrJobId") ?? undefined}
               dashboardFocus={dashboardDrilldown}
               onClearDashboardFocus={() => navigateTo("/loans")}
-              onBackToList={() => navigateTo("/loans")}
+              onOpenLoan={navigateToLoan}
+              onBackToList={() => navigateToLoan()}
               onCreate={(loan) => runCreate(() => createLoan(loan), (record) => setLoans((items) => [record, ...items]), "Loan submitted")}
               onTake={(loanId) => runUpdate(() => takeLoan(loanId), (record) => setLoans((items) => replaceById(items, record)), "Loan case taken")}
               onUpdate={(loan) => runUpdate(() => updateLoan(loan), (record) => setLoans((items) => replaceById(items, record)), "Loan updated")}
@@ -1552,7 +1586,7 @@ export default function App() {
           {pathname === "/customer-360" && (
             <Customer360Page
               customerId={customerIdFromRouteUrl(routeUrl)}
-              onCustomerChange={(customerId) => navigateTo(`/customer-360?customerId=${customerId}`)}
+              onCustomerChange={(customerId) => navigateTo(`/customer-360?customerId=${encodeURIComponent(customerId)}`)}
               onNavigate={navigateTo}
               canAccessPath={(path) => canAccessRoute(currentRoles, path)}
             />
@@ -1617,37 +1651,52 @@ export default function App() {
               onCheckOut={(input) => runUpdate(() => checkOutHrAttendance(input), (record) => setHrAttendance((items) => replaceByIdOrPrepend(items, record)), "Attendance checked out")}
   onCreateQrChallenge={() => runCreate(createHrAttendanceQrChallenge, setHrAttendanceQrChallenge, "Office QR created")}
   onRedeemQr={(requestBody) => runUpdate(() => redeemHrAttendanceQr(requestBody), (record) => setHrAttendance((items) => replaceByIdOrPrepend(items, record)), requestBody.action === "CheckIn" ? "Attendance checked in by QR" : "Attendance checked out by QR")}
-  onCreateBusinessTrip={(trip) => runCreate(() => createHrBusinessTrip(trip), (record) => setHrBusinessTrips((items) => [record, ...items]), "Outstation request submitted")}
+  onCreateBusinessTrip={async (trip) => {
+    await runHrEntrySave(() => createHrBusinessTrip(trip), (record) => setHrBusinessTrips((items) => [record, ...items]), "Outstation request submitted");
+  }}
   onDecideBusinessTrip={(tripId, status, decisionNotes) => runUpdate(() => decideHrBusinessTrip(tripId, status, decisionNotes), (record) => setHrBusinessTrips((items) => replaceById(items, record)), status === "Approved" ? "Outstation request approved" : "Outstation request rejected")}
   onCancelBusinessTrip={(tripId) => runUpdate(() => cancelHrBusinessTrip(tripId), (record) => setHrBusinessTrips((items) => replaceById(items, record)), "Outstation request cancelled")}
   onStartOutstation={(requestBody) => runUpdate(() => startHrOutstation(requestBody), (record) => setHrAttendance((items) => replaceByIdOrPrepend(items, record)), "Outstation duty started")}
   onEndOutstation={(requestBody) => runUpdate(() => endHrOutstation(requestBody), (record) => setHrAttendance((items) => replaceByIdOrPrepend(items, record)), "Outstation duty ended")}
   onUpdateReminderPolicy={(type, policy) => runUpdate(() => updateHrAttendanceReminderPolicy(type, policy), (record) => setHrAttendanceReminderPolicies((items) => replaceById(items, record)), "Attendance reminder updated")}
-              onLoadBossCalendar={async (from, to) => {
-                return getHrBossCalendar(from, to, { allowLocalFallback: false });
+              onLoadBossCalendar={loadHrBossCalendar}
+              onSaveAttendanceNetwork={async (network) => {
+                await runHrEntrySave(
+                  () => hrAttendanceNetworks.some((item) => item.id === network.id) ? updateHrAttendanceNetwork(network) : createHrAttendanceNetwork(network),
+                  (record) => setHrAttendanceNetworks((items) => replaceByIdOrPrepend(items, record)),
+                  network.isActive ? "Office network saved" : "Office network disabled"
+                );
               }}
-              onSaveAttendanceNetwork={(network) => runUpdate(
-                () => hrAttendanceNetworks.some((item) => item.id === network.id) ? updateHrAttendanceNetwork(network) : createHrAttendanceNetwork(network),
-                (record) => setHrAttendanceNetworks((items) => replaceByIdOrPrepend(items, record)),
-                network.isActive ? "Office network saved" : "Office network disabled"
-  )}
-  onCreateLeave={(leave) => runCreateWithResult(() => createHrLeaveRequest(leave), (record) => setHrLeaveRequests((items) => [record, ...items]), "Leave request submitted")}
+              onCreateLeave={(leave) => runHrEntrySave(() => createHrLeaveRequest(leave), (record) => setHrLeaveRequests((items) => [record, ...items]), "Leave request submitted")}
               onDecideLeave={(leaveId, status, decisionNotes) => runUpdate(() => decideHrLeaveRequest(leaveId, status, decisionNotes), (record) => setHrLeaveRequests((items) => replaceById(items, record)), status === "Approved" ? "Leave approved" : "Leave rejected")}
-              onCreatePublicHoliday={(input) => runCreate(() => createHrPublicHoliday(input), (record) => setHrPublicHolidays((items) => [...items, record].sort((a, b) => a.date.localeCompare(b.date))), "Public holiday added")}
-              onUpdatePublicHoliday={(id, input) => runUpdate(() => updateHrPublicHoliday(id, input), (record) => setHrPublicHolidays((items) => replaceById(items, record)), "Public holiday updated")}
+              onCreatePublicHoliday={async (input) => {
+                await runHrEntrySave(() => createHrPublicHoliday(input), (record) => setHrPublicHolidays((items) => [...items, record].sort((a, b) => a.date.localeCompare(b.date))), "Public holiday added");
+              }}
+              onUpdatePublicHoliday={async (id, input) => {
+                await runHrEntrySave(() => updateHrPublicHoliday(id, input), (record) => setHrPublicHolidays((items) => replaceById(items, record)), "Public holiday updated");
+              }}
               onUploadMc={async (leaveId, file) => {
-                await runUpload(() => uploadHrMedicalCertificate(leaveId, file), "MC uploaded");
-                await loadBackOfficeData(currentUser?.isAuthenticated ? currentRoles : undefined);
+                await runHrEntrySave(() => uploadHrMedicalCertificate(leaveId, file), (document) => {
+                  setHrLeaveRequests((items) => items.map((item) => item.id === leaveId ? { ...item, medicalCertificateDocumentId: document.id } : item));
+                }, "MC uploaded");
               }}
               mcContentUrl={hrMedicalCertificateContentUrl}
-              onUpdateBalance={(balance) => runUpdate(() => updateHrLeaveBalance(balance), (record) => setHrLeaveBalances((items) => replaceByIdOrPrepend(items, record)), "Leave balance updated")}
+              onUpdateBalance={async (balance) => {
+                await runHrEntrySave(() => updateHrLeaveBalance(balance), (record) => setHrLeaveBalances((items) => replaceByIdOrPrepend(items, record)), "Leave balance updated");
+              }}
               onUpdatePolicy={(policy) => runUpdate(() => updateHrLeavePolicy(policy), (record) => setHrLeavePolicies((items) => replaceByIdOrPrepend(items, record)), "Leave policy updated")}
-              onCreateAdjustment={(adjustment) => runCreate(() => createHrLeaveAdjustment(adjustment), (result) => {
-                setHrLeaveBalances((items) => replaceByIdOrPrepend(items, result.balance));
-                setHrLeaveAdjustments((items) => [result.adjustment, ...items]);
-              }, "Leave adjustment saved")}
-              onUpdatePayrollProfile={(profile) => runUpdate(() => updateHrPayrollProfile(profile), (record) => setHrPayrollProfiles((items) => replaceByIdOrPrepend(items, record)), "Payroll profile updated")}
-              onCreatePayPeriod={(period) => runCreate(() => createHrPayPeriod(period), (record) => setHrPayPeriods((items) => [record, ...items]), "Pay period created")}
+              onCreateAdjustment={async (adjustment) => {
+                await runHrEntrySave(() => createHrLeaveAdjustment(adjustment), (result) => {
+                  setHrLeaveBalances((items) => replaceByIdOrPrepend(items, result.balance));
+                  setHrLeaveAdjustments((items) => [result.adjustment, ...items]);
+                }, "Leave adjustment saved");
+              }}
+              onUpdatePayrollProfile={async (profile) => {
+                await runHrEntrySave(() => updateHrPayrollProfile(profile), (record) => setHrPayrollProfiles((items) => replaceByIdOrPrepend(items, record)), "Payroll profile updated");
+              }}
+              onCreatePayPeriod={async (period) => {
+                await runHrEntrySave(() => createHrPayPeriod(period), (record) => setHrPayPeriods((items) => [record, ...items]), "Pay period created");
+              }}
               onGeneratePayslips={async (payPeriodId: string, selections: HrPayslipSelection[]) => {
                 const records = await generateHrPayslips(payPeriodId, selections);
                 setHrPayslips((items) => mergeById(items, records));
@@ -3948,6 +3997,7 @@ export function LoanPage({
   resumeOcrJobId,
   dashboardFocus,
   onClearDashboardFocus,
+  onOpenLoan,
   onBackToList,
   onTake,
   onUpdate,
@@ -3964,6 +4014,7 @@ export function LoanPage({
   resumeOcrJobId?: string;
   dashboardFocus: DashboardDrilldown;
   onClearDashboardFocus: () => void;
+  onOpenLoan: (id: string) => void;
   onBackToList: () => void;
   onCreate: (loan: LoanApplication) => void;
   onTake: (loanId: string) => Promise<void> | void;
@@ -3975,7 +4026,6 @@ export function LoanPage({
   const [documentChecks, setDocumentChecks] = useState<Record<string, LoanDocumentCheck>>({});
   const [documentChecksLoading, setDocumentChecksLoading] = useState(false);
   const [documentChecksError, setDocumentChecksError] = useState("");
-  const [uploadLoanId, setUploadLoanId] = useState(initialLoanId ?? "");
   const [loanCreateOpen, setLoanCreateOpen] = useState(false);
   const [loanIntakeForm] = Form.useForm();
   const [eligibleBuyerVehicles, setEligibleBuyerVehicles] = useState<LoanBuyerIntakeVehicleOption[]>([]);
@@ -4006,9 +4056,9 @@ export function LoanPage({
   const [loanBankOptions, setLoanBankOptions] = useState<LoanBankOption[]>([]);
   const [loanBankOptionsLoading, setLoanBankOptionsLoading] = useState(false);
   const [loanBankOptionsError, setLoanBankOptionsError] = useState("");
-  const selectedLoan: LoanApplication | undefined = loans.find((loan) => loan.id === uploadLoanId);
-  const currentLoanIdRef = useRef(uploadLoanId);
-  currentLoanIdRef.current = uploadLoanId;
+  const selectedLoan: LoanApplication | undefined = loans.find((loan) => loan.id === initialLoanId);
+  const currentLoanIdRef = useRef(initialLoanId);
+  currentLoanIdRef.current = initialLoanId;
   const loanIds = useMemo(() => loans.map((loan) => loan.id).join(","), [loans]);
   const filteredLoans = filterLoanApplications(loans, vehicles, customers, documentChecks, loanFilters);
   const canCreateManually = canCreateManualLoan(roles);
@@ -4032,7 +4082,7 @@ export function LoanPage({
   });
   useEffect(() => {
     setFinalDealEditing(false);
-  }, [uploadLoanId]);
+  }, [initialLoanId]);
   useEffect(() => {
     if (!selectedLoan || !canOpenLoanDetails(selectedLoan)) {
       setLoanBankOptions([]);
@@ -4086,10 +4136,6 @@ export function LoanPage({
     setLoanCreateOpen(true);
     void loadEligibleBuyerVehicles();
   };
-
-  useEffect(() => {
-    if (initialLoanId) setUploadLoanId(initialLoanId);
-  }, [initialLoanId]);
 
   useEffect(() => {
     const nextFilters = {
@@ -4324,7 +4370,7 @@ export function LoanPage({
   if (selectedLoan && !canOpenLoanDetails(selectedLoan)) {
     return (
       <Space direction="vertical" size={16} className="fullWidth">
-        <Button onClick={() => { setUploadLoanId(""); onBackToList(); }}>Back to Loan List</Button>
+        <Button onClick={onBackToList}>Back to Loan List</Button>
         <Alert type="warning" showIcon message="Take this loan case before opening details" description="A Loan team member must take ownership before viewing or changing the case. Boss/Admin can review all cases." />
         {selectedLoan.status === "Pending" && !selectedLoan.takenByUserId && roles.includes("Loan") && <Button type="primary" onClick={() => onTake(selectedLoan.id)}>Take case / 接手</Button>}
       </Space>
@@ -4354,7 +4400,7 @@ export function LoanPage({
       width: 170,
       render: (_, row) => (
         <Space className="tableActionGroup loanActionCell" wrap size={6}>
-          <Button size="small" type="primary" disabled={!canOpenLoanDetails(row)} onClick={() => setUploadLoanId(row.id)}>Details</Button>
+          <Button size="small" type="primary" disabled={!canOpenLoanDetails(row)} onClick={() => onOpenLoan(row.id)}>Details</Button>
           {renderLoanNextAction(row)}
         </Space>
       )
@@ -4406,7 +4452,7 @@ export function LoanPage({
               : "Approval recorded. Link a valid LOU or upload an original Loan document before finishing the loan file. Edited Loan Documents are optional.";
     return (
       <Space direction="vertical" size={16} className="fullWidth">
-        <Button onClick={() => { setUploadLoanId(""); onBackToList(); }}>Back to Loan List</Button>
+        <Button onClick={onBackToList}>Back to Loan List</Button>
         {documentChecksError && <DocumentLoadFailureNotice message="Loan document checks could not be loaded" description={documentChecksError} onRetry={() => setDocumentReloadKey((value) => value + 1)} />}
         {documentChecksLoading && <Typography.Text type="secondary">Checking loan documents…</Typography.Text>}
         <ProCard title={`Loan Details / 贷款详情 - ${plateFor(vehicles, selectedLoan.vehicleId)}`}>
@@ -4720,7 +4766,7 @@ export function LoanPage({
                 </div>
                 <div className="mobileRecordFooter">
                   <Space className="tableActionGroup" wrap size={6}>
-                    <Button size="small" type="primary" disabled={!canOpenLoanDetails(loan)} onClick={() => setUploadLoanId(loan.id)}>Details</Button>
+                    <Button size="small" type="primary" disabled={!canOpenLoanDetails(loan)} onClick={() => onOpenLoan(loan.id)}>Details</Button>
                     {renderLoanNextAction(loan)}
                   </Space>
                 </div>

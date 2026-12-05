@@ -322,6 +322,31 @@ public sealed record SupplierInvoiceAgingView(Guid InvoiceId, string SupplierNam
 public sealed record ReminderItem(string Type, string Title, string VehiclePlate, Guid VehicleId, DateOnly DueDate, decimal? Amount, string? SourceType = null, Guid? SourceId = null);
 public sealed record PriorityActionItem(string Type, string Title, string Target, DateOnly DueDate, string? Subject = null, decimal? Amount = null, string? SourceType = null, Guid? SourceId = null, Guid? VehicleId = null);
 public sealed record OperationsCalendarCustomerContext(string Name, string? Contact, string Access);
+public sealed record CalendarLeaveRange(Guid Id, string StaffUserId, DateOnly StartDate, DateOnly EndDate);
+
+public static class CalendarLeaveRules
+{
+    public static IEnumerable<CalendarLeaveRange> MergeOverlapping(IEnumerable<HrLeaveRequest> approvedLeaves)
+    {
+        foreach (var staffLeaves in approvedLeaves.GroupBy(leave => leave.StaffUserId))
+        {
+            CalendarLeaveRange? range = null;
+            foreach (var leave in staffLeaves.OrderBy(leave => leave.StartDate).ThenByDescending(leave => leave.EndDate).ThenBy(leave => leave.Id))
+            {
+                if (range is null || leave.StartDate > range.EndDate)
+                {
+                    if (range is not null) yield return range;
+                    range = new CalendarLeaveRange(leave.Id, leave.StaffUserId, leave.StartDate, leave.EndDate);
+                }
+                else if (leave.EndDate > range.EndDate)
+                {
+                    range = range with { EndDate = leave.EndDate };
+                }
+            }
+            if (range is not null) yield return range;
+        }
+    }
+}
 
 public static class OperationsCalendarPrivacy
 {

@@ -1,3 +1,5 @@
+import { HrEntryDialog } from "./HrEntryDialog";
+import { BusinessDialog } from "../shared/BusinessDialog";
 import { HrWorkerDayReview } from "./HrWorkerDayReview";
 import { staffAttendanceReview } from "./attendanceReview";
 
@@ -9,17 +11,18 @@ import { getHrAttendanceDashboard, getHrCheckOutPreview, getHrLoanReviewCandidat
 import type { HrCheckOutInput } from "../../api";
 import { BrokerRestDayReviewPanel } from "./BrokerRestDayReviewPanel";
 ﻿import { ClockCircleOutlined, UploadOutlined } from "@ant-design/icons";
-import { QrcodeOutlined, ReloadOutlined } from "@ant-design/icons";
+import { DownloadOutlined, QrcodeOutlined, ReloadOutlined } from "@ant-design/icons";
 import { QRCodeSVG } from "qrcode.react";
 import { Alert, Button, Checkbox, Collapse, DatePicker, Descriptions, Empty, Form, Input, InputNumber, List, Modal, Pagination, Popconfirm, Select, Space, Switch, Tabs, Tag, Tooltip, Typography, Upload } from "antd";
 import { ProCard } from "@ant-design/pro-components";
 import type { ProColumns } from "@ant-design/pro-components";
 import { OperationsProTable, operationsKeywordFromFields } from "../shared/OperationsProTable";
 import { DocumentPreviewButton } from "../shared/DocumentPreviewButton";
-import { Calendar } from "antd";
+import { StaffLeaveCalendar } from "./StaffLeaveCalendar";
 import dayjs from "dayjs";
 import { compareRecordDates, newestRecordsFirst } from "../../recordDates";
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import type { TabsProps } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import type { TablePaginationConfig } from "antd/es/table/interface";
@@ -27,6 +30,7 @@ import { getHrMedicalCertificateContent, previewHrLeaveRequest, staffRoleValues 
 import { MissingUploadReminder } from "../shared/MissingUploadReminder";
 import { formatMoneyInput, parseMoneyInput } from "../../money";
 import "./HrSalaryPage.css";
+import "./HrAttendanceDashboard.css";
 import type {
   CurrentUser,
   HrAttendanceAction,
@@ -64,6 +68,8 @@ import type {
   StaffRole,
   StaffUser
 } from "../../api";
+
+const defaultPayrollProfile = { employmentType: "Monthly", monthlyBaseSalary: 0, hourlyRate: 0, overtimeHours: 0, overtimeRate: 0, allowances: 0, manualDeductions: 0 };
 
 type HrSalaryPageProps = {
   currentUser: CurrentUser | null;
@@ -222,20 +228,12 @@ export function attendanceDashboardMetricValue(value: number | null | undefined)
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
-function personNames(people: HrAttendanceDashboardPerson[]) {
-  if (people.length === 0) return "No staff / 暂无员工";
-  return people.map(person => person.staffDisplayName).join(", ");
-}
-
-function AttendanceSummaryCard({ label, value, people, tone }: { label: string; value: number; people: HrAttendanceDashboardPerson[]; tone: string }) {
+function AttendanceMetric({ label, value, tone }: { label: string; value: number; tone: string }) {
   return (
-    <section className={`hrAttendanceSummaryCard ${tone}`}>
-      <div className="hrAttendanceSummaryCardHeading">
-        <Typography.Text strong>{label}</Typography.Text>
-        <span className="hrAttendanceSummaryValue">{value}</span>
-      </div>
-      <Typography.Text type="secondary">{personNames(people)}</Typography.Text>
-    </section>
+    <div className={`hrAttendanceMetric ${tone}`}>
+      <dt>{label}</dt>
+      <dd>{attendanceDashboardMetricValue(value)}</dd>
+    </div>
   );
 }
 
@@ -249,10 +247,34 @@ function personStatusTags(person: HrAttendanceDashboardPerson) {
   </Space>;
 }
 
-export function HrAttendanceDashboard({ summary, staff, onReviewAttendance }: { staff?: StaffUser[]; summary: HrAttendanceDashboardSummary | null; onReviewAttendance?: () => void }) {
+const attendanceMethodLabels = {
+  OfficeQr: "Office QR / 办公室二维码",
+  OfficeIp: "Office network / 办公室网络",
+  Outstation: "Outstation / 外勤",
+  ManualException: "Manual exception / 人工例外",
+  Manual: "Manual / 人工"
+};
+
+function AttendanceRecordFields({ person }: { person: HrAttendanceDashboardPerson }) {
+  return <dl>
+    <div><dt>First check-in / 首次上班打卡</dt><dd>{malaysiaTime(person.firstCheckInAt)}</dd></div>
+    <div><dt>Last check-out / 最后下班打卡</dt><dd>{person.checkedIn && !person.lastCheckOutAt ? "Not recorded / 未记录" : malaysiaTime(person.lastCheckOutAt)}</dd></div>
+    <div><dt>Method / 方式</dt><dd>{person.verificationMethod ? attendanceMethodLabels[person.verificationMethod] ?? person.verificationMethod : "–"}</dd></div>
+    <div><dt>Schedule / 排班</dt><dd>{person.scheduledStartAt ? `${malaysiaTime(person.scheduledStartAt)} – ${malaysiaTime(person.scheduledEndAt)}` : "Not recorded / 未记录"}</dd></div>
+  </dl>;
+}
+
+function attendanceRecordsTabLabel(english: string, chinese: string) {
+  return <span className="hrAttendanceTabLabel" aria-label={`${english} / ${chinese}`}>
+    {english}<span aria-hidden="true"> / </span><span>{chinese}</span>
+  </span>;
+}
+
+export function HrAttendanceDashboard({ summary, staff, onReviewAttendance, punchLog }: { staff?: StaffUser[]; summary: HrAttendanceDashboardSummary | null; onReviewAttendance?: () => void; punchLog?: ReactNode }) {
   const [data, setData] = useState(summary);
   const [range, setRange] = useState<"7" | "30" | "custom">("30");
-  const [staffId, setStaffId] = useState<string>();
+  const [recordsView, setRecordsView] = useState<string>();
+  const [detail, setDetail] = useState<{ id: string; name: string; day?: { date: string; person: HrAttendanceDashboardPerson } }>();
   const [selectedDate, setSelectedDate] = useState(summary?.today ?? "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -260,10 +282,12 @@ export function HrAttendanceDashboard({ summary, staff, onReviewAttendance }: { 
   useEffect(() => {
     setData(summary);
     if (summary?.today) setSelectedDate(summary.today);
+    setRange("30");
   }, [summary]);
 
-  if (!data) return null;
+  if (!data) return punchLog ?? null;
 
+  const activeRecordsView = recordsView ?? (punchLog && !staff ? "log" : "day");
   const days = data.days ?? [];
   const todayDay = days.find(day => day.date === data.today);
   const selectedDay = days.find(day => day.date === selectedDate) ?? todayDay ?? days.at(-1);
@@ -274,7 +298,7 @@ export function HrAttendanceDashboard({ summary, staff, onReviewAttendance }: { 
   const outstationPeople = todayPeople.filter(person => person.outstation);
   const reviewPeople = todayPeople.filter(person => person.needsCheckInReview);
   const rows = staffAttendanceReview(days, staff?.filter(user => user.isActive));
-  const selectedStaff = rows.find(row => row.id === staffId) ?? rows[0];
+  const detailRecords = detail ? rows.find(row => row.id === detail.id)?.records.filter(record => record.date !== detail.day?.date) ?? [] : [];
   const firstDate = days[0]?.date;
   const lastDate = days.at(-1)?.date;
 
@@ -290,12 +314,13 @@ export function HrAttendanceDashboard({ summary, staff, onReviewAttendance }: { 
     }
   };
 
-  const loadRange = async (from: string, to: string) => {
+  const loadRange = async (from: string, to: string, nextRange: typeof range) => {
     setLoading(true);
     setError("");
     try {
       const next = await getHrAttendanceDashboard(from, to);
       setData(next);
+      setRange(nextRange);
       setSelectedDate(next.today >= from && next.today <= to ? next.today : to);
     } catch (cause) {
       setError(humanizeApiError(cause, "Attendance analytics could not be loaded. Please retry."));
@@ -305,61 +330,121 @@ export function HrAttendanceDashboard({ summary, staff, onReviewAttendance }: { 
   };
 
   const choosePreset = (next: "7" | "30") => {
-    setRange(next);
     const end = data.today;
-    void loadRange(dayjs(end).subtract(Number(next) - 1, "day").format("YYYY-MM-DD"), end);
+    void loadRange(dayjs(end).subtract(Number(next) - 1, "day").format("YYYY-MM-DD"), end, next);
   };
 
-  const methodLabel = (person: HrAttendanceDashboardPerson) => person.verificationMethod
-    ? ({ OfficeQr: "Office QR", OfficeIp: "Office network", Outstation: "Outstation", ManualException: "Manual exception", Manual: "Manual" }[person.verificationMethod] ?? person.verificationMethod)
-    : "-";
+  const todayGroups = [
+    { label: "Checked in / 已打卡", people: checkedInPeople },
+    { label: "Full-day leave / 全天休假", people: leavePeople },
+    { label: "Outstation / 外勤", people: outstationPeople }
+  ].filter(group => group.people.length > 0);
+
+  const openPersonDay = (person: HrAttendanceDashboardPerson, date: string) => {
+    setDetail({ id: person.staffUserId, name: person.staffDisplayName, day: { date, person } });
+  };
+
+  const personButton = (person: HrAttendanceDashboardPerson, date: string) => (
+    <Button type="link" className="hrAttendancePersonButton" aria-haspopup="dialog" onClick={() => openPersonDay(person, date)}>{person.staffDisplayName}</Button>
+  );
+
+  const roster = <section aria-labelledby="hr-attendance-day-heading" className="hrAttendanceRecordView">
+    <div className="hrAttendanceSectionHeading">
+      <Typography.Title level={4} id="hr-attendance-day-heading">Day roster / 每日员工状态</Typography.Title>
+      <Select
+        className="hrAttendanceDateSelect"
+        aria-label="Select roster date / 选择日期"
+        value={selectedDay?.date}
+        placeholder="Select date / 选择日期"
+        disabled={!days.length || loading}
+        onChange={setSelectedDate}
+        options={[...days].reverse().map(day => ({ value: day.date, label: dayjs(day.date).format("ddd, DD MMM YYYY") }))}
+      />
+    </div>
+    {selectedDay && <Space size={[6, 6]} wrap className="hrAttendanceStatusRow">
+      <Tag color="green">{selectedDay.checkedIn} Checked in / 已打卡</Tag>
+      <Tag color="gold">{selectedDay.fullDayLeave} Full-day leave / 全天休假</Tag>
+      <Tag color="blue">{selectedDay.outstation} Outstation / 外勤</Tag>
+      <Tag color="red">{selectedDay.scheduledReview} To review / 待核对</Tag>
+    </Space>}
+    {!selectedDay?.people.length
+      ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No attendance, leave, outstation, or schedule records / 没有打卡、休假、外勤或排班记录" />
+      : <ul className="hrAttendanceRecordList">{selectedDay.people.map(person => <li key={person.staffUserId}>
+        <div className="hrAttendanceRecordTitle">{personButton(person, selectedDay.date)}{personStatusTags(person)}</div>
+        <AttendanceRecordFields person={person} />
+      </li>)}</ul>}
+  </section>;
+
+  const staffHistory = <section aria-labelledby="hr-attendance-staff-heading" className="hrAttendanceRecordView">
+    <div className="hrAttendanceHeadingWithHelp">
+      <Typography.Title level={4} id="hr-attendance-staff-heading">Check-in days / 打卡天数</Typography.Title>
+      <FieldHelp label="About check-in days / 关于打卡天数">Days with at least one recorded check-in. Select a staff member to open their daily records. / 按有上班打卡的天数统计。选择员工查看每日记录。</FieldHelp>
+    </div>
+    {!rows.length
+      ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No staff attendance records / 暂无员工打卡记录" />
+      : <ul className="hrAttendanceStaffList">
+        {rows.map(row => <li key={row.id}>
+          <Button aria-haspopup="dialog" onClick={() => setDetail({ id: row.id, name: row.name })}>
+            <strong>{row.name}</strong><span>{row.attended} {row.attended === 1 ? "day" : "days"} / 天</span>
+            <span className="hrAttendanceStaffBar" aria-hidden="true"><span style={{ width: `${100 * row.attended / Math.max(1, days.length)}%` }} /></span>
+          </Button>
+        </li>)}
+      </ul>}
+  </section>;
 
   return (
-    <ProCard className="hrAttendanceDashboard" title="Attendance analytics / 出勤分析">
-      <div className="hrAttendanceDashboardHeader">
-        <div>
-          <Typography.Title level={4}>Today’s workforce / 今日员工状态</Typography.Title>
-          <Typography.Text type="secondary">People are counted once in each relevant status. Missing or incomplete schedules are never marked absent automatically. / 每个相关状态按员工人数计算；排班缺失或不完整不会自动视为缺勤。</Typography.Text>
-        </div>
-        <Typography.Text type="secondary">Malaysia date / 马来西亚日期 · {dayjs(data.today).format("DD MMM YYYY")}</Typography.Text>
-      </div>
-
-      {error && <Alert type="error" showIcon message={error} />}
-
-      <div className="hrAttendanceSummaryCards">
-        <AttendanceSummaryCard label="Checked in / 已打卡" value={data.checkedInToday} people={checkedInPeople} tone="isCheckedIn" />
-        <AttendanceSummaryCard label="Full-day leave / 全天休假" value={data.fullDayLeaveToday} people={leavePeople} tone="isLeave" />
-        <AttendanceSummaryCard label="Outstation / 外勤" value={data.outstationToday} people={outstationPeople} tone="isOutstation" />
-        <AttendanceSummaryCard label="Check-in review / 待核对打卡" value={data.scheduledReviewToday} people={reviewPeople} tone="isReview" />
-      </div>
-
-      <section className="hrAttendanceReviewPanel" aria-labelledby="hr-attendance-review-heading">
+    <div className="hrAttendanceDashboard">
+      <section className="hrAttendanceSurface" aria-labelledby="hr-attendance-today-heading">
         <div className="hrAttendanceSectionHeading">
-          <div>
-            <Typography.Title level={5} id="hr-attendance-review-heading">Needs check-in review / 需要核对打卡</Typography.Title>
-            <Typography.Text type="secondary">Only due schedules with no check-in, approved full-day leave, or approved outstation record appear here. / 仅显示已到上班时间但没有打卡、全天休假或已批准外勤记录的排班。</Typography.Text>
+          <div className="hrAttendanceHeadingWithHelp">
+            <Typography.Title level={3} id="hr-attendance-today-heading">{punchLog && !staff ? "My attendance today / 我的今日出勤" : "Today’s workforce / 今日员工状态"}</Typography.Title>
+            <FieldHelp label="How today's attendance is counted / 今日出勤统计说明">People are counted once in each relevant status. Missing or incomplete schedules are never marked absent automatically. / 每个相关状态按员工人数计算；排班缺失或不完整不会自动视为缺勤。</FieldHelp>
           </div>
-          {reviewPeople.length > 0 && <Button type="primary" onClick={onReviewAttendance}>Review attendance / 核对打卡</Button>}
+          <time className="hrAttendanceMalaysiaDate" dateTime={data.today}><strong>{dayjs(data.today).format("ddd, DD MMM YYYY")}</strong><span>Malaysia time / 马来西亚时间</span></time>
         </div>
-        {reviewPeople.length === 0
-          ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No scheduled check-ins need review / 暂无待核对排班" />
-          : <div className="hrAttendanceReviewList">{reviewPeople.map(person => <article key={person.staffUserId}>
-              <div><Typography.Text strong>{person.staffDisplayName}</Typography.Text><Typography.Text type="secondary">Scheduled / 排班 {malaysiaTime(person.scheduledStartAt)} – {malaysiaTime(person.scheduledEndAt)}</Typography.Text></div>
-              <Button type="link" onClick={onReviewAttendance}>Open workflow / 打开流程</Button>
-            </article>)}</div>}
+        <dl className="hrAttendanceMetrics">
+          <AttendanceMetric label="Checked in / 已打卡" value={data.checkedInToday} tone="isCheckedIn" />
+          <AttendanceMetric label="Full-day leave / 全天休假" value={data.fullDayLeaveToday} tone="isLeave" />
+          <AttendanceMetric label="Outstation / 外勤" value={data.outstationToday} tone="isOutstation" />
+          <AttendanceMetric label="Check-in review / 待核对打卡" value={data.scheduledReviewToday} tone={data.scheduledReviewToday ? "isReview" : ""} />
+        </dl>
+        <section className={`hrAttendanceReviewPanel${reviewPeople.length ? " hasReviews" : ""}`} aria-labelledby="hr-attendance-review-heading">
+          <div className="hrAttendanceSectionHeading">
+            <div className="hrAttendanceHeadingWithHelp">
+              <Typography.Title level={4} id="hr-attendance-review-heading">Needs check-in review / 需要核对打卡</Typography.Title>
+              <FieldHelp label="Which check-ins need review / 待核对打卡说明">Only due schedules with no check-in, approved full-day leave, or approved outstation record appear here. / 仅显示已到上班时间但没有打卡、全天休假或已批准外勤记录的排班。</FieldHelp>
+            </div>
+            {reviewPeople.length > 0 && onReviewAttendance && <Button type="primary" onClick={onReviewAttendance}>Review attendance / 核对打卡</Button>}
+          </div>
+          {reviewPeople.length === 0
+            ? <Typography.Text type="secondary">No scheduled check-ins need review / 暂无待核对排班</Typography.Text>
+            : <ul className="hrAttendanceReviewList">{reviewPeople.map(person => <li key={person.staffUserId}>
+              {personButton(person, data.today)}<span>Scheduled / 排班 {malaysiaTime(person.scheduledStartAt)} – {malaysiaTime(person.scheduledEndAt)}</span>
+            </li>)}</ul>}
+        </section>
+        {todayGroups.length > 0 && <details className="hrAttendanceTodayPeople">
+          <summary>Today’s staff by status / 按状态查看今日员工</summary>
+          <dl>{todayGroups.map(({ label, people }) => <div key={label}><dt>{label}</dt><dd>{people.map(person => <span key={person.staffUserId}>{personButton(person, data.today)}</span>)}</dd></div>)}</dl>
+        </details>}
       </section>
 
-      <section className="hrAttendanceTrendPanel" aria-labelledby="hr-attendance-trend-heading" aria-busy={loading}>
+      <section className="hrAttendanceSurface" aria-labelledby="hr-attendance-records-heading" aria-busy={loading}>
         <div className="hrAttendanceSectionHeading">
           <div>
-            <Typography.Title level={5} id="hr-attendance-trend-heading">Attendance trend / 出勤趋势</Typography.Title>
-            <Typography.Text type="secondary">Days with a recorded check-in. Select a staff member to review their punches. / 按有上班打卡的天数统计。选择员工查看打卡记录。</Typography.Text>
+            <Typography.Title level={3} id="hr-attendance-records-heading">Attendance records / 打卡记录</Typography.Title>
+            {activeRecordsView !== "log" && <div className="hrAttendancePeriod" role="status">{firstDate && lastDate ? `${dayjs(firstDate).format("DD MMM YYYY")} – ${dayjs(lastDate).format("DD MMM YYYY")}` : "No dates in this period / 此期间无日期"}</div>}
           </div>
-          <Space wrap className="hrAttendanceRangeControls">
-            <Button disabled={loading} type={range === "7" ? "primary" : "default"} loading={loading && range === "7"} onClick={() => choosePreset("7")}>7 days / 7天</Button>
-            <Button disabled={loading} type={range === "30" ? "primary" : "default"} loading={loading && range === "30"} onClick={() => choosePreset("30")}>30 days / 30天</Button>
-            <Button disabled={loading} type={range === "custom" ? "primary" : "default"} onClick={() => setRange("custom")}>Custom / 自定义</Button>
-            {range === "custom" && <DatePicker.RangePicker
+          {staff && activeRecordsView !== "log" && <Button icon={<DownloadOutlined />} disabled={loading || !firstDate || !staff.length && !rows.length} onClick={downloadReview}>Export Excel / 导出 Excel</Button>}
+        </div>
+        {activeRecordsView !== "log" && <div className="hrAttendanceRangeControls">
+          <div className="hrAttendanceRangeOptions" role="group" aria-label="Attendance period / 出勤期间">
+            <Button disabled={loading} type={range === "7" ? "primary" : "default"} aria-pressed={range === "7"} onClick={() => choosePreset("7")}>7 days / 7天</Button>
+            <Button disabled={loading} type={range === "30" ? "primary" : "default"} aria-pressed={range === "30"} onClick={() => choosePreset("30")}>30 days / 30天</Button>
+            <Button disabled={loading} type={range === "custom" ? "primary" : "default"} aria-pressed={range === "custom"} onClick={() => setRange("custom")}>Custom / 自定义</Button>
+          </div>
+          {range === "custom" && <DatePicker.RangePicker
+              format="DD MMM YYYY"
+              placeholder={["Start date / 开始日期", "End date / 结束日期"]}
               allowClear={false}
               disabled={loading}
               disabledDate={date => date.isAfter(dayjs(data.today), "day")}
@@ -368,59 +453,45 @@ export function HrAttendanceDashboard({ summary, staff, onReviewAttendance }: { 
                 const from = values[0].format("YYYY-MM-DD");
                 const to = values[1].format("YYYY-MM-DD");
                 if (values[1].diff(values[0], "day") > 92) { setError("Choose 93 days or fewer. / 请选择不超过93天。"); return; }
-                void loadRange(from, to);
+                void loadRange(from, to, "custom");
               }}
-            />}
-          </Space>
-        </div>
-        <div className="hrAttendanceSectionHeading">
-          <strong>{firstDate} – {lastDate}</strong>
-          {staff && <Button disabled={loading || !firstDate || !staff.length && !rows.length} onClick={downloadReview}>Export Excel / 导出 Excel</Button>}
-        </div>
-        {rows.length === 0 && <Empty description="No staff attendance records / 暂无员工打卡记录" />}
-        <div className="hrStaffChart">
-          {rows.map(row => <button type="button" key={row.id} aria-pressed={selectedStaff?.id === row.id} onClick={() => setStaffId(row.id)}>
-            <strong>{row.name}</strong><span>{row.attended} {row.attended === 1 ? "day" : "days"} / 天</span>
-            <i aria-hidden="true"><i style={{ width: `${100 * row.attended / Math.max(1, days.length)}%` }} /></i>
-          </button>)}
-        </div>
-        {selectedStaff && <div>
-          <Typography.Title level={5}>{selectedStaff.name} · Daily records / 每日记录</Typography.Title>
-          {selectedStaff.records.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No records in this period / 此期间无记录" />}
-          <div className="hrAttendanceRoster">{selectedStaff.records.map(({date, person}) => <article key={date}>
-            <div><strong>{dayjs(date).format("ddd, DD MMM YYYY")}</strong>{personStatusTags(person)}</div>
-            <dl><div><dt>First check-in / 首次上班打卡</dt><dd>{malaysiaTime(person.firstCheckInAt)}</dd></div>
-            <div><dt>Last check-out / 最后下班打卡</dt><dd>{person.checkedIn && !person.lastCheckOutAt ? "No check-out recorded / 无下班打卡" : malaysiaTime(person.lastCheckOutAt)}</dd></div></dl>
-          </article>)}</div>
+          />}
         </div>}
+        {error && <Alert type="error" showIcon message={error} />}
+        {loading && <Typography.Text type="secondary" role="status">Loading attendance records / 正在加载打卡记录</Typography.Text>}
+        <Tabs className="hrAttendanceRecordTabs" activeKey={activeRecordsView} onChange={setRecordsView} items={[
+          { key: "day", label: attendanceRecordsTabLabel("By date", "按日期"), children: roster },
+          { key: "staff", label: attendanceRecordsTabLabel("By staff", "按员工"), children: staffHistory },
+          ...(punchLog ? [{ key: "log", label: attendanceRecordsTabLabel("Punch log", "打卡明细"), children: punchLog }] : [])
+        ]} />
       </section>
-
-      <section className="hrAttendanceDayPanel" aria-labelledby="hr-attendance-day-heading">
-        <div className="hrAttendanceSectionHeading">
-          <div><Typography.Title level={5} id="hr-attendance-day-heading">Selected day / 所选日期</Typography.Title><Typography.Text type="secondary">{selectedDay ? dayjs(selectedDay.date).format("dddd, DD MMM YYYY") : "-"}</Typography.Text></div>
-          <Select aria-label="Select roster date" value={selectedDay?.date} onChange={setSelectedDate} options={days.map(day => ({value: day.date, label: day.date}))} />
-          {selectedDay && <Space wrap><Tag color="green">{selectedDay.checkedIn} checked in</Tag><Tag color="gold">{selectedDay.fullDayLeave} leave</Tag><Tag color="blue">{selectedDay.outstation} outstation</Tag><Tag color="red">{selectedDay.scheduledReview} review</Tag></Space>}
-        </div>
-        {!selectedDay || selectedDay.people.length === 0
-          ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No attendance, leave, outstation, or schedule records / 没有打卡、休假、外勤或排班记录" />
-          : <div className="hrAttendanceRoster">{selectedDay.people.map(person => <article key={person.staffUserId}>
-              <div><Typography.Text strong>{person.staffDisplayName}</Typography.Text>{personStatusTags(person)}</div>
-              <dl><div><dt>Check-in / 上班</dt><dd>{malaysiaTime(person.firstCheckInAt)}</dd></div><div><dt>Check-out / 放工</dt><dd>{malaysiaTime(person.lastCheckOutAt)}</dd></div><div><dt>Method / 方式</dt><dd>{methodLabel(person)}</dd></div><div><dt>Schedule / 排班</dt><dd>{person.scheduledStartAt ? `${malaysiaTime(person.scheduledStartAt)} – ${malaysiaTime(person.scheduledEndAt)}` : "Not recorded / 未记录"}</dd></div></dl>
-            </article>)}</div>}
-      </section>
-    </ProCard>
+      <BusinessDialog
+        title={detail?.name}
+        open={Boolean(detail)}
+        onClose={() => setDetail(undefined)}
+        className="hrAttendanceDetailDialog"
+        footer={<Button onClick={() => setDetail(undefined)}>Close / 关闭</Button>}
+      >
+        {detail && <div className="hrAttendanceDetail">
+          <Typography.Text type="secondary">Malaysia time / 马来西亚时间</Typography.Text>
+          {detail.day && <ul className="hrAttendanceRecordList hrAttendanceSelectedRecord">
+            <li>
+              <div className="hrAttendanceRecordTitle"><strong><time dateTime={detail.day.date}>{dayjs(detail.day.date).format("ddd, DD MMM YYYY")}</time></strong>{personStatusTags(detail.day.person)}</div>
+              <AttendanceRecordFields person={detail.day.person} />
+            </li>
+          </ul>}
+          <Typography.Title level={4}>{detail.day ? "Other dates in period / 期间其他日期" : "Daily records / 每日记录"}</Typography.Title>
+          {firstDate && lastDate && <div className="hrAttendancePeriod">{dayjs(firstDate).format("DD MMM YYYY")} – {dayjs(lastDate).format("DD MMM YYYY")}</div>}
+          {detailRecords.length > 0
+            ? <ul className="hrAttendanceRecordList">{detailRecords.map(({ date, person }) => <li key={date}>
+              <div className="hrAttendanceRecordTitle"><strong><time dateTime={date}>{dayjs(date).format("ddd, DD MMM YYYY")}</time></strong>{personStatusTags(person)}</div>
+              <AttendanceRecordFields person={person} />
+            </li>)}</ul>
+            : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={detail.day ? "No other records in this period / 此期间无其他记录" : "No records in this period / 此期间无记录"} />}
+        </div>}
+      </BusinessDialog>
+    </div>
   );
-}
-
-export function groupCalendarAvailabilityByDate(availability: HrCalendarAvailability[]) {
-  const events = new Map<string, HrCalendarAvailability[]>();
-  availability.forEach((item) => events.set(item.date, [...(events.get(item.date) ?? []), item]));
-  return events;
-}
-
-export function calendarAvailabilityCellItems(events: HrCalendarAvailability[], limit = 2) {
-  const visibleEvents = events.slice(0, limit);
-  return { visibleEvents, remainingCount: Math.max(0, events.length - visibleEvents.length) };
 }
 
 export function HrSalaryPage({
@@ -429,7 +500,6 @@ export function HrSalaryPage({
   attendance,
   attendanceDashboard,
   availabilityCalendar,
-  bossCalendar,
   attendanceNetworks,
   leaveRequests,
   publicHolidays = [],
@@ -473,10 +543,18 @@ export function HrSalaryPage({
 }: HrSalaryPageProps) {
   const isHrManager = Boolean(currentUser?.roles.some((role) => role === "BossAdmin" || role === "HrSalary"));
   const isBossAdmin = Boolean(currentUser?.roles.includes("BossAdmin"));
+  const [entry, setEntry] = useState<"trip" | "network" | "leave" | "balance" | "adjustment" | "profile" | "period">();
+  const [editingProfile, setEditingProfile] = useState<HrPayrollProfile>();
+  const [selectedPunch, setSelectedPunch] = useState<HrAttendanceRecord>();
+  const [createdLeaveId, setCreatedLeaveId] = useState<string>();
+  const closeEntry = () => {
+    setEntry(undefined);
+    setEditingProfile(undefined);
+    setSelectedMedicalCertificate(null);
+    setCreatedLeaveId(undefined);
+  };
   const [leaveForm] = Form.useForm();
-  const [businessTripForm] = Form.useForm();
   const [selectedMedicalCertificate, setSelectedMedicalCertificate] = useState<File | null>(null);
-  const [attendanceNetworkForm] = Form.useForm();
   const [earlyForm] = Form.useForm();
   const [earlyAction, setEarlyAction] = useState<{ qr: boolean; scheduledEndAt?: string }>();
   const [correctionOpenKey, setCorrectionOpenKey] = useState(0);
@@ -494,12 +572,10 @@ export function HrSalaryPage({
   const [preparingPayslips, setPreparingPayslips] = useState(false);
   const [payrollNotice, setPayrollNotice] = useState("");
   const previewRequestRef = useRef(0);
-  const [payrollProfileForm] = Form.useForm();
   const [payPeriodForm] = Form.useForm();
   const [clockNow, setClockNow] = useState(() => new Date());
   const [holidayEditorOpen, setHolidayEditorOpen] = useState(false);
-  const [editingHolidayId, setEditingHolidayId] = useState<string>();
-  const [holidayForm] = Form.useForm();
+  const [editingHoliday, setEditingHoliday] = useState<HrPublicHoliday>();
   const [leaveCalculationPreview, setLeaveCalculationPreview] = useState<HrLeaveCalculationPreview | null>(null);
   const [leaveCalculationPreviewError, setLeaveCalculationPreviewError] = useState<string | null>(null);
   const [leaveCalculationPreviewBusy, setLeaveCalculationPreviewBusy] = useState(false);
@@ -508,14 +584,6 @@ export function HrSalaryPage({
   const [decisionSubmitting, setDecisionSubmitting] = useState<string | null>(null);
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const decisionSubmittingRef = useRef(false);
-  const [calendarMonth, setCalendarMonth] = useState(() => dayjs());
-  const [calendarDataMonth, setCalendarDataMonth] = useState<string | null>(null);
-  const [calendarEntries, setCalendarEntries] = useState<HrCalendarAvailability[]>([]);
-  const [calendarLoadState, setCalendarLoadState] = useState<"ready" | "loading" | "error">("ready");
-  const [calendarLoadError, setCalendarLoadError] = useState<string | null>(null);
-  const [selectedCalendarDate, setSelectedCalendarDate] = useState<string | null>(null);
-  const calendarRequestRef = useRef(0);
-  const calendarOpenedRef = useRef(false);
   const [activeTab, setActiveTab] = useState("attendance");
   const [selectedPayslipPeriodId, setSelectedPayslipPeriodId] = useState<string>();
   const [selectedPayslipId, setSelectedPayslipId] = useState<string>();
@@ -541,7 +609,7 @@ export function HrSalaryPage({
   const leaveEndDate = datePickerValueToDateString(Form.useWatch("endDate", leaveForm));
   const leaveStartHalf = Form.useWatch("startHalf", leaveForm) as "AM" | "PM" | undefined;
   const leaveEndHalf = Form.useWatch("endHalf", leaveForm) as "AM" | "PM" | undefined;
-  const leaveType = Form.useWatch("type", leaveForm) as HrLeaveType | undefined;
+  const leaveType = Form.useWatch("type", { form: leaveForm, preserve: true }) as HrLeaveType | undefined;
   const leaveStaffUserId = String(Form.useWatch("staffUserId", leaveForm) || selfId);
   const selectedLeaveBalance = leaveBalances.find(balance => balance.staffUserId === leaveStaffUserId);
   const calculatedLeaveDays = useMemo(
@@ -551,7 +619,7 @@ export function HrSalaryPage({
 
   useEffect(() => {
     let active = true;
-    if (!leaveStartDate || !leaveEndDate || !leaveStartHalf || !leaveEndHalf || !leaveStaffUserId || !parseDateOnly(leaveStartDate) || !parseDateOnly(leaveEndDate) || leaveEndDate < leaveStartDate) {
+    if (entry !== "leave" || !leaveStartDate || !leaveEndDate || !leaveStartHalf || !leaveEndHalf || !leaveStaffUserId || !parseDateOnly(leaveStartDate) || !parseDateOnly(leaveEndDate) || leaveEndDate < leaveStartDate) {
       setLeaveCalculationPreview(null);
       setLeaveCalculationPreviewError(null);
       setLeaveCalculationPreviewBusy(false);
@@ -565,23 +633,14 @@ export function HrSalaryPage({
       .catch((error) => { if (active && requestId === leaveCalculationPreviewRequestRef.current) { setLeaveCalculationPreview(null); setLeaveCalculationPreviewError(humanizeApiError(error, "Leave days could not be previewed. Please retry.")); } })
       .finally(() => { if (active && requestId === leaveCalculationPreviewRequestRef.current) setLeaveCalculationPreviewBusy(false); });
     return () => { active = false; };
-  }, [currentUser?.id, leaveEndDate, leaveEndHalf, leaveStartDate, leaveStartHalf, leaveStaffUserId]);
+  }, [currentUser?.id, entry, leaveEndDate, leaveEndHalf, leaveStartDate, leaveStartHalf, leaveStaffUserId]);
 
   const openHolidayEditor = (holiday?: HrPublicHoliday) => {
-    setEditingHolidayId(holiday?.id);
-    holidayForm.setFieldsValue(holiday ? {
-      date: dayjs(holiday.date),
-      name: holiday.name,
-      isSubstitute: holiday.isSubstitute,
-      sourceTitle: holiday.sourceTitle,
-      sourceUrl: holiday.sourceUrl,
-      notes: holiday.notes
-    } : { date: dayjs(`${today.slice(0, 4)}-01-01`), isSubstitute: false, sourceTitle: "Johor official public holiday notice", sourceUrl: "https://www.johor.gov.my/rakyat/cuti-umum-2" });
+    setEditingHoliday(holiday);
     setHolidayEditorOpen(true);
   };
 
-  const saveHoliday = async () => {
-    const values = await holidayForm.validateFields();
+  const saveHoliday = async (values: { date: dayjs.Dayjs; name: string; isSubstitute?: boolean; sourceTitle: string; sourceUrl: string; notes?: string }) => {
     const input: HrPublicHolidayInput = {
       date: values.date.format("YYYY-MM-DD"),
       name: String(values.name).trim(),
@@ -590,14 +649,12 @@ export function HrSalaryPage({
       sourceUrl: String(values.sourceUrl).trim(),
       notes: values.notes ? String(values.notes).trim() : undefined
     };
-    if (editingHolidayId) await onUpdatePublicHoliday(editingHolidayId, input); else await onCreatePublicHoliday(input);
-    setHolidayEditorOpen(false);
-    holidayForm.resetFields();
+    if (editingHoliday) await onUpdatePublicHoliday(editingHoliday.id, input); else await onCreatePublicHoliday(input);
   };
 
   useEffect(() => {
-    if (!shouldShowOptionalMcUpload(leaveType)) setSelectedMedicalCertificate(null);
-  }, [leaveType]);
+    if (!createdLeaveId && !shouldShowOptionalMcUpload(leaveType)) setSelectedMedicalCertificate(null);
+  }, [createdLeaveId, leaveType]);
 
   useEffect(() => {
     setSelectedPayslipPeriodId((current) => current && payPeriods.some((period) => period.id === current) ? current : payPeriods[0]?.id);
@@ -703,11 +760,20 @@ export function HrSalaryPage({
     setPreparingPayslips(true);
     setPreviewError("");
     setLoanReviewError("");
+    const refreshPreview = async () => {
+      const refreshed = await previewHrPayslips(previewGeneratePeriodId);
+      setPayrollPreview(Object.values(previewSelections).includes("Recalculate")
+        ? refreshed.filter(candidate => selectedStaffIds.has(candidate.staffUserId))
+        : refreshed.filter(candidate => !candidate.existingPayslip));
+      return payrollSelectionsFromPreview(refreshed, previewSelections);
+    };
+    let submitted = false;
     try {
       // Refresh first so a retry after a partial failure skips decisions that were already saved.
       const latestCandidates = isBossAdmin ? await getHrLoanReviewCandidates(previewGeneratePeriodId) : [];
       const latestByLoan = new Map(latestCandidates.map(candidate => [candidate.loanId, candidate]));
       setLoanReviewCandidates(latestCandidates);
+      const reviewedCaseStaff = new Set<string>();
       for (const candidate of selectedReviewCandidates) {
         const latest = latestByLoan.get(candidate.loanId) ?? candidate;
         if (latest.status === "Approved" || latest.status === "Rejected") continue;
@@ -720,23 +786,36 @@ export function HrSalaryPage({
           ...(input.approve ? { amount: input.amount } : { amount: 0 }),
           staffUserId
         });
+        reviewedCaseStaff.add(staffUserId);
+        latest.uploaders.forEach(uploader => reviewedCaseStaff.add(uploader.staffUserId));
+        const staffName = latest.uploaders.find(uploader => uploader.staffUserId === staffUserId)?.staffName ?? latest.staffName;
+        setLoanReviewCandidates(current => current.map(item => item.loanId === candidate.loanId
+          ? { ...item, status: input.approve ? "Approved" : "Rejected", staffUserId, staffName, amount: input.approve ? input.amount : 0 }
+          : item));
       }
 
-      // Review decisions change the payroll calculation. Always obtain fresh tokens before POSTing generation.
-      const refreshed = await previewHrPayslips(previewGeneratePeriodId);
-      setPayrollPreview(Object.values(previewSelections).includes("Recalculate")
-        ? refreshed.filter(candidate => selectedStaffIds.has(candidate.staffUserId))
-        : refreshed.filter(candidate => !candidate.existingPayslip));
-      const selections = payrollSelectionsFromPreview(refreshed, previewSelections);
+      const selections = await refreshPreview();
       if (!selections.length || selections.length !== selectedStaffIds.size) {
         throw new Error("Payroll changed after review. Refresh the preview and review the changes before confirming. / 审核后薪资资料已改变，请刷新预览并重新核对。");
       }
+      const reviewed = new Map(payrollPreview.map(candidate => [candidate.staffUserId, candidate]));
+      if (selections.some(selection => {
+        const previous = reviewed.get(selection.staffUserId);
+        const newlyCleared = !previous?.previewToken && previous?.blockingReason?.includes("special loan") && reviewedCaseStaff.has(selection.staffUserId);
+        return !newlyCleared && previous?.previewToken !== selection.previewToken;
+      })) {
+        setLoanReviewError("Payroll changed. Review the updated figures below, then confirm. / 薪资资料已更新，请核对以下金额后确认。");
+        return;
+      }
+      submitted = true;
       await onGeneratePayslips(previewGeneratePeriodId, selections);
       closePayrollPreview();
     } catch (error) {
       const message = error instanceof Error && error.message ? error.message : humanizeApiError(error);
       setLoanReviewError(`${message} The review remains open so you can retry safely. / 审核窗口仍会保留，方便安全重试。`);
-      try { await onWorkflowChanged?.(); } catch { /* Keep the original save error visible. */ }
+      if (submitted) {
+        try { await refreshPreview(); } catch { /* The next confirmation checks the displayed token again. */ }
+      }
     } finally {
       setPreparingPayslips(false);
     }
@@ -829,7 +908,7 @@ export function HrSalaryPage({
   };
 
   const attendanceColumns: ColumnsType<HrAttendanceRecord> = [
-    { title: "Staff / 员工", dataIndex: "staffUserId", render: (id: string) => staffName(id, visibleStaff) },
+    { title: "Staff / 员工", dataIndex: "staffUserId", render: (id: string, record) => <Button type="link" className="hrStaffNameAction" onClick={() => setSelectedPunch(record)}>{staffName(id, visibleStaff)}</Button> },
     { title: "Date / 日期", dataIndex: "attendanceDate" },
     { title: "Status / 状态", dataIndex: "status", render: (status: HrAttendanceRecord["status"]) => <Tag color={attendanceStatusColor(status)}>{attendanceStatusLabel(status)}</Tag> },
     { title: "In / 上班", dataIndex: "checkInAt", render: formatDateTime },
@@ -913,11 +992,17 @@ export function HrSalaryPage({
   ];
 
   const payrollProfileColumns: ColumnsType<HrPayrollProfile> = [
-    { title: "Staff / 员工", dataIndex: "staffUserId", render: (id: string) => staffName(id, visibleStaff) },
-    { title: "Type / 类型", dataIndex: "employmentType", render: (type: HrPayrollProfile["employmentType"]) => type === "Hourly" ? <Tag color="purple">Hourly / 时薪</Tag> : <Tag color="blue">Monthly / 月薪</Tag> },
-    { title: "Base / 底薪", dataIndex: "monthlyBaseSalary", render: money },
-    { title: "Hourly rate / 时薪", dataIndex: "hourlyRate", render: money },
-    { title: "Action / 操作", fixed: "right", render: (_, profile) => <Button size="small" onClick={() => payrollProfileForm.setFieldsValue(profile)}>Edit / 编辑</Button> }
+    { title: "Staff / 员工", dataIndex: "staffUserId", render: (id: string, profile) => <>
+        {staffName(id, visibleStaff)}
+        <div className="hrAvailabilityMobileSummary">
+          {profile.employmentType === "Hourly" ? "Hourly / 时薪" : "Monthly / 月薪"}
+          <strong>{money(profile.employmentType === "Hourly" ? profile.hourlyRate : profile.monthlyBaseSalary)}</strong>
+        </div>
+      </> },
+    { title: "Type / 类型", dataIndex: "employmentType", responsive: ["sm"], render: (type: HrPayrollProfile["employmentType"]) => type === "Hourly" ? <Tag color="purple">Hourly / 时薪</Tag> : <Tag color="blue">Monthly / 月薪</Tag> },
+    { title: "Base / 底薪", dataIndex: "monthlyBaseSalary", responsive: ["sm"], render: money },
+    { title: "Hourly rate / 时薪", dataIndex: "hourlyRate", responsive: ["sm"], render: money },
+    { title: "Action / 操作", fixed: "right", render: (_, profile) => <Button size="small" onClick={() => { setEditingProfile(profile); setEntry("profile"); }}>Edit / 编辑</Button> }
   ];
 
   const attendanceStatusOptions = ["Present", "Late", "HalfDay", "Absent"].map((value) => ({ value, label: attendanceStatusLabel(value as HrAttendanceRecord["status"]) }));
@@ -993,46 +1078,6 @@ export function HrSalaryPage({
     }
   };
   const payslipEmptyText = hrRecordEmptyText(payslipsForPeriod.length, filteredPayslips.length, "No payslips for this month / 此月份暂无薪资单", "No payslips match the current filters / 没有符合筛选条件的薪资单");
-  const calendarEventsByDate = useMemo(() => {
-    const events = new Map<string, HrCalendarAvailability[]>();
-    calendarEntries.forEach((item) => events.set(item.date, [...(events.get(item.date) ?? []), item]));
-    return events;
-  }, [calendarEntries]);
-  const calendarMonthKey = calendarMonth.format("YYYY-MM");
-  const calendarDataIsCurrent = calendarDataMonth === calendarMonthKey;
-  const calendarMonthEvents = useMemo(
-    () => [...calendarEventsByDate.entries()].filter(([date]) => date.startsWith(calendarMonthKey)),
-    [calendarEventsByDate, calendarMonthKey]
-  );
-  const selectedCalendarEvents = selectedCalendarDate && calendarDataIsCurrent
-    ? calendarEventsByDate.get(selectedCalendarDate) ?? []
-    : [];
-  const loadCalendarMonth = async (value: dayjs.Dayjs) => {
-    const requestId = ++calendarRequestRef.current;
-    const monthKey = value.format("YYYY-MM");
-    setCalendarMonth(value);
-    setSelectedCalendarDate(null);
-    setCalendarLoadState("loading");
-    setCalendarLoadError(null);
-    if (calendarDataMonth !== monthKey) setCalendarEntries([]);
-    const [from, to] = calendarMonthRange(value);
-    try {
-      const nextEntries = await onLoadBossCalendar(from, to);
-      if (requestId !== calendarRequestRef.current) return;
-      setCalendarEntries(nextEntries ?? []);
-      setCalendarDataMonth(monthKey);
-      setCalendarLoadState("ready");
-    } catch (error) {
-      if (requestId !== calendarRequestRef.current) return;
-      setCalendarLoadError(humanizeApiError(error, "Approved leave could not be loaded. Please retry."));
-      setCalendarLoadState("error");
-    }
-  };
-  useEffect(() => {
-    if (activeTab !== "staff-calendar" || calendarOpenedRef.current) return;
-    calendarOpenedRef.current = true;
-    void loadCalendarMonth(calendarMonth);
-  }, [activeTab]);
   const attendanceNetworkColumns: ColumnsType<HrAttendanceNetwork> = [
     { title: "Label / 标签", dataIndex: "label" },
     { title: "CIDR range / 网段", dataIndex: "cidr" },
@@ -1053,7 +1098,7 @@ export function HrSalaryPage({
           <div className="mobileRecordHeader">
             <div>
               <Typography.Text className="mobileRecordEyebrow">Attendance / 打卡</Typography.Text>
-              <Typography.Title level={5}>{staffName(record.staffUserId, visibleStaff)}</Typography.Title>
+              <Button className="hrStaffNameAction" type="link" onClick={() => setSelectedPunch(record)}>{staffName(record.staffUserId, visibleStaff)}</Button>
             </div>
             <Tag color={attendanceStatusColor(record.status)}>{attendanceStatusLabel(record.status)}</Tag>
           </div>
@@ -1228,26 +1273,65 @@ export function HrSalaryPage({
     </div>
   );
 
+  const punchLog = (<>
+    <HrRecordFilterControls
+      filters={recordFilters.attendance}
+      total={attendance.length}
+      filtered={filteredAttendance.length}
+      keywordPlaceholder="Search staff or date / 搜索员工或日期"
+      statusOptions={attendanceStatusOptions}
+      onKeywordChange={(value) => updateRecordFilter("attendance", "keyword", value)}
+      onStatusChange={(value) => updateRecordFilter("attendance", "status", value)}
+      onClear={() => clearRecordFilters("attendance")}
+    />
+    {attendanceMobileCards}
+    <OperationsProTable className="desktopDataTable nativeSearchDesktopOnly" rowKey="id" columns={attendanceColumns} dataSource={filteredAttendance} nativeSearch={recordNativeSearch("attendance", [{ name: "staff", label: "Staff / 员工" }, { name: "date", label: "Date / 日期" }], attendanceStatusOptions)} pagination={{ ...tablePagination(recordPageSize), current: attendancePage.current, onChange: (page, size) => { setRecordPage("attendance", page); setRecordPageSize(size); } }} scroll={{ x: "max-content" }} locale={{ emptyText: attendanceEmptyText }} />
+  </>);
+
+  const personalPunch = (
+      <section aria-label="Today Attendance / 今日打卡" className="hrTodayAttendance">
+        <div className="attendancePunchCard">
+          <div className="attendancePunchStatus">
+            <Typography.Title level={4}>{attendanceActionText}</Typography.Title>
+            {openSession && <Typography.Text>Checked in / 上班时间: {malaysiaTime(openSession.checkInAt)}</Typography.Text>}
+            <div className="attendanceLiveClock" aria-label="Current time">
+              <ClockCircleOutlined />
+              <span>{formatLiveClock(clockNow)}</span>
+              <small>{formatLiveDate(clockNow)}</small>
+            </div>
+          </div>
+          {attendanceQrToken ? <div className="attendancePunchActions">
+            <Typography.Text>Office QR detected / 已识别办公室二维码</Typography.Text>
+            <Button type="primary" icon={<QrcodeOutlined aria-hidden />} loading={clockBusy} onClick={() => void clockOut(true)}>
+              {qrAction === "CheckIn" ? "Confirm QR Check In / 确认上班" : "Confirm QR Check Out / 确认放工"}
+            </Button>
+            <Button disabled={clockBusy} onClick={() => { onClearAttendanceQrToken(); setClockError(""); }}>Use manual attendance / 改用手动打卡</Button>
+            <Button type="link" onClick={() => { setActiveTab("corrections"); setCorrectionOpenKey(key => key + 1); }}>Request HR correction / 申请HR更正</Button>
+          </div> : <>
+            <div className="attendanceQrInstructions">
+              <QrcodeOutlined aria-hidden />
+              <div>
+                <Typography.Text strong>Office QR / 办公室二维码<FieldHelp label="Office QR attendance guidance">Use your phone camera to scan the office QR, then confirm. If QR is unavailable, use manual attendance. / 用手机相机扫描办公室二维码，再确认打卡。二维码无法使用时可手动打卡。</FieldHelp></Typography.Text>
+              </div>
+            </div>
+            <div className="attendancePunchActions">
+              <Button type="primary" icon={<ClockCircleOutlined aria-hidden />} loading={clockBusy} onClick={() => void (openSession ? clockOut() : clockIn())}>
+                {openSession ? "Manual Check Out / 手动放工" : "Manual Check In / 手动上班"}
+              </Button>
+              <Button type="link" onClick={() => { setActiveTab("corrections"); setCorrectionOpenKey(key => key + 1); }}>Request HR correction / 申请HR更正</Button>
+            </div>
+          </>}
+          {clockError && <Alert type="error" showIcon message={clockError} />}
+        </div>
+      </section>
+  );
+
   const sectionItems: NonNullable<TabsProps["items"]> = [
           {
             key: "attendance",
             label: tabLabel("Attendance / 打卡记录", attendance.length),
-            children: (
-              <>
-                <HrRecordFilterControls
-                  filters={recordFilters.attendance}
-                  total={attendance.length}
-                  filtered={filteredAttendance.length}
-                  keywordPlaceholder="Search staff or date / 搜索员工或日期"
-                  statusOptions={attendanceStatusOptions}
-                  onKeywordChange={(value) => updateRecordFilter("attendance", "keyword", value)}
-                  onStatusChange={(value) => updateRecordFilter("attendance", "status", value)}
-                  onClear={() => clearRecordFilters("attendance")}
-                />
-                {attendanceMobileCards}
-                <OperationsProTable className="desktopDataTable nativeSearchDesktopOnly" rowKey="id" columns={attendanceColumns} dataSource={filteredAttendance} nativeSearch={recordNativeSearch("attendance", [{ name: "staff", label: "Staff / 员工" }, { name: "date", label: "Date / 日期" }], attendanceStatusOptions)} pagination={{ ...tablePagination(recordPageSize), current: attendancePage.current, onChange: (page, size) => { setRecordPage("attendance", page); setRecordPageSize(size); } }} scroll={{ x: "max-content" }} locale={{ emptyText: attendanceEmptyText }} />
-              </>
-            )
+            children: <div className="hrAttendanceWorkspace">{personalPunch}<HrAttendanceDashboard staff={isHrManager ? staffUsers : undefined} summary={attendanceDashboard}
+              punchLog={punchLog} onReviewAttendance={() => setActiveTab("corrections")} /></div>
           },
           {
             key: "corrections",
@@ -1258,10 +1342,10 @@ export function HrSalaryPage({
             key: "business-trips",
             label: tabLabel("Outstation / 外勤", businessTrips.length),
             children: (
-              <ProCard title={<>Business Trip / Outstation Duty / 出差外勤<FieldHelp label="Outstation attendance guidance">Outstation attendance requires an approved trip. If there is no approved trip, submit an urgent exception request first; it must still be approved by HR/Admin. / 外勤打卡必须先有已批准的出差安排；没有安排时先提交临时例外申请，仍需 HR/Admin 批准。</FieldHelp></>}>
+              <ProCard className="hrEntryListCard" extra={<Button type="primary" onClick={() => setEntry("trip")}>Request outstation / 申请外勤</Button>} title={<>Business Trip / Outstation Duty / 出差外勤<FieldHelp label="Outstation attendance guidance">Outstation attendance requires an approved trip. If there is no approved trip, submit an urgent exception request first; it must still be approved by HR/Admin. / 外勤打卡必须先有已批准的出差安排；没有安排时先提交临时例外申请，仍需 HR/Admin 批准。</FieldHelp></>}>
                 <Space direction="vertical" size={14} className="fullWidth">
 
-                  <Form name="hrBusinessTrip" form={businessTripForm} layout="vertical" onFinish={(values) => onCreateBusinessTrip(businessTripFromValues(values, selfId))} initialValues={{ staffUserId: selfId, startDate: dayjs(today), endDate: dayjs(today), isUrgentException: false }}>
+                  {entry === "trip" && <HrEntryDialog title="Request outstation / 申请外勤" submitLabel="Submit request / 提交申请" onClose={closeEntry} name="hrBusinessTrip" onFinish={(values) => onCreateBusinessTrip(businessTripFromValues(values, selfId))} initialValues={{ staffUserId: selfId, startDate: dayjs(today), endDate: dayjs(today), isUrgentException: false }}>
                     <div className="leaveDetailsGrid businessTripDetailsGrid">
                       {isHrManager && <Form.Item name="staffUserId" label="Staff / 员工" rules={[{ required: true }]}><Select options={staffOptions} /></Form.Item>}
                       <Form.Item name="startDate" label="Start / 开始" rules={[{ required: true }]}><DatePicker className="fullWidth" format="YYYY-MM-DD" /></Form.Item>
@@ -1272,8 +1356,7 @@ export function HrSalaryPage({
                         <Form.Item name="isUrgentException" label="Urgent exception / 临时外勤例外" valuePropName="checked"><Checkbox>Apply / 申请</Checkbox></Form.Item>
                       </div>
                     </div>
-                    <Form.Item className="businessTripActions"><Button type="primary" htmlType="submit">Submit Outstation Request / 提交外勤申请</Button></Form.Item>
-                  </Form>
+                  </HrEntryDialog>}
                   <Space wrap>
                     {ownBusinessTrips.slice(0, 4).map((trip) => (
                       <Space key={trip.id} className="tableActionGroup" wrap>
@@ -1342,46 +1425,17 @@ export function HrSalaryPage({
           ...(isBossAdmin ? [{
             key: "staff-calendar",
             label: "Staff Calendar / 员工日历",
-            children: (
-              <Space direction="vertical" size={16} className="fullWidth">
-                <ProCard title="Monthly availability / 月度可用性">
-                  <Calendar
-                    fullscreen={false}
-                    value={calendarMonth}
-                    onPanelChange={(value) => { void loadCalendarMonth(value); }}
-                    onSelect={(value) => setSelectedCalendarDate(value.format("YYYY-MM-DD"))}
-                    cellRender={(value, info) => {
-                      if (info.type !== "date") return null;
-                      if (!calendarDataIsCurrent || value.format("YYYY-MM") !== calendarMonthKey) return null;
-                      const events = calendarEventsByDate.get(value.format("YYYY-MM-DD")) ?? [];
-                      return events.map((event) => <span className="hrCalendarName" title={event.staffName} key={`${event.staffUserId}-${event.date}`}>{event.staffName}</span>);
-                    }}
-                  />
-                  {calendarLoadState === "loading" && <Alert type="info" showIcon message="Loading approved leave / 正在加载已批准的请假" description={calendarDataIsCurrent ? "Refreshing this month. / 正在刷新本月资料。" : "The previous month is not shown until this month finishes loading. / 本月加载完成前不会显示上月资料。"} />}
-                  {calendarLoadState === "error" && <Alert type="error" showIcon message="Approved leave could not be loaded / 无法加载已批准的请假" description={`${calendarLoadError ?? "Please retry."}${calendarDataIsCurrent ? "" : " The previous month is not shown for this month. / 本月不会显示上月资料。"}`} action={<Button size="small" onClick={() => void loadCalendarMonth(calendarMonth)}>Retry / 重试</Button>} />}
-                  {calendarLoadState === "ready" && calendarDataIsCurrent && calendarMonthEvents.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="本月没有已批准的请假 / No approved leave this month" />}
-                  {calendarLoadState === "ready" && !calendarDataIsCurrent && <Alert type="warning" showIcon message="This month's calendar is not current / 本月日历资料尚未更新" description="The previous month is not shown until the current month is loaded. / 当前月份加载完成前不会显示上月资料。" />}
-                  <ProCard size="small" title={selectedCalendarDate ? `${dayjs(selectedCalendarDate).format("DD MMM YYYY")} leave / 当日请假` : "Select a date / 选择日期"} className="hrCalendarDayPanel">
-                    {!selectedCalendarDate
-                      ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Select a date to see approved leave names / 选择日期查看已批准请假员工姓名" />
-                      : selectedCalendarEvents.length === 0
-                        ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No approved leave on this date / 当日没有已批准的请假" />
-                        : <ul className="hrCalendarDayNames">{selectedCalendarEvents.map((event) => <li key={`${event.staffUserId}-${event.date}`}>{event.staffName}</li>)}</ul>}
-                  </ProCard>
-                </ProCard>
-              </Space>
-            )
+            destroyOnHidden: true,
+            children: <StaffLeaveCalendar loadMonth={onLoadBossCalendar} />
           }, {
             key: "office-network",
             label: "Office Network / 办公室网络",
             children: (
               <Space direction="vertical" size={16} className="fullWidth">
                 <Alert type="warning" showIcon message="Attendance is accepted only from an active office CIDR range." description="Configure production office ranges before staff use this check-in method. Raw client IP history is not retained." />
-                <ProCard title="Office network allow-list / 办公室网络白名单">
-                  <Form
+                <ProCard className="hrEntryListCard" title="Office network allow-list / 办公室网络白名单" extra={<Button type="primary" onClick={() => setEntry("network")}>Add office network / 新增办公室网络</Button>}>
+                  {entry === "network" && <HrEntryDialog title="Add office network / 新增办公室网络" submitLabel="Save / 保存" onClose={closeEntry}
                     name="hrAttendanceNetwork"
-                    form={attendanceNetworkForm}
-                    layout="vertical"
                     className="formGrid"
                     initialValues={{ isActive: true }}
                     onFinish={(values) => {
@@ -1392,15 +1446,14 @@ export function HrSalaryPage({
                         isActive: Boolean(values.isActive),
                         createdAt: new Date().toISOString()
                       };
-                      void onSaveAttendanceNetwork(network).then(() => attendanceNetworkForm.resetFields());
+                      return onSaveAttendanceNetwork(network);
                     }}
                   >
                     <Form.Item name="label" label="Office label / 办公室标签" rules={[{ required: true }]}><Input placeholder="e.g. Showroom" /></Form.Item>
                     <Form.Item name="cidr" label="CIDR range / 网段" rules={[{ required: true }]}><Input placeholder="e.g. 203.0.113.0/24" /></Form.Item>
                     <Form.Item name="isActive" label="Status / 状态"><Select options={[{ value: true, label: "Active / 启用" }, { value: false, label: "Disabled / 停用" }]} /></Form.Item>
-                    <Form.Item className="formActions"><Button type="primary" htmlType="submit">Add office network / 新增办公室网络</Button></Form.Item>
-                  </Form>
-                  <OperationsProTable className="desktopDataTable" rowKey="id" columns={attendanceNetworkColumns} dataSource={attendanceNetworks} pagination={{ defaultPageSize: 10, showSizeChanger: true }} scroll={{ x: "max-content" }} locale={{ emptyText: "No office network configured / 尚未配置办公室网络" }} />
+                  </HrEntryDialog>}
+                  <OperationsProTable rowKey="id" columns={attendanceNetworkColumns} dataSource={attendanceNetworks} pagination={{ defaultPageSize: 10, showSizeChanger: true }} scroll={{ x: "max-content" }} locale={{ emptyText: "No office network configured / 尚未配置办公室网络" }} />
                 </ProCard>
               </Space>
             )
@@ -1452,21 +1505,20 @@ export function HrSalaryPage({
             label: tabLabel("Leave / MC", leaveRequests.length),
             children: (
               <Space direction="vertical" size={16} className="fullWidth">
-                <ProCard title="Submit Leave Request / 提交请假申请" className="leaveRequestCard">
-                  <Form
+                <div className="hrEntryActions"><Button type="primary" onClick={() => setEntry("leave")}>Request leave / 申请请假</Button></div>
+                  {entry === "leave" && <HrEntryDialog title="Request leave / 申请请假" submitLabel={createdLeaveId ? "Finish / 完成" : "Submit request / 提交申请"} onClose={closeEntry} submitDisabled={!createdLeaveId && (calculatedLeaveDays <= 0 || leaveCalculationPreviewBusy || Boolean(leaveCalculationPreviewError))}
                     name="hrLeaveRequest"
                     form={leaveForm}
-                    layout="vertical"
                     className="leaveRequestForm"
                     onFinish={async (values) => {
-                      const leave = await onCreateLeave(leaveFromValues(values, selfId, calculatedLeaveDays));
-                      if (selectedMedicalCertificate) await onUploadMc(leave.id, selectedMedicalCertificate);
-                      leaveForm.resetFields();
-                      setSelectedMedicalCertificate(null);
+                      const id = createdLeaveId ?? (await onCreateLeave(leaveFromValues(values, selfId, calculatedLeaveDays))).id;
+                      setCreatedLeaveId(id);
+                      if (selectedMedicalCertificate) await onUploadMc(id, selectedMedicalCertificate);
                     }}
                     initialValues={{ staffUserId: selfId, type: "AnnualLeave", startDate: dayjs(today), startHalf: "AM", endDate: dayjs(today), endHalf: "PM" }}
                   >
-                    <div className="leaveIdentityGrid">
+                    {createdLeaveId && <Alert type="info" showIcon message="Leave request saved. Retry the MC upload. / 请假申请已保存，请重试上传病假单。" />}
+                    {!createdLeaveId && <><div className="leaveIdentityGrid">
                       {isHrManager && <Form.Item name="staffUserId" label="Staff / 员工"><Select options={staffOptions} /></Form.Item>}
                       <Form.Item name="type" label="Leave Type / 请假类型" rules={[{ required: true }]}><Select options={leaveTypes.map((value) => ({ value, label: `${leaveTypeLabel(value)}${value === "AnnualLeave" ? ` · ${selectedLeaveBalance?.annualLeaveDays ?? 0} days left` : value === "MedicalLeave" ? ` · ${selectedLeaveBalance?.medicalLeaveDays ?? 0} days left` : ""}` }))} /></Form.Item>
                     </div>
@@ -1482,8 +1534,8 @@ export function HrSalaryPage({
                     <div className="fullWidth">
                       <Form.Item name="reason" label="Reason / 原因"><Input.TextArea rows={3} /></Form.Item>
                     </div>
-                    {leaveCalculationPreviewError && <Alert type="warning" showIcon message={leaveCalculationPreviewError} />}
-                    {shouldShowOptionalMcUpload(leaveType) && (
+                    {leaveCalculationPreviewError && <Alert type="warning" showIcon message={leaveCalculationPreviewError} />}</>}
+                    {(createdLeaveId || shouldShowOptionalMcUpload(leaveType)) && (
                       <Form.Item label="MC document (optional) / 病假单（可选）" tooltip={fieldTooltip("Upload a PDF or image before approval. Without an MC at approval, annual leave is used if it covers the full request; otherwise the full request is unpaid leave. Maximum 10 MB.", "MC document (optional) / 病假单（可选） guidance")}>
                         <Space direction="vertical" size={4}>
                           <Upload
@@ -1500,11 +1552,7 @@ export function HrSalaryPage({
                         </Space>
                       </Form.Item>
                     )}
-                    <div className="leaveFormActions">
-                       <Button type="primary" htmlType="submit" disabled={calculatedLeaveDays <= 0 || leaveCalculationPreviewBusy || Boolean(leaveCalculationPreviewError)}>Submit Request / 提交申请</Button>
-                    </div>
-                  </Form>
-                </ProCard>
+                  </HrEntryDialog>}
                 {isHrManager && (
                   <ProCard title="Holiday Calendar / Johor Default / 假期日历">
                     <Space direction="vertical" size={10} className="fullWidth">
@@ -1580,24 +1628,19 @@ export function HrSalaryPage({
                       />
                     </ProCard>
 
-                    <ProCard title="Apply Default Balance / 套用默认假期">
-                      <Form name="hrLeaveBalance" layout="vertical" className="formGrid" onFinish={(values) => onUpdateBalance(balanceFromPolicyValues(values, leavePolicies, leaveBalances, visibleStaff))}>
+                    <div className="hrEntryActions"><Button type="primary" onClick={() => setEntry("balance")}>Apply default balance / 套用默认假期</Button>
+                      <Button type="primary" onClick={() => setEntry("adjustment")}>Add leave adjustment / 新增假期调整</Button></div>
+                      {entry === "balance" && <HrEntryDialog title="Apply default balance / 套用默认假期" submitLabel="Apply / 套用" onClose={closeEntry} name="hrLeaveBalance" className="formGrid" onFinish={(values) => onUpdateBalance(balanceFromPolicyValues(values, leavePolicies, leaveBalances, visibleStaff))}>
                         <Form.Item name="staffUserId" label="Staff / 员工" rules={[{ required: true }]}><Select options={staffOptions} /></Form.Item>
                         <Form.Item name="role" label="Use Role Policy / 使用角色政策" rules={[{ required: true }]}><Select options={staffRoleValues.map((role) => ({ value: role, label: roleLabel(role) }))} /></Form.Item>
-                        <Form.Item className="formActions"><Button type="primary" htmlType="submit">Apply Default / 套用默认</Button></Form.Item>
-                      </Form>
-                    </ProCard>
-
-                    <ProCard title="Leave Adjustment / 假期调整">
-                      <Form name="hrLeaveAdjustment" layout="vertical" className="formGrid" onFinish={(values) => onCreateAdjustment(adjustmentFromValues(values))} initialValues={{ type: "AnnualLeave", direction: "Increase", days: 0.5 }}>
+                      </HrEntryDialog>}
+                      {entry === "adjustment" && <HrEntryDialog title="Add leave adjustment / 新增假期调整" submitLabel="Save / 保存" onClose={closeEntry} name="hrLeaveAdjustment" className="formGrid" onFinish={(values) => onCreateAdjustment(adjustmentFromValues(values))} initialValues={{ type: "AnnualLeave", direction: "Increase", days: 0.5 }}>
                         <Form.Item name="staffUserId" label="Staff / 员工" rules={[{ required: true }]}><Select options={staffOptions} /></Form.Item>
                         <Form.Item name="type" label="Leave Type / 假期类型" rules={[{ required: true }]}><Select options={adjustmentTypes} /></Form.Item>
                         <Form.Item name="direction" label="Action / 操作" rules={[{ required: true }]}><Select options={adjustmentDirections} /></Form.Item>
                         <Form.Item name="days" label="Days / 天数" rules={[{ required: true }]}><InputNumber className="fullWidth" min={0.5} step={0.5} /></Form.Item>
                         <Form.Item name="reason" label="Reason / 原因" rules={[{ required: true }]}><Input /></Form.Item>
-                        <Form.Item className="formActions"><Button type="primary" htmlType="submit">Save Adjustment / 保存调整</Button></Form.Item>
-                      </Form>
-                    </ProCard>
+                      </HrEntryDialog>}
                   </>
                 )}
                 <HrRecordFilterControls
@@ -1634,10 +1677,11 @@ export function HrSalaryPage({
               <Space direction="vertical" size={16} className="fullWidth">
                 {isHrManager && <Collapse items={[{ key: "setup", label: "Payroll setup / 薪资设置", children: (
                   <>
-                    <ProCard title="Payroll Profile / 薪资资料">
-                      <Form name="hrPayrollProfile" form={payrollProfileForm} layout="vertical" className="formGrid" onFinish={(values) => onUpdatePayrollProfile(profileFromValues(values))} initialValues={{ employmentType: "Monthly", monthlyBaseSalary: 0, hourlyRate: 0, overtimeHours: 0, overtimeRate: 0, allowances: 0, manualDeductions: 0 }}>
+                    <ProCard className="hrEntryListCard" title="Payroll Profile / 薪资资料" extra={<Button type="primary" onClick={() => setEntry("profile")}>Add profile / 新增资料</Button>}>
+                      {entry === "profile" && <HrEntryDialog title={editingProfile ? "Edit payroll profile / 编辑薪资资料" : "Add payroll profile / 新增薪资资料"} submitLabel="Save / 保存" onClose={closeEntry} name="hrPayrollProfile" className="formGrid" onFinish={(values) => onUpdatePayrollProfile(profileFromValues({ ...editingProfile, ...values }))} initialValues={editingProfile ?? defaultPayrollProfile}>
                         <Form.Item name="id" hidden><Input /></Form.Item>
-                        <Form.Item name="staffUserId" label="Staff / 员工" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={staffOptions} onChange={value => { payrollProfileForm.resetFields(); payrollProfileForm.setFieldsValue(payrollProfiles.find(profile => profile.staffUserId === value) || { staffUserId: value }); }} /></Form.Item>
+                        <Form.Item name="staffUserId" label="Staff / 员工" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" disabled={Boolean(editingProfile)}
+                          options={editingProfile ? staffOptions : staffOptions.filter(option => !payrollProfiles.some(profile => profile.staffUserId === option.value))} /></Form.Item>
                         <Form.Item name="employmentType" label="Employment type / 雇用类型" rules={[{ required: true }]}><Select options={[{ value: "Monthly", label: "Monthly / 月薪" }, { value: "Hourly", label: "Hourly / 时薪" }]} /></Form.Item>
                         <Form.Item noStyle shouldUpdate={(previous, current) => previous.employmentType !== current.employmentType}>{({ getFieldValue }) => getFieldValue("employmentType") !== "Hourly" && <Form.Item name="monthlyPayrollMethod" label="Monthly calculation / 月薪计算方式" rules={[{ required: true }]}><Select options={[{ value: "Worker26", label: "Worker (mechanic / car wash): 26-day basis / 工人：26天" }, { value: "ClericalCalendar", label: "Clerical: calendar days / 文职：日历天" }, { value: "Legacy", label: "Existing period working days / 原工作天数" }]} /></Form.Item>}</Form.Item>
                         <Form.Item name="monthlyBaseSalary" label="Base / 底薪"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
@@ -1646,19 +1690,16 @@ export function HrSalaryPage({
                         <Form.Item name="overtimeRate" label="OT Rate / 加班费率"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
                         <Form.Item name="allowances" label="Allowances / 津贴"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
                         <Form.Item name="manualDeductions" label="Deductions / 扣除"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
-                        <Form.Item className="formActions"><Button type="primary" htmlType="submit">Save Profile / 保存资料</Button></Form.Item>
-                      </Form>
-                      <OperationsProTable className="desktopDataTable" rowKey="id" columns={payrollProfileColumns} dataSource={payrollProfiles} pagination={{ defaultPageSize: 10, showSizeChanger: true }} scroll={{ x: "max-content" }} locale={{ emptyText: "No payroll profiles yet / 暂无薪资资料" }} />
+                      </HrEntryDialog>}
+                      <OperationsProTable rowKey="id" columns={payrollProfileColumns} dataSource={payrollProfiles} pagination={{ defaultPageSize: 10, showSizeChanger: true }} scroll={{ x: "max-content" }} locale={{ emptyText: "No payroll profiles yet / 暂无薪资资料" }} />
                     </ProCard>
-                    <ProCard title="Working Day Pay Period / 薪资月份">
-                      <Form name="hrPayPeriod" form={payPeriodForm} layout="vertical" className="formGrid" style={{ alignItems: "start" }} onFinish={(values) => onCreatePayPeriod(payPeriodFromValues(values))} initialValues={payPeriodDefaults(dayjs(today))}>
+                    <div className="hrEntryActions"><Button type="primary" onClick={() => setEntry("period")}>Create pay period / 新增薪资月份</Button></div>
+                      {entry === "period" && <HrEntryDialog title="Create pay period / 新增薪资月份" submitLabel="Create / 新增" onClose={closeEntry} name="hrPayPeriod" form={payPeriodForm} className="formGrid" onFinish={(values) => onCreatePayPeriod(payPeriodFromValues(values))} initialValues={payPeriodDefaults(dayjs(today))}>
                         <Form.Item name="payPeriod" label="Pay Period / 薪资月份" rules={[{ required: true }]}><DatePicker picker="month" className="fullWidth" format="MMMM YYYY" onChange={(value) => value && payPeriodForm.setFieldsValue(payPeriodDefaults(value))} /></Form.Item>
                         <Form.Item name="startDate" label="Start / 开始" rules={[{ required: true }]}><DatePicker className="fullWidth" format="YYYY-MM-DD" disabled /></Form.Item>
                         <Form.Item name="endDate" label="End / 结束" rules={[{ required: true }]}><DatePicker className="fullWidth" format="YYYY-MM-DD" disabled /></Form.Item>
                         <Form.Item name="workingDays" label="Working Days / 工作天" tooltip={fieldTooltip("Auto-filled for Monday–Friday. Adjust for public holidays if needed.", "Working Days / 工作天 guidance")} rules={[{ required: true }]}><InputNumber className="fullWidth" min={1} /></Form.Item>
-                        <Form.Item className="formActions"><Button type="primary" htmlType="submit">Create Period / 新增月份</Button></Form.Item>
-                      </Form>
-                    </ProCard>
+                      </HrEntryDialog>}
                   </>
                 ) }]} />}
                 <Space wrap className="hrPayslipPeriodBar">
@@ -1694,51 +1735,11 @@ export function HrSalaryPage({
                 <OperationsProTable className="desktopDataTable nativeSearchDesktopOnly" rowKey="id" columns={payslipColumns} dataSource={filteredPayslips} nativeSearch={recordNativeSearch("payslips", [{ name: "staff", label: "Staff / 员工" }], payslipStatusOptions)} pagination={{ ...tablePagination(recordPageSize), current: payslipPage.current, onChange: (page, size) => { setRecordPage("payslips", page); setRecordPageSize(size); } }} scroll={{ x: "max-content" }} locale={{ emptyText: payslipEmptyText }} />
               </Space>
             )
-          },
-          {
-            key: "overview",
-            label: "Attendance Dashboard / 打卡概览",
-            children: <HrAttendanceDashboard staff={isHrManager ? staffUsers : undefined} summary={attendanceDashboard} onReviewAttendance={() => setActiveTab("attendance")} />
           }
   ];
 
   return (
     <Space direction="vertical" size={16} className="fullWidth hrSalaryPage">
-      <ProCard title="Today Attendance / 今日打卡" className="hrTodayAttendance">
-        <div className="attendancePunchCard">
-          <div className="attendancePunchStatus">
-            <Typography.Title level={4}>{attendanceActionText}</Typography.Title>
-            {openSession && <Typography.Text>Checked in / 上班时间: {malaysiaTime(openSession.checkInAt)}</Typography.Text>}
-            <div className="attendanceLiveClock" aria-label="Current time">
-              <ClockCircleOutlined />
-              <span>{formatLiveClock(clockNow)}</span>
-              <small>{formatLiveDate(clockNow)}</small>
-            </div>
-          </div>
-          {attendanceQrToken ? <div className="attendancePunchActions">
-            <Typography.Text>Office QR detected / 已识别办公室二维码</Typography.Text>
-            <Button type="primary" icon={<QrcodeOutlined aria-hidden />} loading={clockBusy} onClick={() => void clockOut(true)}>
-              {qrAction === "CheckIn" ? "Confirm QR Check In / 确认上班" : "Confirm QR Check Out / 确认放工"}
-            </Button>
-            <Button disabled={clockBusy} onClick={() => { onClearAttendanceQrToken(); setClockError(""); }}>Use manual attendance / 改用手动打卡</Button>
-            <Button type="link" onClick={() => { setActiveTab("corrections"); setCorrectionOpenKey(key => key + 1); }}>Request HR correction / 申请HR更正</Button>
-          </div> : <>
-            <div className="attendanceQrInstructions">
-              <QrcodeOutlined aria-hidden />
-              <div>
-                <Typography.Text strong>Office QR / 办公室二维码<FieldHelp label="Office QR attendance guidance">Use your phone camera to scan the office QR, then confirm. If QR is unavailable, use manual attendance. / 用手机相机扫描办公室二维码，再确认打卡。二维码无法使用时可手动打卡。</FieldHelp></Typography.Text>
-              </div>
-            </div>
-            <div className="attendancePunchActions">
-              <Button type="primary" icon={<ClockCircleOutlined aria-hidden />} loading={clockBusy} onClick={() => void (openSession ? clockOut() : clockIn())}>
-                {openSession ? "Manual Check Out / 手动放工" : "Manual Check In / 手动上班"}
-              </Button>
-              <Button type="link" onClick={() => { setActiveTab("corrections"); setCorrectionOpenKey(key => key + 1); }}>Request HR correction / 申请HR更正</Button>
-            </div>
-          </>}
-          {clockError && <Alert type="error" showIcon message={clockError} />}
-        </div>
-      </ProCard>
       {decisionError && <Alert type="error" showIcon closable message="The HR decision was not saved" description={decisionError} onClose={() => setDecisionError(null)} />}
       <div className="hrMobileSectionPicker">
         <label htmlFor="hr-section">HR section / 人事功能</label>
@@ -1753,6 +1754,16 @@ export function HrSalaryPage({
         />
       </div>
       <Tabs className="hrSectionTabs" activeKey={activeTab} onChange={changeTab} items={sectionItems} />
+      {selectedPunch && <BusinessDialog open title={staffName(selectedPunch.staffUserId, visibleStaff)} onClose={() => setSelectedPunch(undefined)}
+        footer={<Button onClick={() => setSelectedPunch(undefined)}>Close / 关闭</Button>}>
+        <Descriptions title="Punch details / 打卡明细" size="small" column={1} items={[
+          { key: "date", label: "Date / 日期", children: selectedPunch.attendanceDate },
+          { key: "status", label: "Status / 状态", children: attendanceStatusLabel(selectedPunch.status) },
+          { key: "in", label: "Check-in / 上班", children: malaysiaTime(selectedPunch.checkInAt) },
+          { key: "out", label: "Check-out / 放工", children: malaysiaTime(selectedPunch.checkOutAt) },
+          { key: "method", label: "Method / 方式", children: selectedPunch.officeNetworkLabel || attendanceVerificationMethodLabel(selectedPunch.verificationMethod) }
+        ]} />
+      </BusinessDialog>}
       <Modal width={dialogWidths.compact} centered mask={{ closable: false }} title="Clock out early? / 提早放工？" zIndex={2100} open={Boolean(earlyAction)} confirmLoading={clockBusy} onCancel={() => setEarlyAction(undefined)} onOk={() => earlyForm.submit()} okText="Confirm clock out / 确认放工">
         <Typography.Paragraph>Your scheduled finish is {malaysiaTime(earlyAction?.scheduledEndAt)}. Enter a reason to clock out now.</Typography.Paragraph>
         {clockError && <Alert type="error" message={clockError} />}
@@ -1847,16 +1858,19 @@ export function HrSalaryPage({
 
         </>}
       </Modal>
-      <Modal width={dialogWidths.form} centered mask={{ closable: false }} title={editingHolidayId ? "Edit Johor holiday / 编辑柔佛假期" : "Add Johor holiday / 新增柔佛假期"} open={holidayEditorOpen} onCancel={() => setHolidayEditorOpen(false)} onOk={() => void saveHoliday()} okText="Save / 保存" destroyOnClose>
-        <Form form={holidayForm} layout="vertical">
+      {holidayEditorOpen && <HrEntryDialog name="hrHoliday" title={editingHoliday ? "Edit Johor holiday / 编辑柔佛假期" : "Add Johor holiday / 新增柔佛假期"}
+        submitLabel="Save / 保存" onClose={() => setHolidayEditorOpen(false)} onFinish={saveHoliday}
+        initialValues={editingHoliday ? { ...editingHoliday, date: dayjs(editingHoliday.date) } : {
+          date: dayjs(`${today.slice(0, 4)}-01-01`), isSubstitute: false,
+          sourceTitle: "Johor official public holiday notice", sourceUrl: "https://www.johor.gov.my/rakyat/cuti-umum-2"
+        }}>
           <Form.Item name="date" label="Date / 日期" rules={[{ required: true, message: "Select a date." }]}><DatePicker className="fullWidth" format="YYYY-MM-DD" /></Form.Item>
           <Form.Item name="name" label="Holiday name / 假期名称" rules={[{ required: true, whitespace: true }]}><Input maxLength={200} /></Form.Item>
           <Form.Item name="isSubstitute" valuePropName="checked"><Checkbox>Replacement day / 补假</Checkbox></Form.Item>
           <Form.Item name="sourceTitle" label="Source title / 来源标题" rules={[{ required: true, whitespace: true }]}><Input maxLength={200} /></Form.Item>
           <Form.Item name="sourceUrl" label="Source URL / 来源链接" rules={[{ required: true, type: "url" }]}><Input /></Form.Item>
           <Form.Item name="notes" label="Notes / 备注"><Input.TextArea maxLength={500} rows={3} /></Form.Item>
-        </Form>
-      </Modal>
+      </HrEntryDialog>}
     </Space>
   );
 }
@@ -2230,10 +2244,6 @@ export function businessTripFromValues(values: Record<string, unknown>, fallback
 
 function employmentTypeLabel(type: HrPayslip["employmentType"]) {
   return type === "Hourly" ? <Tag color="purple">Hourly / 时薪</Tag> : <Tag color="blue">Monthly / 月薪</Tag>;
-}
-
-function calendarMonthRange(value: dayjs.Dayjs): [string, string] {
-  return [value.startOf("month").format("YYYY-MM-DD"), value.endOf("month").format("YYYY-MM-DD")];
 }
 
 function payslipStatusLabel(status: HrPayslip["status"]) {

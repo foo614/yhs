@@ -4,25 +4,65 @@
   overflow-wrap: anywhere;
 }
 
+.hrAttendanceWorkspace {
+  display: grid;
+  gap: 16px;
+}
+.hrTodayAttendance {
+  padding: 16px 20px;
+  border: 1px solid #dce5e0;
+  border-radius: 10px;
+  background: #fff;
+}
 .hrTodayAttendance .attendancePunchCard {
   display: grid;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 20px;
 }
-
+.hrTodayAttendance .attendancePunchStatus {
+  padding: 0;
+  background: transparent;
+}
+.hrTodayAttendance .attendancePunchStatus h4 { font-size: 18px; }
+.hrTodayAttendance .attendanceLiveClock span { font-size: 17px; }
 .hrTodayAttendance .attendancePunchActions {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
   gap: 8px;
-  max-width: 480px;
 }
-
-.hrTodayAttendance .attendancePunchActions .ant-btn {
-  width: 100%;
-  min-height: 48px;
+.hrTodayAttendance .attendancePunchCard > .ant-alert { grid-column: 1 / -1; }
+.hrTodayAttendance .attendancePunchActions .ant-btn,
+.hrEntryActions .ant-btn,
+.hrEntryListCard .ant-pro-card-extra .ant-btn {
+  min-height: 44px;
   height: auto;
-  padding: 10px 14px;
   white-space: normal;
-  line-height: 1.5;
+}
+.hrEntryActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-block: 4px;
+}
+.hrStaffNameAction.ant-btn {
+  padding-inline: 0;
+  height: auto;
+  white-space: normal;
+  text-align: left;
+}
+@media (max-width: 767px) {
+  .hrTodayAttendance { padding: 14px; }
+  .hrTodayAttendance .attendancePunchCard { grid-template-columns: minmax(0, 1fr); }
+  .hrTodayAttendance .attendancePunchActions { grid-column: auto; grid-row: auto; justify-content: flex-start; }
+  .hrEntryListCard > .ant-pro-card-header { flex-wrap: wrap; gap: 10px; }
+  .hrEntryListCard .ant-pro-card-extra { margin-inline-start: auto; }
+  .hrEntryActions { justify-content: flex-start; }
 }
 
 .attendanceQrInstructions {
@@ -122,12 +162,6 @@
   }
 }
 
-.hrAttendanceDashboard .ant-pro-card-body {
-  display: grid;
-  gap: 20px;
-}
-
-.hrAttendanceDashboardHeader,
 .hrAttendanceSectionHeading {
   display: flex;
   align-items: flex-start;
@@ -135,53 +169,14 @@
   gap: 16px;
 }
 
-.hrAttendanceDashboardHeader h4,
 .hrAttendanceSectionHeading h5 {
   margin: 0 0 4px;
 }
 
-.hrAttendanceDashboardHeader > div:first-child,
 .hrAttendanceSectionHeading > div:first-child {
   max-width: 74ch;
 }
 
-.hrAttendanceSummaryCards {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.hrAttendanceSummaryCard {
-  min-width: 0;
-  min-height: 130px;
-  padding: 16px;
-  border: 1px solid #dce5e2;
-  border-top: 4px solid #0b705c;
-  border-radius: 10px;
-  background: #fff;
-}
-
-.hrAttendanceSummaryCard.isLeave { border-top-color: #b7791f; }
-.hrAttendanceSummaryCard.isOutstation { border-top-color: #1677ff; }
-.hrAttendanceSummaryCard.isReview { border-top-color: #c53b38; }
-
-.hrAttendanceSummaryCardHeading {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-}
-
-.hrAttendanceSummaryValue {
-  color: #153d33;
-  font-size: 32px;
-  font-weight: 760;
-  line-height: .9;
-}
-
-.hrAttendanceReviewPanel,
-.hrAttendanceTrendPanel,
 .hrAttendanceDayPanel {
   min-width: 0;
   max-width: 100%;
@@ -191,185 +186,20 @@
   background: #fff;
 }
 
-.hrAttendanceReviewPanel {
-  background: #f8fbfa;
-}
-
-.hrAttendanceReviewPanel .ant-empty,
 .hrAttendanceDayPanel .ant-empty {
   margin-block: 16px 4px;
 }
 
-.hrAttendanceReviewList {
-  display: grid;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.hrAttendanceReviewList article {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding-top: 10px;
-  border-top: 1px solid #e4ebe8;
-}
-
-.hrAttendanceReviewList article > div {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-}
-
-.hrStaffChart {
-  display: grid;
-  gap: 4px;
-  margin: 12px 0 20px;
-}
-
-.hrStaffChart button {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 6px 12px;
-  padding: 8px 12px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: start;
-  overflow-wrap: anywhere;
-  cursor: pointer;
-}
-
-.hrStaffChart button[aria-pressed="true"], .hrStaffChart button:hover {
-  background: #f0f8f5;
-  border-color: #0b705c;
-}
-
-.hrStaffChart i {
-  grid-column: 1 / -1;
-  display: block;
-  height: 6px;
-  background: #edf1f0;
-  border-radius: 4px;
-}
-
-.hrStaffChart i > i { background: #0b705c; }
-
-.hrAttendanceRoster {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 16px;
-}
-
-.hrAttendanceRoster article {
-  min-width: 0;
-  padding: 14px;
-  border: 1px solid #e4ebe8;
-  border-radius: 8px;
-}
-
-.hrAttendanceRoster article > div:first-child {
-  display: grid;
-  gap: 8px;
-}
-
-.hrAttendanceRoster dl {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 14px;
-  margin: 14px 0 0;
-}
-
-.hrAttendanceRoster dl div {
-  min-width: 0;
-}
-
-.hrAttendanceRoster dt {
-  color: rgba(0, 0, 0, .55);
-  font-size: 12px;
-}
-
-.hrAttendanceRoster dd {
-  margin: 2px 0 0;
-  overflow-wrap: anywhere;
-  font-weight: 600;
-}
-
-@media (max-width: 1024px) {
-  .hrAttendanceSummaryCards {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 @media (max-width: 640px) {
-  .hrAttendanceDashboardHeader,
   .hrAttendanceSectionHeading {
     display: grid;
   }
 
-  .hrAttendanceSummaryCards,
-  .hrAttendanceRoster {
-    grid-template-columns: 1fr;
-  }
-
-  .hrAttendanceSummaryCard {
-    min-height: 0;
-  }
-
-  .hrAttendanceReviewPanel,
-  .hrAttendanceTrendPanel,
   .hrAttendanceDayPanel {
     padding: 14px;
   }
 
-  .hrAttendanceReviewPanel .ant-btn,
-  .hrAttendanceSectionHeading > .ant-btn,
-  .hrAttendanceRangeControls,
-  .hrAttendanceRangeControls .ant-picker-range {
+  .hrAttendanceSectionHeading > .ant-btn {
     width: 100%;
-  }
-
-  .hrAttendanceReviewList article {
-    display: grid;
-  }
-
-  .hrAttendanceReviewList article .ant-btn {
-    min-height: 44px;
-    padding-inline: 0;
-    text-align: left;
-  }
-
-  .hrAttendanceRangeControls .ant-space-item {
-    flex: 1 1 30%;
-    min-width: 0;
-  }
-
-  .hrAttendanceRangeControls .ant-space-item:last-child,
-  .hrAttendanceRangeControls .ant-picker-range,
-  .hrAttendanceRangeControls .ant-btn {
-    width: 100%;
-  }
-
-  .hrAttendanceRangeControls .ant-btn {
-    display: inline-flex;
-    min-height: 44px;
-    height: auto;
-    padding-inline: 6px;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-
-  .hrAttendanceRangeControls .ant-btn > span {
-    display: block;
-    min-width: 0;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-
-  .hrAttendanceRoster dl {
-    grid-template-columns: 1fr;
   }
 }

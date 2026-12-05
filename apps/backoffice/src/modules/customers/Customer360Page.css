@@ -16,6 +16,15 @@
   max-width: 560px;
 }
 
+.customer360ListSearch {
+  width: min(420px, 100%);
+}
+
+.customer360List .customer360ProfileTable .ant-table-cell {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .customerProfileSelectedLabel {
   display: block;
   max-width: 100%;

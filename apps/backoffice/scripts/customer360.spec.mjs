@@ -13,9 +13,10 @@ const profile = (id) => ({
   permissions: { canViewIdentity: true, canViewLoans: true, canViewDelivery: true, canViewFinance: true, canViewDocuments: true, canViewEnquiries: true }
 });
 
-async function mockApi(context, handleProfile) {
+async function mockApi(context, handleProfile, fixtures = {}) {
   await context.addInitScript(() => {
     localStorage.setItem("ysheng:module-guide:v2:customer360-test%3ABossAdmin:%2Fcustomer-360", "seen");
+    localStorage.setItem("ysheng:module-guide:v2:customer360-test%3ABossAdmin:%2Floans", "seen");
   });
   await context.route("**/api/**", async route => {
     const path = new URL(route.request().url()).pathname;
@@ -24,8 +25,92 @@ async function mockApi(context, handleProfile) {
     const data = path === "/api/auth/me" ? { isAuthenticated: true, id: "customer360-test", name: "Synthetic Staff", roles: ["BossAdmin"] }
       : path === "/api/customers/profile-options" ? options
       : path === "/api/whatsapp/assistant/connection" ? { enabled: false, state: "Disabled", invitationAvailable: false }
-      : [];
+      : fixtures[path] ?? [];
     await route.fulfill({ json: data });
+  });
+}
+
+async function openModule(page, label) {
+  const mobileNavigation = page.getByRole("button", { name: "Open navigation", exact: true });
+  if (await mobileNavigation.isVisible()) await mobileNavigation.click();
+  await page.locator(".menuButton, .mobileNavItem").filter({ hasText: label, visible: true }).click();
+}
+
+for (const width of [390, 1440]) {
+  test(`Customer 360 lists customers until a profile is requested at ${width}px`, async ({ page, context }) => {
+    const requested = [];
+    await page.setViewportSize({ width, height: 900 });
+    await mockApi(context, (route, id) => { requested.push(id); return route.fulfill({ json: profile(id) }); });
+    await page.goto("/customer-360");
+    const search = page.getByRole("searchbox", { name: "Search customers by name or phone" });
+    const alpha = page.getByRole("button", { name: "View profile for Synthetic Alpha" });
+    const beta = page.getByRole("button", { name: "View profile for Synthetic Beta" });
+    await expect(alpha).toBeVisible({ timeout: 5000 });
+    await expect(beta).toBeVisible();
+    expect(requested).toEqual([]);
+
+    await search.fill(options[1].phone);
+    await expect(alpha).toHaveCount(0);
+    await beta.click();
+    await expect(page).toHaveURL(/\/customer-360\?customerId=customer-b$/);
+    await expect(page.getByText("Customer summary / 客户摘要", { exact: true })).toBeVisible();
+    expect(requested).toEqual(["customer-b"]);
+
+    await page.goBack();
+    await expect(page).toHaveURL(/\/customer-360$/);
+    await expect(search).toHaveValue(options[1].phone);
+    await beta.click();
+    await page.getByRole("button", { name: /Back to customer list/ }).click();
+    await expect(beta).toBeVisible();
+    await beta.click();
+    await openModule(page, "Customer 360");
+    await expect(page).toHaveURL(/\/customer-360$/);
+    await expect(beta).toBeVisible();
+    await expect(page.getByText("Customer summary / 客户摘要", { exact: true })).toHaveCount(0);
+  });
+
+  test(`Loan module entry shows the list even when a case reminder is due at ${width}px`, async ({ page, context }) => {
+    const loan = { id: "synthetic-loan", vehicleId: "synthetic-vehicle", customerId: "customer-a", status: "Pending", louApproved: false, louDone: false, submittedAt: "2026-11-02" };
+    const vehicle = { id: loan.vehicleId, plateNumber: "SYN1234", make: "Synthetic", model: "Saloon", year: 2026, status: "LoanProcessing" };
+    const reminder = { type: "LoanFollowUp", title: "Synthetic loan follow-up", target: "Loans", sourceType: "LoanApplication", sourceId: loan.id, dueDate: "2026-10-01", subject: vehicle.plateNumber, vehicleId: vehicle.id, vehiclePlate: vehicle.plateNumber };
+    await page.setViewportSize({ width, height: 900 });
+    await mockApi(context, (route, id) => route.fulfill({ json: profile(id) }), {
+      "/api/customers": options,
+      "/api/vehicles": [vehicle],
+      "/api/vehicle-lookup": [vehicle],
+      "/api/loans": [loan],
+      "/api/loans/synthetic-loan/document-check": { isComplete: false, missingCategories: ["LoanOriginalDocument"] },
+      "/api/priority-actions": [reminder],
+      "/api/dashboard/reminders": [reminder]
+    });
+    await page.goto("/loans");
+    const details = page.getByRole("button", { name: "Details", exact: true }).filter({ visible: true });
+    const backToList = page.getByRole("button", { name: "Back to Loan List", exact: true });
+    await expect(details).toBeVisible();
+    await openModule(page, "Loan / 贷款");
+    await expect(page).toHaveURL(/\/loans$/, { timeout: 5000 });
+    await expect(details).toBeVisible();
+    await details.click();
+    await expect(page).toHaveURL(/\/loans\?loanId=synthetic-loan$/);
+    await expect(backToList).toBeVisible();
+
+    await openModule(page, "Loan / 贷款");
+    await expect(page).toHaveURL(/\/loans$/);
+    await expect(backToList).toHaveCount(0);
+    await page.goBack();
+    await expect(backToList).toBeVisible();
+    await page.goBack();
+    await expect(details).toBeVisible();
+    await page.goto("/loans?loanId=synthetic-loan");
+    await expect(backToList).toBeVisible();
+    await backToList.click();
+    await expect(details).toBeVisible();
+
+    await page.goto("/loans?status=Pending");
+    await details.click();
+    await expect(page).toHaveURL(/\/loans\?status=Pending&loanId=synthetic-loan$/);
+    await backToList.click();
+    await expect(page).toHaveURL(/\/loans\?status=Pending$/);
   });
 }
 

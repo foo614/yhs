@@ -207,8 +207,11 @@ describe("HR attendance dashboard", () => {
     expect(rows[1].records).toEqual([]);
   });
 
-  it("shows real people for today's four operational states and puts review before trend", () => {
-    const markup = renderToStaticMarkup(createElement(HrAttendanceDashboard, { summary: populatedSummary }));
+  it("shows today's staff by status and provides named attendance detail actions", () => {
+    const markup = renderToStaticMarkup(createElement(HrAttendanceDashboard, {
+      summary: populatedSummary,
+      onReviewAttendance: () => {}
+    }));
 
     expect(markup).toContain("Today’s workforce / 今日员工状态");
     expect(markup).toContain("Alicia Tan");
@@ -216,8 +219,18 @@ describe("HR attendance dashboard", () => {
     expect(markup).toContain("Chong Wei");
     expect(markup).toContain("Devi Rao");
     expect(markup).toContain("Missing or incomplete schedules are never marked absent automatically");
-    expect(markup.indexOf("Needs check-in review / 需要核对打卡")).toBeLessThan(markup.indexOf("Attendance trend / 出勤趋势"));
+    expect(markup).toMatch(/<button[^>]*aria-haspopup="dialog"[^>]*><span>Devi Rao<\/span><\/button>/);
+    expect(markup).toContain("Review attendance / 核对打卡");
     expect(markup).not.toContain("leave reason");
+  });
+
+  it("keeps the personal punch log available when attendance analytics are missing", () => {
+    const punchLog = createElement("div", { id: "personal-punch-log" });
+    for (const summary of [populatedSummary, null]) {
+      const markup = renderToStaticMarkup(createElement(HrAttendanceDashboard, { summary, punchLog }));
+      expect(markup).toContain('id="personal-punch-log"');
+      expect(markup).not.toContain("Export Excel");
+    }
   });
 
   it("removes the attendance reminders card while retaining the page API compatibility props", () => {
@@ -270,7 +283,9 @@ describe("HR attendance dashboard", () => {
 
     expect(markup).not.toContain("Attendance Reminders / 打卡提醒");
     expect(markup).not.toContain("Reminder settings / 提醒设置");
-    expect(markup).toContain("Attendance Dashboard / 打卡概览");
+    expect(markup).not.toContain("Attendance Dashboard / 打卡概览");
+    expect(markup).toContain("Today’s workforce / 今日员工状态");
+    expect(markup).toContain('aria-label="Punch log / 打卡明细"');
   });
 });
 
