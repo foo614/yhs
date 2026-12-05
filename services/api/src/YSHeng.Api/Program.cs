@@ -3452,7 +3452,7 @@ backOffice.MapGet("/payments/export-autocount", async (DateOnly? from, DateOnly?
         await db.RepairJobs.AsNoTracking().ToListAsync(),
         await db.DailySpends.AsNoTracking().ToListAsync(),
         await db.BrokerCommissions.AsNoTracking().ToListAsync(),
-        await db.DebtRecoveryCases.AsNoTracking().ToListAsync(),
+        await DebtRecoveryReminderQuery.LoadCasesAsync(db, context.RequestAborted),
         await db.PaymentVouchers.AsNoTracking().ToListAsync(),
         await db.SettlementReminders.AsNoTracking().ToListAsync(),
         from,
@@ -4788,32 +4788,82 @@ backOffice.MapPut("/broker-commissions/{id:guid}", async (Guid id, BrokerCommiss
     return Results.Ok(await BrokerCommissionResponseRules.WithDealDateAsync(db, legacyUpdate, cancellationToken));
 }).RequireAuthorization("Finance");
 
-backOffice.MapGet("/debt-recoveries", async (AppDbContext db) => await db.DebtRecoveryCases.AsNoTracking().OrderBy(debt => debt.FollowUpDate).ToListAsync()).RequireAuthorization("Finance");
-backOffice.MapPost("/debt-recoveries", async (DebtRecoveryCase debt, AppDbContext db, HttpContext context) =>
+backOffice.MapGet("/debt-recoveries", async (AppDbContext db, CancellationToken cancellationToken) =>
+    await DebtRecoveryReminderQuery.LoadCasesAsync(db, cancellationToken)).RequireAuthorization("Finance");
+backOffice.MapGet("/debt-recoveries/monthly-reminders", async (string? month, AppDbContext db, HttpContext context, CancellationToken cancellationToken) =>
 {
+    if (!DebtRecoveryReminderQuery.TryParseMonth(month, out var date))
+        return Results.BadRequest(new ApiError("Month must use YYYY-MM."));
+
+    var now = DateTimeOffset.UtcNow;
+    var availability = DebtRecoveryReminderQuery.Availability(date, now);
+    var reminders = await DebtRecoveryReminderQuery.LoadAsync(db, date, now, cancellationToken);
+    context.Response.Headers.CacheControl = "no-store";
+    return Results.Ok(new { availability, reminders });
+}).RequireAuthorization("Finance");
+
+backOffice.MapPost("/debt-recoveries", async (DebtRecoveryCase debt, AppDbContext db, HttpContext context, CancellationToken cancellationToken) =>
+{
+    if (debt.PaymentRecordId.HasValue) debt = debt with { BalanceAmount = 0 };
     var validation = FinanceRules.ValidateDebtRecovery(
         debt,
-        await db.Vehicles.AsNoTracking().ToListAsync(),
-        await db.Customers.AsNoTracking().ToListAsync());
+        await db.Vehicles.AsNoTracking().Where(vehicle => vehicle.Id == debt.VehicleId).ToListAsync(cancellationToken),
+        await db.Customers.AsNoTracking().Where(customer => customer.Id == debt.CustomerId).ToListAsync(cancellationToken));
     if (!validation.IsValid) return Results.BadRequest(validation);
+    if (await DebtRecoveryReminderQuery.ValidateLinkAsync(db, debt, cancellationToken) is { } linkError)
+        return Results.BadRequest(new ValidationResult([linkError]));
+
     db.DebtRecoveryCases.Add(debt);
     ApiAudit.Add(db, context.User, "debtRecovery.created", nameof(DebtRecoveryCase), debt.Id);
-    await db.SaveChangesAsync();
-    return Results.Created($"/api/debt-recoveries/{debt.Id}", debt);
+    try
+    {
+        await db.SaveChangesAsync(cancellationToken);
+    }
+    catch (DbUpdateException exception) when (FinanceApi.IsUniqueViolation(exception, DebtRecoveryReminderQuery.ReceivableLinkIndex))
+    {
+        return Results.Conflict(new ApiError("This receivable is already linked to a debt recovery case."));
+    }
+    var saved = (await DebtRecoveryReminderQuery.LoadCasesAsync(db, cancellationToken, debt.Id)).Single();
+    return Results.Created($"/api/debt-recoveries/{debt.Id}", saved);
 }).RequireAuthorization("Finance");
-backOffice.MapPut("/debt-recoveries/{id:guid}", async (Guid id, DebtRecoveryCase debt, AppDbContext db, HttpContext context) =>
+backOffice.MapPut("/debt-recoveries/{id:guid}", async (Guid id, DebtRecoveryCase debt, bool? unlinkPaymentRecord, AppDbContext db, HttpContext context, CancellationToken cancellationToken) =>
 {
     if (id != debt.Id) return Results.BadRequest(ApiErrors.RouteIdMismatch("debt recovery"));
-    if (!await db.DebtRecoveryCases.AnyAsync(item => item.Id == id)) return Results.NotFound();
+    if (unlinkPaymentRecord == true && debt.PaymentRecordId.HasValue)
+        return Results.BadRequest(new ApiError("To remove the link, omit paymentRecordId and enter the reviewed manual balance."));
+
+    await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+    var existing = await db.DebtRecoveryCases.FromSqlInterpolated($"SELECT * FROM \"DebtRecoveryCases\" WHERE \"Id\" = {id} FOR UPDATE")
+        .SingleOrDefaultAsync(cancellationToken);
+    if (existing is null) return Results.NotFound();
+
+    var paymentRecordId = unlinkPaymentRecord == true ? null : debt.PaymentRecordId ?? existing.PaymentRecordId;
+    debt = debt with
+    {
+        PaymentRecordId = paymentRecordId,
+        BalanceAmount = paymentRecordId.HasValue ? existing.BalanceAmount : debt.BalanceAmount
+    };
     var validation = FinanceRules.ValidateDebtRecovery(
         debt,
-        await db.Vehicles.AsNoTracking().ToListAsync(),
-        await db.Customers.AsNoTracking().ToListAsync());
+        await db.Vehicles.AsNoTracking().Where(vehicle => vehicle.Id == debt.VehicleId).ToListAsync(cancellationToken),
+        await db.Customers.AsNoTracking().Where(customer => customer.Id == debt.CustomerId).ToListAsync(cancellationToken));
     if (!validation.IsValid) return Results.BadRequest(validation);
-    db.DebtRecoveryCases.Update(debt);
+    if (await DebtRecoveryReminderQuery.ValidateLinkAsync(db, debt, cancellationToken) is { } linkError)
+        return Results.BadRequest(new ValidationResult([linkError]));
+
+    db.Entry(existing).CurrentValues.SetValues(debt);
     ApiAudit.Add(db, context.User, "debtRecovery.updated", nameof(DebtRecoveryCase), debt.Id);
-    await db.SaveChangesAsync();
-    return Results.Ok(debt);
+    try
+    {
+        await db.SaveChangesAsync(cancellationToken);
+    }
+    catch (DbUpdateException exception) when (FinanceApi.IsUniqueViolation(exception, DebtRecoveryReminderQuery.ReceivableLinkIndex))
+    {
+        return Results.Conflict(new ApiError("This receivable is already linked to a debt recovery case."));
+    }
+    var saved = (await DebtRecoveryReminderQuery.LoadCasesAsync(db, cancellationToken, debt.Id)).Single();
+    await transaction.CommitAsync(cancellationToken);
+    return Results.Ok(saved);
 }).RequireAuthorization("Finance");
 
 backOffice.MapGet("/payment-vouchers", async (AppDbContext db) => await db.PaymentVouchers.AsNoTracking().OrderByDescending(voucher => voucher.IssuedDate).ToListAsync()).RequireAuthorization("Finance");
@@ -6489,7 +6539,7 @@ backOffice.MapGet("/dashboard/summary", async (AppDbContext db, AiUsageQuotaServ
         await db.BrokerCommissions.AsNoTracking().ToListAsync(),
         await db.PaymentVouchers.AsNoTracking().ToListAsync(),
         await db.DailySpends.AsNoTracking().ToListAsync(),
-        await db.DebtRecoveryCases.AsNoTracking().ToListAsync(),
+        await DebtRecoveryReminderQuery.LoadCasesAsync(db, cancellationToken),
         await db.Leads.AsNoTracking().ToListAsync(),
         today,
         analyticsPeriod.From,
@@ -6528,7 +6578,7 @@ backOffice.MapGet("/dashboard/summary", async (AppDbContext db, AiUsageQuotaServ
         context.User.IsInRole("BossAdmin")));
 }).RequireAuthorization("Dashboard");
 
-backOffice.MapGet("/dashboard/reminders", async (AppDbContext db, string? type, string? due) =>
+backOffice.MapGet("/dashboard/reminders", async (AppDbContext db, string? type, string? due, CancellationToken cancellationToken) =>
 {
     var today = BusinessClock.Today();
     if (!ReminderInbox.IsValidDueFilter(due))
@@ -6542,14 +6592,14 @@ backOffice.MapGet("/dashboard/reminders", async (AppDbContext db, string? type, 
         await db.SettlementReminders.AsNoTracking().ToListAsync(),
         await db.PaymentRecords.AsNoTracking().ToListAsync(),
         await db.DailySpends.AsNoTracking().ToListAsync(),
-        await db.DebtRecoveryCases.AsNoTracking().ToListAsync(),
+        await DebtRecoveryReminderQuery.LoadCasesAsync(db, cancellationToken),
         await db.PaymentVouchers.AsNoTracking().ToListAsync(),
         await db.Vehicles.AsNoTracking().ToListAsync(),
         today);
     return Results.Ok(ReminderInbox.Filter(reminders, type, due, today));
 }).RequireAuthorization("Dashboard");
 
-backOffice.MapGet("/priority-actions", async (AppDbContext db, HttpContext context) =>
+backOffice.MapGet("/priority-actions", async (AppDbContext db, HttpContext context, CancellationToken cancellationToken) =>
 {
     var today = BusinessClock.Today();
     return Results.Ok(PriorityActionQueue.Create(
@@ -6559,7 +6609,7 @@ backOffice.MapGet("/priority-actions", async (AppDbContext db, HttpContext conte
         await db.SettlementReminders.AsNoTracking().ToListAsync(),
         await db.PaymentRecords.AsNoTracking().ToListAsync(),
         await db.DailySpends.AsNoTracking().ToListAsync(),
-        await db.DebtRecoveryCases.AsNoTracking().ToListAsync(),
+        await DebtRecoveryReminderQuery.LoadCasesAsync(db, cancellationToken),
         await db.PaymentVouchers.AsNoTracking().ToListAsync(),
         await db.RepairJobs.AsNoTracking().ToListAsync(),
         await db.Leads.AsNoTracking().ToListAsync(),

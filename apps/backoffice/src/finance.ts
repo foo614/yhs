@@ -221,7 +221,7 @@ export function debtRecoveryCreateBlockReason(debt: DebtRecoveryCase, vehicles: 
     return "Debt recovery case must be linked to an existing customer.";
   }
 
-  if (debt.balanceAmount <= 0) {
+  if (!debt.paymentRecordId && debt.balanceAmount <= 0) {
     return "Debt recovery balance amount must be greater than zero.";
   }
 

@@ -46,9 +46,9 @@ public static class WhatsAppDueDigest
         var payments = await db.PaymentRecords.AsNoTracking()
             .Where(item => item.Status != PaymentStatus.Reconciled && item.BankFollowUpDate != null &&
                 item.BankFollowUpDate <= through).ToListAsync(ct);
-        var debts = await db.DebtRecoveryCases.AsNoTracking()
-            .Where(item => item.Status != DebtRecoveryStatus.Closed && item.BalanceAmount > 0 &&
-                item.FollowUpDate != default && item.FollowUpDate <= through).ToListAsync(ct);
+        var debts = (await DebtRecoveryReminderQuery.LoadCasesAsync(db, ct))
+            .Where(item => item.Status is (DebtRecoveryStatus.Open or DebtRecoveryStatus.FollowedUp) && item.BalanceAmount > 0 &&
+                item.FollowUpDate != default && item.FollowUpDate <= through).ToList();
         var deliveries = await db.DeliverySchedules.AsNoTracking()
             .Where(item => item.Status != DeliveryStatus.Released && item.Status != DeliveryStatus.Cancelled &&
                 item.Status != DeliveryStatus.BookingInspection && item.ScheduledDate != default &&
@@ -90,7 +90,7 @@ public static class WhatsAppDueDigest
                 item.BankFollowUpDate is { } date && Due(date)))
                 items.Add(new("BankFollowUp", payment.Id, payment.BankFollowUpDate!.Value,
                     $"{(malay ? "Susulan bank" : "Bank follow-up")} {Plate(payment.VehicleId)}"));
-            foreach (var debt in sources.Debts.Where(item => item.Status != DebtRecoveryStatus.Closed &&
+            foreach (var debt in sources.Debts.Where(item => item.Status is (DebtRecoveryStatus.Open or DebtRecoveryStatus.FollowedUp) &&
                 item.BalanceAmount > 0 && Due(item.FollowUpDate)))
                 items.Add(new("DebtFollowUp", debt.Id, debt.FollowUpDate,
                     $"{(malay ? "Susulan hutang" : "Debt follow-up")} {Plate(debt.VehicleId)}"));
@@ -229,8 +229,8 @@ public static class WhatsAppDueDigest
             item.Direction != SettlementDirection.InternalOffset && item.Deadline == default, ct);
         var missingExpense = await db.DailySpends.CountAsync(item => !item.IsPaid && item.Amount > 0 &&
             item.DueDate == default, ct);
-        var missingDebt = await db.DebtRecoveryCases.CountAsync(item => item.Status != DebtRecoveryStatus.Closed &&
-            item.BalanceAmount > 0 && item.FollowUpDate == default, ct);
+        var missingDebt = (await DebtRecoveryReminderQuery.LoadCasesAsync(db, ct)).Count(item =>
+            item.Status is (DebtRecoveryStatus.Open or DebtRecoveryStatus.FollowedUp) && item.BalanceAmount > 0 && item.FollowUpDate == default);
         var missingDelivery = await db.DeliverySchedules.CountAsync(item => item.Status != DeliveryStatus.Released &&
             item.Status != DeliveryStatus.Cancelled && item.Status != DeliveryStatus.BookingInspection &&
             item.ScheduledDate == default, ct);

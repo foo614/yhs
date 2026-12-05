@@ -47,6 +47,7 @@ public static class WhatsAppStaffWebhook
                     !Object(value, "metadata", out var metadata) || String(metadata, "phone_number_id") != options.PhoneNumberId) continue;
                 foreach (var message in Array(value, "messages"))
                 {
+                    if (String(message, "group_id") is not null) continue;
                     var recipient = Recipient(String(message, "from"));
                     var id = String(message, "id");
                     if (recipient is null || !options.Allows(recipient) || id is not { Length: > 0 and <= 512 }) continue;
@@ -58,6 +59,7 @@ public static class WhatsAppStaffWebhook
                 }
                 foreach (var status in Array(value, "statuses").Take(50))
                 {
+                    if (String(status, "recipient_type") == "group") continue;
                     var recipient = Recipient(String(status, "recipient_id"));
                     var id = String(status, "id");
                     var state = String(status, "status");

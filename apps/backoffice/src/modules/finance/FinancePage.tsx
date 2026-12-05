@@ -1,6 +1,7 @@
 import { FieldHelp, fieldTooltip } from "../shared/FieldHelp";
 import { BusinessDialog } from "../shared/BusinessDialog";
 import { dialogWidths } from "../shared/dialogSizing";
+import { DebtReceivableFields } from "./DebtReceivableFields";
 import { BankSettlementPanel } from "./BankSettlementPanel";
 import { formatDisplayDateTime } from "../../dateDisplay";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -507,7 +508,7 @@ export function FinancePage({
   onUpdateDailySpend: (spend: DailySpend) => void;
   onUpdateBrokerCommission: (commission: BrokerCommission) => void;
   onCreateDebtRecovery: (debt: DebtRecoveryCase) => void;
-  onUpdateDebtRecovery: (debt: DebtRecoveryCase) => void;
+  onUpdateDebtRecovery: (debt: DebtRecoveryCase, unlinkPaymentRecord?: boolean) => void;
   onCreatePaymentVoucher: (voucher: PaymentVoucher) => void;
   onUpdatePaymentVoucher: (voucher: PaymentVoucher) => void;
   onApprovePaymentVoucher: (voucherId: string) => Promise<void>;
@@ -2568,6 +2569,7 @@ export function FinancePage({
               id: newId(),
               vehicleId: values.vehicleId,
               customerId: values.customerId,
+              paymentRecordId: values.paymentRecordId ?? null,
               balanceAmount: Number(values.balanceAmount ?? 0),
               status: values.status,
               followUpDate: values.followUpDate,
@@ -2580,9 +2582,7 @@ export function FinancePage({
             }
             void runLegacyMutation("debtRecoveries", "debt-create", () => onCreateDebtRecovery(debt), () => setFinanceCreateOpen(null));
           }} initialValues={{ vehicleId: vehicles[0]?.id, customerId: customers[0]?.id, status: "Open", followUpDate: today() }}>
-            <Form.Item name="vehicleId" label="Car Plate / 车牌" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.plateNumber }))} /></Form.Item>
-            <Form.Item name="customerId" label="Customer / 客户" rules={[{ required: true }]}><Select options={customers.map((customer) => ({ value: customer.id, label: customerSelectLabel(customer) }))} /></Form.Item>
-            <Form.Item name="balanceAmount" label="Balance / 欠款" rules={[{ required: true }]}><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
+            <DebtReceivableFields vehicles={vehicles} customers={customers} payments={payments} debts={debtRecoveries} />
             <Form.Item name="followUpDate" label="Follow-up Date / 跟进日期" rules={[{ required: true }]}><Input placeholder="YYYY-MM-DD" /></Form.Item>
             <Form.Item name="status" label="Status / 状态"><Select options={["Open", "FollowedUp", "Closed"].map((value) => ({ value }))} /></Form.Item>
             <Form.Item name="notes" label="Notes / 备注"><Input placeholder="Balance reminder note" /></Form.Item>
@@ -2612,6 +2612,7 @@ export function FinancePage({
                 ...selectedEditDebtRecovery,
                 vehicleId: values.vehicleId,
                 customerId: values.customerId,
+                paymentRecordId: values.paymentRecordId ?? null,
                 balanceAmount: Number(values.balanceAmount ?? 0),
                 status: values.status,
                 followUpDate: values.followUpDate,
@@ -2622,13 +2623,11 @@ export function FinancePage({
                 message.warning(blockReason);
                 return;
               }
-              void runLegacyMutation("debtRecoveries", `debt-${debt.id}`, () => onUpdateDebtRecovery(debt), () => setFinanceEditorOpen(null));
+              void runLegacyMutation("debtRecoveries", `debt-${debt.id}`, () => onUpdateDebtRecovery(debt, Boolean(selectedEditDebtRecovery.paymentRecordId && !debt.paymentRecordId)), () => setFinanceEditorOpen(null));
             }}
           >
             <Form.Item name="id" label="Selected Debt Case"><Select options={debtRecoveries.map((debt) => ({ value: debt.id, label: `${plateFor(vehicles, debt.vehicleId)} / ${customerLabel(customers, debt.customerId)} / ${formatMoney(debt.balanceAmount)}` }))} onChange={selectDebtRecovery} /></Form.Item>
-            <Form.Item name="vehicleId" label="Car Plate / 车牌" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.plateNumber }))} /></Form.Item>
-            <Form.Item name="customerId" label="Customer / 客户" rules={[{ required: true }]}><Select options={customers.map((customer) => ({ value: customer.id, label: customerSelectLabel(customer) }))} /></Form.Item>
-            <Form.Item name="balanceAmount" label="Balance / 欠款" rules={[{ required: true }]}><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
+            <DebtReceivableFields vehicles={vehicles} customers={customers} payments={payments} debts={debtRecoveries} current={selectedEditDebtRecovery} />
             <Form.Item name="followUpDate" label="Follow-up Date / 跟进日期" rules={[{ required: true }]}><Input placeholder="YYYY-MM-DD" /></Form.Item>
             <Form.Item name="status" label="Status / 状态"><Select options={["Open", "FollowedUp", "Closed"].map((value) => ({ value }))} /></Form.Item>
             <Form.Item name="notes" label="Notes / 备注"><Input placeholder="Balance reminder note" /></Form.Item>
