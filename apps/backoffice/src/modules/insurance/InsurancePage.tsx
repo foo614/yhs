@@ -11,6 +11,7 @@ import { DocumentPreviewDrawer, type DocumentPreviewSource } from "../shared/Doc
 import { ResponsiveSectionTabs } from "../shared/ResponsiveSectionTabs";
 import { InsuranceCaseForm, InsuranceImport, InsuranceMoneyForm } from "./InsuranceForms";
 import { InsuranceMonthlySales } from "./InsuranceMonthlySales";
+import { InsurancePolicyReview } from "./InsurancePolicyReview";
 import "./insurance.css";
 
 export const insuranceMoney = (value: number) => `RM ${value.toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -101,7 +102,10 @@ export function InsurancePage() {
           { key: "documents", label: "Documents / 文件", children: <Space direction="vertical" size="large" className="fullWidth">
             <Typography.Text strong>Customer documents / 客户文件<FieldHelp label="Customer document guidance">Upload the policy and applicable JPJ receipt, then review the recipient and files before queuing delivery. Windscreen photos remain internal evidence.</FieldHelp></Typography.Text>
             <Space wrap>{(["Policy", "RoadTaxReceipt", "Windscreen", "PaymentEvidence", "Other"] as const).map(kind => <PreviewDocumentUpload key={kind} documentLabel={kind} buttonLabel={`Upload ${kind}`} onUpload={async (file, progress) => { progress(0); await uploadInsuranceAttachment(r.id, kind, file); progress(100); await reload(r.id); }} />)}</Space>
-            {selected.attachments.length ? selected.attachments.map(file => <div className="insuranceFile" key={file.id}><div><Typography.Text strong>{file.fileName}</Typography.Text><div className="insuranceSecondary">{file.kind} · {formatDisplayDate(file.uploadedAt)}</div></div><Button onClick={() => void previewFile(file)}>Preview / 预览</Button></div>) : <Empty description="No files uploaded / 暂无文件" />}
+            {selected.attachments.length ? selected.attachments.map(file => <div className="insuranceFile" key={file.id}><div><Typography.Text strong>{file.fileName}</Typography.Text><div className="insuranceSecondary">{file.kind} · {formatDisplayDate(file.uploadedAt)}</div></div><Space wrap>
+              {file.kind === "Policy" && <InsurancePolicyReview file={file} record={r} onPreview={() => void previewFile(file)} onEdit={draft => setCaseForm({ record: draft })} />}
+              <Button onClick={() => void previewFile(file)}>Preview / 预览</Button>
+            </Space></div>) : <Empty description="No files uploaded / 暂无文件" />}
             <Button disabled={!sendFiles.length || !r.customerPhone} onClick={() => setSendOpen(true)}>Review customer document send / 检查发送文件</Button>
             {!r.customerPhone && <Typography.Text type="secondary">Add a phone number before sending customer documents. Internal reminders remain available.</Typography.Text>}
           </Space> },

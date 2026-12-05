@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using System.Globalization;
 using System.Security.Claims;
 using System.Security.Cryptography;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using YSHeng.Api.Data;
 using YSHeng.Api.Domain;
@@ -175,6 +176,7 @@ public static class InsuranceModule
             return Results.Ok(await LoadView(db, next));
         });
         group.MapPost("/{id:guid}/attachments", UploadAsync).DisableAntiforgery();
+        group.MapPost("/{id:guid}/attachments/{attachmentId:guid}/policy-preview", ReadPolicyAsync);
         group.MapGet("/{id:guid}/attachments/{attachmentId:guid}", async (Guid id, Guid attachmentId, AppDbContext db, HttpContext context) =>
         {
             var file = await db.InsuranceAttachments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == attachmentId && x.CaseId == id);
@@ -262,6 +264,42 @@ public static class InsuranceModule
         try { await db.SaveChangesAsync(ct); } catch (DbUpdateConcurrencyException) { db.ChangeTracker.Clear(); return "Case changed. Reload before confirming funds."; }
         return null;
     }
+    private static async Task<IResult> ReadPolicyAsync(Guid id, Guid attachmentId, AppDbContext db, HttpContext context,
+        [FromServices] IOcrExtractor extractor, [FromServices] AiUsageQuotaService quota, CancellationToken ct)
+    {
+        var file = await db.InsuranceAttachments.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.CaseId == id && item.Id == attachmentId && item.Kind == "Policy", ct);
+        if (file is null) return Results.NotFound();
+        var document = new DocumentBlob { Id = file.Id, Category = FileCategory.Policy, Content = file.Content, MimeType = file.MimeType, FileName = file.FileName };
+        var reservation = await quota.ReserveOcrAsync(file.Id, StaffIdentity.CurrentUserId(context), ct);
+        if (!reservation.IsAllowed)
+            return Results.Json(new ApiError(reservation.Message ?? "OCR is unavailable."), statusCode: StatusCodes.Status429TooManyRequests);
+        OcrExtractionResult result;
+        try
+        {
+            result = await extractor.AnalyzeAsync(document, [], ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            await quota.MarkCompletedAsync(reservation.UsageRecordId!.Value, false, CancellationToken.None);
+            throw;
+        }
+        catch (Exception)
+        {
+            await quota.MarkCompletedAsync(reservation.UsageRecordId!.Value, false, ct);
+            return Results.UnprocessableEntity(new ApiError("Unable to read this policy. Open the original or try again."));
+        }
+        await quota.MarkCompletedAsync(reservation.UsageRecordId!.Value, true, ct);
+        ApiAudit.Add(db, context.User, "insurance.policyPreviewed", nameof(InsuranceAttachment), file.Id);
+        await db.SaveChangesAsync(ct);
+        context.Response.Headers.CacheControl = "no-store";
+        var preview = result.Fields.Where(field => field.Key is "plateNumber" or "insurerName" or "policyNumber" or
+            "certificateNumber" or "coverNoteNumber" or "coverStartDate" or "coverEndDate" or "sumInsured" or
+            "vehicleValueEstimate" or "basicPremium" or "grossPremium" or "taxAmount" or "premium")
+            .ToDictionary(field => field.Key, field => field.Value);
+        return Results.Ok(new { fields = preview, result.Warnings });
+    }
+
     private static async Task<IResult> UploadAsync(Guid id, HttpRequest request, AppDbContext db, HttpContext context)
     {
         if (!await db.InsuranceCases.AnyAsync(x => x.Id == id)) return Results.NotFound();

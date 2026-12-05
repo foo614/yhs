@@ -4,7 +4,7 @@ import { BusinessDialog } from "./BusinessDialog";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DeleteOutlined, PlusOutlined, UploadOutlined } from "@ant-design/icons";
 import type { ProColumns } from "@ant-design/pro-components";
-import { Alert, Button, Collapse, Form, Input, InputNumber, Progress, Select, Space, Tag, Typography, Upload, message } from "antd";
+import { Alert, Button, Collapse, Descriptions, Form, Input, InputNumber, Progress, Select, Space, Tag, Typography, Upload, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import type { UploadProps } from "antd";
 type UploadRequestOption = Parameters<NonNullable<UploadProps["customRequest"]>>[0];
@@ -186,6 +186,7 @@ export function OcrUploadReview({
   commitAfterApply = false,
   reviewPresentation = "drawer",
   fields,
+  referenceFields = [],
   existingValues,
   uploadOwner,
   onUploaded,
@@ -203,6 +204,7 @@ export function OcrUploadReview({
   commitAfterApply?: boolean;
   reviewPresentation?: "drawer" | "inline";
   fields: OcrFieldConfig[];
+  referenceFields?: { name: string; label: string }[];
   existingValues?: OcrReviewValues;
   uploadOwner?: DocumentUploadOwner;
   onUploaded?: () => void;
@@ -283,6 +285,10 @@ export function OcrUploadReview({
   const canApplyReview = !failureMessage && Boolean(job?.result) && !hasMissingLineItemAmounts && lineItemsMatchDeclaredAmount;
   const reviewConflicts = job ? ocrFieldConflicts(fields, existingValues, initialValuesFromJob(job, fields)) : [];
   const reviewFieldGroups = groupOcrFields(fields);
+  const references = referenceFields.flatMap(({ name, label }) => {
+    const value = job?.result?.fields[name]?.trim();
+    return value ? [{ key: name, label, children: value }] : [];
+  });
   const previewDocumentId = uploadedDocumentId ?? job?.documentId;
 
   async function handleUpload(option: UploadRequestOption) {
@@ -636,6 +642,8 @@ export function OcrUploadReview({
               </Form.Item>
             ) : null}
           </Form> : null}
+          {normalReview && references.length > 0 && <Descriptions size="small" bordered column={{ xs: 1, sm: 2 }}
+            title="Figures from the letter / 银行文件参考资料" items={references} />}
           {normalReview ? <Collapse
             size="small"
             items={[{
