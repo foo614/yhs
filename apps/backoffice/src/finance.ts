@@ -54,6 +54,25 @@ export function collectionCreateBlockReason(payment: PaymentRecord, input: Colle
   return undefined;
 }
 
+export function isDebtRecoveryReceivable(payment: PaymentRecord, { vehicleId, customerId }: Pick<DebtRecoveryCase, "vehicleId" | "customerId">) {
+  const { invoice } = payment;
+  return payment.financeWorkflowVersion === 2 && Boolean(invoice && invoice.paymentRecordId === payment.id &&
+    payment.vehicleId === vehicleId && payment.customerId === customerId &&
+    invoice.vehicleId === vehicleId && invoice.customerId === customerId &&
+    invoice.amount === payment.nettPrice && invoice.amount > 0 && Date.parse(invoice.createdAt) <= Date.now());
+}
+
+export function paymentForDebtRecovery(debt: DebtRecoveryCase, payments: ReadonlyMap<string, PaymentRecord>) {
+  const payment = debt.paymentRecordId ? payments.get(debt.paymentRecordId) : undefined;
+  return payment && isDebtRecoveryReceivable(payment, debt) ? payment : undefined;
+}
+
+export function canAddDebtRecoveryPayment(debt: DebtRecoveryCase, payment: PaymentRecord) {
+  return debt.status !== "Closed" && debt.balanceAmount > 0 &&
+    (payment.receivableStatus === "ReadyToCollect" || payment.receivableStatus === "PartiallyPaid") &&
+    (payment.availableToAllocate ?? 0) > 0;
+}
+
 export function receivableStatusLabel(status: ReceivableStatus | undefined) {
   return ({ Draft: "Draft", WaitingForApproval: "Price approval needed", ReadyToCollect: "Ready to collect", PartiallyPaid: "Partially paid", Paid: "Paid", AttentionNeeded: "Needs attention" } satisfies Record<ReceivableStatus, string>)[status ?? "Draft"];
 }

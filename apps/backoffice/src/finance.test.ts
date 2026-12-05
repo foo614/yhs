@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { brokerCommissionCreateBlockReason, calculateFinanceNettPrice, canCorrectReconciledPayment, canReconcilePayment, canReopenPaidDailySpend, canReopenPaidSettlement, collectionCreateBlockReason, dailySpendCreateBlockReason, debtRecoveryCreateBlockReason, financeDocumentCategories, financeSaleBlockReason, financeSaleNeedsApproval, isFinanceV2, paymentCreateBlockReason, paymentReconcileBlockReason, paymentVoucherCreateBlockReason, receivableStatusLabel, settlementCreateBlockReason } from "./finance";
+import { brokerCommissionCreateBlockReason, calculateFinanceNettPrice, canAddDebtRecoveryPayment, canCorrectReconciledPayment, canReconcilePayment, canReopenPaidDailySpend, canReopenPaidSettlement, collectionCreateBlockReason, dailySpendCreateBlockReason, debtRecoveryCreateBlockReason, financeDocumentCategories, financeSaleBlockReason, financeSaleNeedsApproval, isFinanceV2, paymentCreateBlockReason, paymentForDebtRecovery, paymentReconcileBlockReason, paymentVoucherCreateBlockReason, receivableStatusLabel, settlementCreateBlockReason } from "./finance";
 import type { BrokerCommission, Customer, DailySpend, DebtRecoveryCase, Owner, PaymentRecord, PaymentVoucher, SettlementReminder, VehicleLookup } from "./api";
 
 const basePayment: PaymentRecord = {
@@ -103,6 +103,32 @@ describe("finance workflow helpers", () => {
     expect(collectionCreateBlockReason(payment, { ...input, amount: 40000.01 })).toContain("cannot exceed the available balance");
     expect(collectionCreateBlockReason(payment, { ...input, reference: " " })).toBe("Enter a traceable payment reference.");
     expect(collectionCreateBlockReason(payment, { ...input, method: "BankDisbursement", financingStatus: "Disbursed" })).toBe("New bank financing must start as Pending.");
+  });
+
+  it("only uses the explicitly linked eligible invoice for debt payment entry", () => {
+    const debt = { ...baseDebtRecovery, paymentRecordId: basePayment.id };
+    const invoice = {
+      id: "invoice-1", invoiceNumber: "INV-1", invoiceDate: "2026-05-30",
+      paymentRecordId: basePayment.id, vehicleId: debt.vehicleId, customerId: debt.customerId,
+      amount: basePayment.nettPrice, salesPrice: basePayment.nettPrice, interestAdditionalCharges: 0,
+      ncdAmount: 0, windscreenCharges: 0, contentMimeType: "application/pdf", createdBy: "finance-1", createdAt: basePayment.createdAt
+    };
+    const payment: PaymentRecord = {
+      ...basePayment, invoice, customerId: debt.customerId, financeWorkflowVersion: 2,
+      availableToAllocate: 700, receivableStatus: "PartiallyPaid"
+    };
+    const payments = new Map([[payment.id, payment]]);
+    expect(paymentForDebtRecovery(debt, payments)).toBe(payment);
+    expect(paymentForDebtRecovery(baseDebtRecovery, payments)).toBeUndefined();
+    expect(paymentForDebtRecovery({ ...debt, customerId: "different-buyer" }, payments)).toBeUndefined();
+    expect(paymentForDebtRecovery(debt, new Map([[payment.id, { ...payment, financeWorkflowVersion: 3 }]]))).toBeUndefined();
+    for (const badInvoice of [{ ...invoice, amount: invoice.amount - 1 }, { ...invoice, createdAt: "2999-01-01T00:00:00Z" }]) {
+      expect(paymentForDebtRecovery(debt, new Map([[payment.id, { ...payment, invoice: badInvoice }]]))).toBeUndefined();
+    }
+    expect(canAddDebtRecoveryPayment(debt, payment)).toBe(true);
+    expect(canAddDebtRecoveryPayment({ ...debt, status: "Closed" }, payment)).toBe(false);
+    expect(canAddDebtRecoveryPayment({ ...debt, balanceAmount: 0 }, payment)).toBe(false);
+    expect(canAddDebtRecoveryPayment(debt, { ...payment, availableToAllocate: 0 })).toBe(false);
   });
 
   it("allows reconciliation only when receipt and invoice references are present", () => {
