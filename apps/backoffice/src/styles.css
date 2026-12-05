@@ -2767,6 +2767,7 @@ button .navActionBadge .navActionBadgeUrgent {
 }
 
 .leaveDatePanel {
+  container: leave-period / inline-size;
   display: grid;
   gap: 10px;
   padding: 14px;
@@ -2782,7 +2783,34 @@ button .navActionBadge .navActionBadgeUrgent {
 }
 
 .leaveDateGrid {
-  grid-template-columns: repeat(4, minmax(150px, 1fr));
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+
+.leaveDateGrid > .ant-form-item {
+  min-width: 0;
+}
+
+.leaveDateGrid .ant-form-item-label,
+.leaveDateGrid .ant-form-item-label > label {
+  white-space: normal;
+}
+
+.leaveDateGrid .ant-form-item-label > label {
+  height: auto;
+  word-break: keep-all;
+}
+
+@container leave-period (min-width: 24rem) {
+  .leaveDateGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container leave-period (min-width: 46rem) {
+  .leaveDateGrid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .leaveDetailsGrid {
@@ -4737,7 +4765,6 @@ button .navActionBadge .navActionBadgeUrgent {
   }
 
   .leaveIdentityGrid,
-  .leaveDateGrid,
   .leaveDetailsGrid {
     grid-template-columns: minmax(0, 1fr);
   }

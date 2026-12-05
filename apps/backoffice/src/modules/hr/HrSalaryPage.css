@@ -50,6 +50,31 @@
   gap: 8px;
   padding-block: 4px;
 }
+
+.hrPayslipPeriodBar,
+.hrPayslipMonthGroup,
+.hrPayslipPeriodActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.hrPayslipMonthGroup {
+  flex: 1 1 auto;
+}
+
+.hrPayslipPeriodSelect {
+  width: 260px;
+  max-width: 100%;
+}
+
+.hrPayslipPeriodActions {
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}
+
 .hrStaffNameAction.ant-btn {
   padding-inline: 0;
   height: auto;
@@ -63,6 +88,30 @@
   .hrEntryListCard > .ant-pro-card-header { flex-wrap: wrap; gap: 10px; }
   .hrEntryListCard .ant-pro-card-extra { margin-inline-start: auto; }
   .hrEntryActions { justify-content: flex-start; }
+
+  .hrPayslipMonthGroup,
+  .hrPayslipPeriodActions {
+    width: 100%;
+  }
+
+  .hrPayslipMonthGroup > .ant-typography {
+    flex-basis: 100%;
+  }
+
+  .hrPayslipPeriodActions {
+    justify-content: flex-start;
+    margin-inline-start: 0;
+  }
+
+  .hrPayslipPeriodBar :is(.ant-btn, .ant-select) {
+    min-height: 44px;
+  }
+
+  .hrPayslipPeriodBar .ant-btn {
+    height: auto;
+    max-width: 100%;
+    white-space: normal;
+  }
 }
 
 .attendanceQrInstructions {

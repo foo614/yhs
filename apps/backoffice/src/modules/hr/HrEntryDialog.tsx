@@ -1,4 +1,4 @@
-import { Alert, Button, Form, Space, type FormProps } from "antd";
+import { Alert, Button, Form, Space, type FormProps, type ModalProps } from "antd";
 import { useRef, useState, type ReactNode } from "react";
 import { humanizeApiError } from "../../api";
 import { BusinessDialog } from "../shared/BusinessDialog";
@@ -8,16 +8,17 @@ type Props = Pick<FormProps, "form" | "initialValues" | "className"> & {
   onFinish: NonNullable<FormProps["onFinish"]>;
   name: string;
   title: string;
+  width?: ModalProps["width"];
   submitLabel: string;
   submitDisabled?: boolean;
   onClose: () => void;
 };
 
-export function HrEntryDialog({ name, title, submitLabel, submitDisabled, onClose, onFinish, ...formProps }: Props) {
+export function HrEntryDialog({ name, title, width, submitLabel, submitDisabled, onClose, onFinish, ...formProps }: Props) {
   const submitting = useRef(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  return <BusinessDialog open title={title} closable={!saving} keyboard={!saving}
+  return <BusinessDialog open title={title} width={width} closable={!saving} keyboard={!saving}
     onClose={() => { if (!submitting.current) onClose(); }}
     footer={<Space wrap>
       <Button disabled={saving} onClick={onClose}>Cancel / 取消</Button>
