@@ -517,11 +517,11 @@ test("Boss Admin can classify a historical paid voucher without changing its pay
   const dialog = page.getByRole("dialog", { name: "Classify voucher payment / 分类凭证付款" });
   await dialog.getByRole("combobox", { name: "Payment for / 付款用途分类" }).click();
   await page.locator(".ant-select-item-option:visible").filter({ hasText: "Other vehicle expense / 其他车辆费用" }).click();
-  await dialog.getByRole("textbox", { name: "Classification reason / 分类原因" }).fill("Workshop receipt matched to a separate repair.");
+  await dialog.getByRole("textbox", { name: "Classification reason / 分类原因" }).fill("WORKSHOP RECEIPT MATCHED TO A SEPARATE REPAIR.");
   await dialog.getByRole("button", { name: "Save classification / 保存分类" }).click();
   await expect(dialog).toBeHidden();
   await expect(classify).toHaveCount(0);
   await expect(row).toContainText("Paid");
   await expect(row).toContainText("300.00");
-  expect(writes).toEqual([{ paysVehicleSeller: false, reason: "Workshop receipt matched to a separate repair." }]);
+  expect(writes).toEqual([{ paysVehicleSeller: false, reason: "WORKSHOP RECEIPT MATCHED TO A SEPARATE REPAIR." }]);
 });
