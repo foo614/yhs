@@ -288,12 +288,12 @@ describe("management dashboard", () => {
     expect(markup).toContain("Management snapshot / 管理概览");
     expect(markup).not.toContain("Business health and decisions at a glance");
     expect(markup).not.toContain("Management dashboard / 管理看板");
-    expect(markup.indexOf("Act now / 立即处理")).toBeLessThan(markup.indexOf("Management snapshot / 管理概览"));
-    expect(markup).toContain("Act now / 立即处理");
+    expect(markup.indexOf("Priority actions / 优先处理事项")).toBeLessThan(markup.indexOf("Management snapshot / 管理概览"));
+    expect(markup).toContain("Priority actions / 优先处理事项");
     expect(markup).toContain("Department action / 部门行动");
     expect(markup).toContain("1-1 of 1 / 共 1 条");
-    expect(markup).toContain("All reminders / 全部提醒");
-    expect(markup).toContain("Current reminders at the Actions update above.");
+    expect(markup).toContain("All workflow reminders / 全部流程提醒");
+    expect(markup).toContain("See all dates for workflow reminders.");
     expect(markup).toContain("AI document processing / AI 文件处理");
     expect(markup).toContain("Fields unchanged after review / 复核未改字段");
     expect(markup).toContain("Staff-reviewed field outcomes / 员工复核结果");

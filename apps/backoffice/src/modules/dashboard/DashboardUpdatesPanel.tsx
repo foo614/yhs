@@ -62,6 +62,7 @@ export function DashboardUpdatesPanel({ roles, onNavigate }: { roles: string[]; 
 
   const news = data?.news ?? [];
   const reminders = data?.reminders ?? [];
+  const followUpsTitle = roles.includes("BossAdmin") ? "Team follow-ups / 团队跟进" : "My follow-ups / 我的跟进";
   const hasNews = news.length > 0;
   const hasReminders = reminders.length > 0;
   const currentReminderPage = Math.min(reminderPage, Math.max(1, Math.ceil(reminders.length / pageSize)));
@@ -101,25 +102,25 @@ export function DashboardUpdatesPanel({ roles, onNavigate }: { roles: string[]; 
       {renderActions(item)}
     </div>
   </List.Item>;
-  return <ProCard title="Updates / 工作动态" className="dashboardUpdates" extra={<Button loading={loading} onClick={() => void refresh()}>Refresh / 刷新</Button>} style={{ marginBottom: 16 }}>
-    {error ? <Alert type="error" showIcon title="Updates unavailable / 暂时无法读取" description={error} /> : <Spin spinning={loading}>
+  return <ProCard title="Follow-ups & activity / 跟进事项与业务动态" className="dashboardUpdates" extra={<Button loading={loading} onClick={() => void refresh()}>Refresh / 刷新</Button>} style={{ marginBottom: 16 }}>
+    {error ? <Alert type="error" showIcon title="Follow-ups and activity unavailable / 暂时无法读取跟进事项与业务动态" description={error} /> : <Spin spinning={loading}>
       <div className={`dashboardUpdatesColumns${hasNews && hasReminders ? " dashboardUpdatesColumnsSplit" : ""}`}>
-        <section className="dashboardPending" aria-label={roles.includes("BossAdmin") ? "Pending work / 待办事项" : "My reminders / 我的待办"}>
-          <Typography.Title level={5}>{roles.includes("BossAdmin") ? "Pending work / 待办事项" : "My reminders / 我的待办"}</Typography.Title>
+        <section className="dashboardPending" aria-labelledby="dashboard-follow-ups-title">
+          <Typography.Title id="dashboard-follow-ups-title" level={5}>{followUpsTitle}</Typography.Title>
           <div className="dashboardUpdatesList">
             {hasReminders && <div className="dashboardPendingColumns" aria-hidden="true"><span>Plate / Entity<br />车牌 / 项目</span><span>Module / Status<br />模块 / 状态</span><span>Waiting / Date<br />等待时长 / 日期</span><span>Handler<br />处理人</span><span>Action<br />操作</span></div>}
             <List
               dataSource={reminders.slice((currentReminderPage - 1) * pageSize, currentReminderPage * pageSize)}
               renderItem={renderPending}
-              locale={{ emptyText: <Typography.Text type="secondary">No pending work / 暂无待办</Typography.Text> }}
+              locale={{ emptyText: <Typography.Text type="secondary">No open follow-ups / 暂无待跟进事项</Typography.Text> }}
             />
           </div>
           {hasReminders && <Pagination size="small" current={currentReminderPage} onChange={setReminderPage} pageSize={pageSize} total={reminders.length} showSizeChanger={false} />}
         </section>
-        <section className="dashboardNews" aria-label="Company news / 公司动态">
-          <div className="dashboardNewsHeading"><Typography.Title level={5}>Company news / 公司动态</Typography.Title>
-            <Typography.Text type="secondary">Recent 30 days · latest 60 updates / 近30天，最新60项</Typography.Text></div>
-          <div className="dashboardUpdatesList" ref={newsList} role="group" aria-label="News items / 动态列表" tabIndex={hasNews ? 0 : undefined}>
+        <section className="dashboardNews" aria-labelledby="dashboard-activity-title">
+          <div className="dashboardNewsHeading"><Typography.Title id="dashboard-activity-title" level={5}>Recent business activity / 近期业务动态</Typography.Title>
+            <Typography.Text type="secondary">Up to 60 recent updates / 最多显示近期60项动态</Typography.Text></div>
+          <div className="dashboardUpdatesList" ref={newsList} role="group" aria-label="Activity list / 动态列表" tabIndex={hasNews ? 0 : undefined}>
             {hasNews ? [...newsGroups].map(([date, items]) => <div className="dashboardNewsGroup" key={date}>
               <div className="dashboardNewsDate"><CalendarOutlined aria-hidden="true" /><time dateTime={date || undefined}>{date ? formatDisplayDate(date) : "Date not recorded / 未记录日期"}</time></div>
               <List dataSource={items} renderItem={item => <List.Item key={item.id}>
@@ -138,7 +139,7 @@ export function DashboardUpdatesPanel({ roles, onNavigate }: { roles: string[]; 
                   {renderActions(item)}
                 </article>
               </List.Item>} />
-            </div>) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No news / 暂无动态" style={{ marginBlock: 8 }} styles={{ image: { height: 32, marginBottom: 4 } }} />}
+            </div>) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No recent activity / 暂无近期动态" style={{ marginBlock: 8 }} styles={{ image: { height: 32, marginBottom: 4 } }} />}
           </div>
           {hasNews && <Pagination size="small" current={currentNewsPage} onChange={page => {
             if (newsList.current) newsList.current.scrollTop = 0;

@@ -78,15 +78,15 @@ const dashboardGuide: ModuleGuideDefinition = {
     },
     {
       key: "priority-actions",
-      label: "Act now / 立即处理",
+      label: "Priority actions / 优先处理事项",
       kind: "section",
       audience: "Admin",
       purpose: "Work through overdue, due-today, and due-soon operational reminders alongside department actions.",
-      actions: ["Process overdue items first.", "Process due-today items next.", "Review Daily Spend items due soon and department actions.", "Use Open action to enter the owning workflow.", "Use All reminders to review the complete reminder inbox."],
+      actions: ["Check the oldest items first.", "Review items dated today and Daily Spend items due soon.", "Use Open action to enter the owning workflow.", "Use All workflow reminders to review the complete reminder inbox."],
       requiredItems: ["Responsible source record and accountable owner"],
       completeWhen: "The source record is updated and no longer meets the reminder rule.",
       handoff: "Loans, Delivery, Finance Payments, Settlements, Daily Spend, Debt, Vouchers, or HR.",
-      warnings: ["Opening a reminder does not complete it; these are derived indicators."]
+      warnings: ["A department action may show the date it was opened or requested.", "Update the source record to clear its reminder."]
     },
     {
       key: "executive-intelligence",

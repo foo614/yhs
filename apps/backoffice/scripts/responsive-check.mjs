@@ -633,11 +633,11 @@ async function verifyDashboardActionIdentity() {
   if (await filters.isVisible()) await filters.click();
   await queue.getByRole("button", { name: "Loans: 2 actions", exact: true }).click();
   await expect(queue.getByRole("status").filter({ hasText: "Showing 2 of 6" })).toBeVisible();
-  await queue.getByRole("combobox", { name: "Act now due", exact: true }).press("ArrowDown");
+  await queue.getByRole("combobox", { name: "Priority action date", exact: true }).press("ArrowDown");
   await page.getByTitle("Today / 今日", { exact: true }).click();
   await expect(queue.getByRole("status").filter({ hasText: "Showing 0 of 6" })).toBeVisible();
   await expect(queue.getByText("No actions match these filters. Reset filters to see the full queue.", { exact: true }).filter({ visible: true })).toBeVisible();
-  await expect(queue.getByText("6 actions due now", { exact: true })).toBeVisible();
+  await expect(queue.getByText("6 need attention / 6 项需处理", { exact: true })).toBeVisible();
   await queue.getByRole("button", { name: "Delivery: 2 actions", exact: true }).click();
   await expect(queue.getByRole("button", { name: "Delivery: 2 actions", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(queue.getByRole("button", { name: "Loans: 2 actions", exact: true })).toHaveAttribute("aria-pressed", "false");
@@ -676,7 +676,7 @@ async function verifyDashboardActionIdentity() {
 
 async function verifyDashboardPendingWork() {
   const pendingWork = page.locator(".dashboardPending");
-  const news = page.getByRole("region", { name: "Company news / 公司动态" });
+  const news = page.getByRole("region", { name: "Recent business activity / 近期业务动态" });
   await expect(pendingWork.locator(".ant-list-item")).toHaveCount(5);
   await expect(news.locator("article")).toHaveCount(5);
   if (visualEvidence) await page.locator(".dashboardUpdates").screenshot({ path: `${output}/updates-${width}.png` });
@@ -715,11 +715,11 @@ async function verifyDashboardPendingWork() {
     try {
       fixtures["/api/dashboard/updates"] = { news: updates.news, reminders: [] };
       await refresh.click();
-      await expect(pendingWork).toContainText("No pending work");
+      await expect(pendingWork).toContainText("No open follow-ups");
       await expect(news.locator("article")).toHaveCount(5);
       fixtures["/api/dashboard/updates"] = { news: [], reminders: updates.reminders };
       await refresh.click();
-      await expect(news).toContainText("No news");
+      await expect(news).toContainText("No recent activity");
       await expect(pendingWork.locator(".ant-list-item")).toHaveCount(5);
     } finally {
       fixtures["/api/dashboard/updates"] = updates;
@@ -1415,18 +1415,8 @@ try {
         if (route === "dashboard") {
           await verifyDashboardActionIdentity();
           await verifyDashboardClarity();
-          await page.getByRole("button", { name: "Toyota Corolla Cross Hybrid Premium", exact: true }).click();
-          const reelDetails = page.getByRole("dialog", { name: "Toyota Corolla Cross Hybrid Premium" });
-          await expect(reelDetails).toContainText("24,380 lifetime plays");
-          await expect(reelDetails).toContainText("Play count unavailable");
-          await expect(reelDetails).toContainText("Meta authorization failed");
-          await inspect("dashboard-reel-details", width);
-          await closeOverlay();
-          await page.getByRole("button", { name: "Map Facebook Reel / 关联短视频", exact: true }).click();
-          const reelMapping = page.getByRole("dialog", { name: "Map Facebook Reel / 关联短视频" });
-          await expect(reelMapping.getByRole("button", { name: "Save mapping" })).toBeEnabled();
-          await inspect("dashboard-reel-mapping", width);
-          await reelMapping.getByRole("button", { name: "Cancel" }).click();
+          await expect(page.getByText("Facebook Reel rankings / 短视频排名", { exact: true })).toHaveCount(0);
+          await expect(page.getByRole("button", { name: "Map Facebook Reel / 关联短视频" })).toHaveCount(0);
           const snapshotActions = page.locator(".dashboardSnapshotActions");
           const refreshBox = await snapshotActions.getByRole("button", { name: "Refresh summary", exact: true }).boundingBox();
           const actionsBox = await snapshotActions.boundingBox();
@@ -1506,6 +1496,13 @@ try {
           }
           await closeOverlay();
         }
+        if (route === "vehicles") {
+          await page.getByRole("button", { name: vehicle.plateNumber, exact: true }).filter({ visible: true }).first().click();
+          const dialog = page.getByRole("dialog", { name: /Vehicle Details/ });
+          await expect(dialog.getByRole("tab", { name: "Overview", exact: true })).toHaveAttribute("aria-selected", "true");
+          await dialog.getByRole("tab", { name: "Documents & photos" }).click();
+          await closeOverlay();
+        }
         const details = page.getByRole("button", { name: route === "delivery" ? "Continue" : "Details", exact: true }).filter({ visible: true }).first();
         if (await details.isVisible().catch(() => false)) {
           await details.click();
@@ -1515,6 +1512,7 @@ try {
           await detailSurface.waitFor({ timeout: 5000 });
           await inspect(`${route}-details`, width);
           if (route === "vehicles") {
+            await expect(detailSurface.getByRole("tab", { name: "Overview", exact: true })).toHaveAttribute("aria-selected", "true");
             await page.getByText("Documents & photos", { exact: true }).filter({ visible: true }).first().click();
             await page.getByText("Vehicle / 车辆", { exact: true }).filter({ visible: true }).first().click();
             await page.getByText("Saved to this vehicle / 保存至此车辆", { exact: true }).waitFor();

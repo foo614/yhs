@@ -1968,7 +1968,7 @@ export function VehiclePage({
       title: "Plate & intake / 车牌与入库日期", dataIndex: "plateNumber", width: 240,
       sorter: (a, b) => -compareVehicleIntakeDates(a.intakeDate, b.intakeDate, a.intakeAt, b.intakeAt), defaultSortOrder: "descend",
       render: (_, row) => <Space direction="vertical" size={0}>
-        <Button type="link" onClick={(event) => { event.stopPropagation(); openVehicleDetails(row.id); setVehicleDetailTab("documents"); }}>{row.plateNumber}</Button>
+        <Button type="link" onClick={(event) => { event.stopPropagation(); openVehicleDetails(row.id); }}>{row.plateNumber}</Button>
         <Typography.Text type="secondary">{formatVehicleIntakeTimestamp(row.intakeAt, row.intakeDate)}</Typography.Text>
       </Space>
     },
@@ -2551,7 +2551,7 @@ export function VehiclePage({
               <div className="mobileRecordHeader">
                 <div>
                   <Typography.Text className="mobileRecordEyebrow">Plate & intake / 车牌与入库日期</Typography.Text>
-                  <Button type="link" onClick={() => { openVehicleDetails(vehicle.id); setVehicleDetailTab("documents"); }}>{vehicle.plateNumber}</Button>
+                  <Button type="link" onClick={() => openVehicleDetails(vehicle.id)}>{vehicle.plateNumber}</Button>
                   <Typography.Paragraph type="secondary">{formatVehicleIntakeTimestamp(vehicle.intakeAt, vehicle.intakeDate)}</Typography.Paragraph>
                 </div>
                 <Tag color={vehicleStatusColor[vehicle.status]}>{vehicleStatusLabel[vehicle.status]}</Tag>
