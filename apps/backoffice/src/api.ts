@@ -4404,14 +4404,26 @@ function vehicleLookupFromVehicle(vehicle: Vehicle): VehicleLookup {
 export type HrCheckOutInput = { confirmEarly?: boolean; reason?: string };
 export type HrCheckOutPreview = { attendanceId: string; isEarly: boolean; scheduledEndAt?: string };
 export type HrWorkSchedule = { id: string; staffUserId: string; attendanceDate: string; startAt: string; endAt: string };
+export type HrWorkScheduleGenerationRequest = { startDate: string; endDate: string };
+export type HrWorkScheduleSwapRequest = { firstStaffUserId: string; firstAttendanceDate: string; secondStaffUserId: string; secondAttendanceDate: string };
 export type HrCorrectionRequest = { attendanceRecordId?: string; staffUserId: string; attendanceDate: string; checkInAt: string; checkOutAt?: string; reason: string };
 export type HrAttendanceCorrection = HrCorrectionRequest & { id: string; originalCheckInAt?: string; originalCheckOutAt?: string; status: "Pending" | "Approved" | "Rejected"; requestedBy: string; requestedAt: string; decidedBy?: string; decisionNotes?: string };
-export type HrAttendanceNotificationItem = { id: string; type: HrAttendanceReminderType; attendanceCorrectionId?: string; message: string; createdAt: string; readAt?: string };
+export type HrAttendanceNotificationItem = { id: string; type: HrAttendanceReminderType | "BrokerShiftSwap"; attendanceCorrectionId?: string; message: string; createdAt: string; readAt?: string };
 export type HrStatutoryInput = { version: number; employeeEpf: number; employerEpf: number; employeeSocso: number; employerSocso: number; employeeEis: number; employerEis: number; pcb: number; reference: string };
 export type HrPayrollAction = "Submit" | "FinanceApprove" | "BossApprove" | "Return";
 export const getHrCheckOutPreview = () => request<HrCheckOutPreview>("/api/hr/attendance/check-out-preview");
 export const getHrWorkSchedules = () => request<HrWorkSchedule[]>("/api/hr/work-schedules");
 export const saveHrWorkSchedule = (input: Omit<HrWorkSchedule, "id">) => request<HrWorkSchedule>("/api/hr/work-schedules", { method: "PUT", body: JSON.stringify(input) });
+export const generateHrWorkSchedules = (input: HrWorkScheduleGenerationRequest) => request<{ created: number; skipped: number; staffCount: number; uncoveredDates: string[] }>("/api/hr/work-schedules/generate", { method: "POST", body: JSON.stringify(input) });
+export type HrBrokerSwapChoice = { shiftId: string; staffName: string; startAt: string };
+export type HrBrokerSwapItem = { id: string; peerName: string; ownStartAt: string; peerStartAt: string; incoming: boolean; status: "Pending" | "Accepted" | "Declined" };
+export const getHrBrokerShiftSwaps = () => request<HrBrokerSwapItem[]>("/api/hr/work-schedules/swaps");
+export const getHrBrokerShiftSwapOptions = (shiftId: string) => request<HrBrokerSwapChoice[]>(`/api/hr/work-schedules/swaps/options/${shiftId}`);
+export const requestHrBrokerShiftSwap = (ownShiftId: string, peerShiftId: string) =>
+  request<void>("/api/hr/work-schedules/swaps", { method: "POST", body: JSON.stringify({ ownShiftId, peerShiftId }) });
+export const decideHrBrokerShiftSwap = (id: string, accept: boolean) =>
+  request<void>(`/api/hr/work-schedules/swaps/${id}/${accept}`, { method: "PUT" });
+export const swapHrWorkSchedules = (input: HrWorkScheduleSwapRequest) => request<HrWorkSchedule[]>("/api/hr/work-schedules/swap", { method: "POST", body: JSON.stringify(input) });
 export const getHrAttendanceCorrections = () => request<HrAttendanceCorrection[]>("/api/hr/attendance-corrections");
 export const createHrAttendanceCorrection = (input: HrCorrectionRequest) => request<HrAttendanceCorrection>("/api/hr/attendance-corrections", { method: "POST", body: JSON.stringify(input) });
 export const decideHrAttendanceCorrection = (id: string, approve: boolean, notes?: string) => request<HrAttendanceCorrection>(`/api/hr/attendance-corrections/${id}/decision`, { method: "PUT", body: JSON.stringify({ approve, notes }) });

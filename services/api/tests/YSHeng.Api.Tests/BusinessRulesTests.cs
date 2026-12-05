@@ -21,6 +21,39 @@ namespace YSHeng.Api.Tests;
 
 public sealed class BusinessRulesTests
 {
+    [Theory]
+    [InlineData(8, 21)]
+    [InlineData(12, 24)]
+    public void HrRoster_FillsCoverageAndDistributesWeeklyTargets(int staffCount, int perWeek)
+    {
+        var monday = new DateOnly(2026, 11, 23);
+        var staff = Enumerable.Range(1, staffCount).Select(item => $"broker-{item:D2}").ToArray();
+        var result = HrRosterRules.Generate(monday, monday.AddDays(13), staff,
+            new HashSet<(string, DateOnly)>(), (_, _) => true);
+
+        Assert.Empty(result.UncoveredDates);
+        Assert.Equal(perWeek * 2, result.Generated.Count);
+        Assert.All(result.Generated.GroupBy(item => item.Date), day => Assert.True(day.Count() >= 3));
+        Assert.All(result.Generated.GroupBy(item => (item.StaffId, Week: HrRosterRules.WeekStart(item.Date))),
+            week => Assert.InRange(week.Count(), 2, 3));
+        Assert.All(staff, id => Assert.InRange(result.Generated.Count(item => item.StaffId == id),
+            perWeek == 21 ? 5 : 4, perWeek == 21 ? 6 : 4));
+        Assert.Equal(result.Generated.Count, result.Generated.Distinct().Count());
+    }
+
+    [Fact]
+    public void HrRoster_PreservesCurrentShiftsAndReportsUncoveredDates()
+    {
+        var monday = new DateOnly(2026, 11, 23);
+        var result = HrRosterRules.Generate(monday, monday.AddDays(1), ["a", "b", "c"],
+            new HashSet<(string, DateOnly)> { ("a", monday) },
+            (id, date) => !(id == "a" && date == monday) && !(id == "c" && date == monday.AddDays(1)));
+
+        Assert.DoesNotContain(("a", monday), result.Generated);
+        Assert.DoesNotContain(("c", monday.AddDays(1)), result.Generated);
+        Assert.Equal([monday.AddDays(1)], result.UncoveredDates);
+    }
+
     [Fact]
     public void RepairReview_DoesNotCountLinkedReceiptAndRepairTwice()
     {
