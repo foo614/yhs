@@ -77,6 +77,7 @@ public static class WhatsAppStaffSettlementCommands
         if (draft.State == "Confirmed") return WhatsAppStaffQueries.Text(language, $"Already updated {draft.PlateNumber}: {Money(draft.ProposedBankDebtAmount)} due {draft.ProposedDeadline:yyyy-MM-dd}.", "Settlement ini sudah dikemas kini.");
         if (draft.State != "Preview") return WhatsAppStaffQueries.Text(language, "This settlement preview is no longer valid. Send the command again.", "Pratonton settlement ini tidak lagi sah. Hantar arahan sekali lagi.");
         if (draft.ExpiresAt <= now) { db.Entry(draft).CurrentValues.SetValues(draft with { State = "Expired" }); await db.SaveChangesAsync(ct); await transaction.CommitAsync(ct); return WhatsAppStaffQueries.Text(language, "This settlement preview expired. Send the command again.", "Pratonton settlement ini sudah tamat. Hantar arahan sekali lagi."); }
+        if (db.Database.IsNpgsql()) await DeliveryConcurrencyLock.AcquireVehicleAsync(db, draft.VehicleId);
         var vehicleQuery = db.Database.IsNpgsql() ? db.Vehicles.FromSqlInterpolated($"SELECT * FROM \"Vehicles\" WHERE \"Id\" = {draft.VehicleId} FOR UPDATE") : db.Vehicles.Where(item => item.Id == draft.VehicleId);
         var vehicle = await vehicleQuery.SingleOrDefaultAsync(ct);
         var settlementQuery = db.Database.IsNpgsql() ? db.SettlementReminders.FromSqlInterpolated($"SELECT * FROM \"SettlementReminders\" WHERE \"Id\" = {draft.SettlementId} FOR UPDATE") : db.SettlementReminders.Where(item => item.Id == draft.SettlementId);
@@ -88,6 +89,8 @@ public static class WhatsAppStaffSettlementCommands
             return WhatsAppStaffQueries.Text(language, "The bank settlement changed after this preview. Create a new preview.", "Settlement bank berubah selepas pratonton ini. Buat pratonton baru.");
         }
         var updated = settlement with { Amount = draft.ProposedBankDebtAmount, BankDebtAmount = draft.ProposedBankDebtAmount, Deadline = draft.ProposedDeadline, BankName = draft.ProposedBankName.Trim(), BankAccountNumber = draft.ProposedBankAccountNumber.Trim() };
+        if (updated.BankDebtAmount != settlement.BankDebtAmount && await TradeInCredits.HasActiveReservationsAsync(db, draft.VehicleId))
+            return WhatsAppStaffQueries.Text(language, "Reverse the active trade-in credit in the Portal before changing the acquisition's bank debt.", "Balikkan kredit tukar beli yang aktif dalam Portal sebelum menukar hutang bank kenderaan.");
         if (!BankSettlementRules.Validate(updated).IsValid) return WhatsAppStaffQueries.Text(language, "The proposed settlement details are invalid. Update them and try again.", "Butiran settlement yang dicadangkan tidak sah. Update dan cuba lagi.");
         var mutationTime = now + (long)System.Diagnostics.Stopwatch.GetElapsedTime(confirmationStarted).TotalSeconds;
         if (draft.ExpiresAt <= mutationTime) return WhatsAppStaffQueries.Text(language, "This settlement preview expired. Send the command again.", "Pratonton settlement ini sudah tamat. Hantar arahan sekali lagi.");

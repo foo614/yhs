@@ -27,7 +27,10 @@ public sealed record CreateCollectionRequest(
     DateOnly? ReceivedDate,
     string? Notes,
     FinancingStatus? FinancingStatus,
-    Guid? IdempotencyKey = null);
+    Guid? IdempotencyKey = null,
+    Guid? TradeInVehicleId = null,
+    InspectionCompany? SalesAccountingBook = null,
+    InspectionCompany? PurchaseAccountingBook = null);
 
 public sealed record UpdateFinancingStatusRequest(FinancingStatus Status);
 public sealed record ReverseCollectionRequest(string Reason);
@@ -341,6 +344,18 @@ public static class FinanceV2Rules
         }
         if (request.IdempotencyKey == Guid.Empty) errors.Add(new("collection_idempotency_key_invalid", "Collection retry key must be a non-empty UUID."));
         if (request.Method == CollectionMethod.Cash) errors.Add(new("finance_cash_custody_required", "Record cash through Cash Custody so the existing handover and maker-checker controls remain in force."));
+        if (request.Method == CollectionMethod.TradeInCredit && (request.TradeInVehicleId is null || request.TradeInVehicleId == Guid.Empty || request.TradeInVehicleId == payment.VehicleId))
+            errors.Add(new("collection_trade_in_vehicle_required", "Select a different inventory vehicle for the trade-in credit."));
+        if (request.Method != CollectionMethod.TradeInCredit && request.TradeInVehicleId.HasValue)
+            errors.Add(new("collection_trade_in_vehicle_invalid", "A trade-in vehicle can only be linked to a trade-in credit."));
+        if (request.Method == CollectionMethod.TradeInCredit &&
+            (!request.SalesAccountingBook.HasValue || !Enum.IsDefined(request.SalesAccountingBook.Value) ||
+             !request.PurchaseAccountingBook.HasValue || !Enum.IsDefined(request.PurchaseAccountingBook.Value)))
+            errors.Add(new("collection_trade_in_accounting_book", "Confirm the AutoCount company on both invoices before recording a trade-in credit."));
+        if (request.Method != CollectionMethod.TradeInCredit && (request.SalesAccountingBook.HasValue || request.PurchaseAccountingBook.HasValue))
+            errors.Add(new("collection_trade_in_accounting_book", "Invoice accounting book confirmation only applies to trade-in credits."));
+        if (request.Method == CollectionMethod.TradeInCredit && request.Amount != decimal.Round(request.Amount, 2))
+            errors.Add(new("collection_trade_in_amount_precision", "Trade-in credits must be entered to the nearest sen."));
         if (request.Amount <= 0) errors.Add(new("collection_amount_invalid", "Collection amount must be greater than zero."));
         if (request.Amount > AvailableToAllocate(payment, paymentCollections)) errors.Add(new("collection_over_allocation", "Collection amount exceeds the remaining amount available to allocate."));
         var normalizedReference = NormalizeReference(request.Reference);
@@ -376,6 +391,9 @@ public static class FinanceV2Rules
             IdempotencyFingerprint = CollectionRequestFingerprint(request),
             Amount = decimal.Round(request.Amount, 2, MidpointRounding.AwayFromZero),
             Method = request.Method,
+            TradeInVehicleId = request.TradeInVehicleId,
+            SalesAccountingBook = request.SalesAccountingBook,
+            PurchaseAccountingBook = request.PurchaseAccountingBook,
             FinancingStatus = request.Method == CollectionMethod.BankDisbursement
                 ? FinancingStatus.Pending
                 : FinancingStatus.NotApplicable,
@@ -405,6 +423,8 @@ public static class FinanceV2Rules
             request.ReceivedDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "<auto>",
             string.IsNullOrWhiteSpace(request.Notes) ? "<none>" : request.Notes.Trim(),
             ((int)financingStatus).ToString(CultureInfo.InvariantCulture));
+        if (request.TradeInVehicleId is { } tradeInVehicleId)
+            canonical += $"\n{tradeInVehicleId:D}\n{request.SalesAccountingBook}\n{request.PurchaseAccountingBook}";
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
     }
 
@@ -443,6 +463,12 @@ public static class FinanceV2Rules
         if (!Enum.IsDefined(typeof(CollectionMethod), collection.Method)) errors.Add(new("collection_method_invalid", "The stored collection method is invalid and requires review."));
         if (!Enum.IsDefined(typeof(FinancingStatus), collection.FinancingStatus)) errors.Add(new("collection_financing_status_invalid", "The stored financing status is invalid and requires review."));
         if (collection.Status == CollectionStatus.Reversed) errors.Add(new("collection_reversed", "A reversed collection cannot be reconciled."));
+        if (collection.Method == CollectionMethod.TradeInCredit && !collection.TradeInVehicleId.HasValue)
+            errors.Add(new("collection_trade_in_vehicle_required", "Reverse this unlinked pending trade-in credit and record it against a confirmed owner purchase invoice."));
+        if (collection.Method == CollectionMethod.TradeInCredit &&
+            (!collection.SalesAccountingBook.HasValue || !Enum.IsDefined(collection.SalesAccountingBook.Value) ||
+             !collection.PurchaseAccountingBook.HasValue || !Enum.IsDefined(collection.PurchaseAccountingBook.Value)))
+            errors.Add(new("collection_trade_in_accounting_book", "The sales and purchase invoices must both have confirmed AutoCount companies."));
         if (RequiresTraceableReference(collection.Method) && NormalizeReference(collection.Reference) is null)
         {
             errors.Add(new("collection_reference_required", "A traceable transaction or supporting document reference is required before reconciliation."));

@@ -154,6 +154,7 @@ public static partial class AutoCountExcel
         };
 
         sheets.AddRange(ClipboardSheets(sheets));
+        sheets.Add(new("TradeInContra", TradeInContraRows(collections, input.From, input.To)));
 
         using var output = new MemoryStream();
         using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
@@ -282,7 +283,7 @@ public static partial class AutoCountExcel
             ["Generated at (UTC)", input.GeneratedAtUtc.ToString("O", CultureInfo.InvariantCulture)],
             ["Period from (inclusive)", from],
             ["Period to (inclusive)", to],
-            ["Category sheets", "Customers, Owners, Suppliers, Vehicles, Purchases, Payments, Expenses, SalesInvoices, SalesLines, DeliveryCharges, Collections, PurchaseInvoices, StockItems, RepairReceiptReview, PasteGuide and per-invoice PI/RI/SI sheets"],
+            ["Category sheets", "Customers, Owners, Suppliers, Vehicles, Purchases, Payments, Expenses, SalesInvoices, SalesLines, DeliveryCharges, Collections, PurchaseInvoices, StockItems, RepairReceiptReview, PasteGuide, per-invoice PI/RI/SI sheets and TradeInContra"],
             ["Vehicles included", vehicles.Count.ToString(CultureInfo.InvariantCulture)],
             ["Customers included", customers.Count.ToString(CultureInfo.InvariantCulture)],
             ["Data boundary", "Persisted facts plus explicitly labelled video setup suggestions and blank Finance review fields; no tax code or debtor/owner creditor code is inferred."],
@@ -733,10 +734,13 @@ public static partial class AutoCountExcel
         {
             payments.TryGetValue(collection.PaymentRecordId, out var payment);
             invoices.TryGetValue(collection.PaymentRecordId, out var invoice);
-            var remark = collection.Status switch
+            var remark = (collection.Method, collection.Status) switch
             {
-                CollectionStatus.Reconciled => "Reconciled in YS Heng; confirm bank and AutoCount receipt/account mapping before posting.",
-                CollectionStatus.Reversed => "Reversed in YS Heng; do not post as an active receipt. Review any matching AutoCount entry.",
+                (CollectionMethod.TradeInCredit, _) when collection.TradeInAllocation is not null =>
+                    "Non-cash offset. Use TradeInContra once for each posting or reversal event.",
+                (CollectionMethod.TradeInCredit, _) => "No posted paired offset. Review the original trade-in agreement; no bank deposit or contra is generated.",
+                (_, CollectionStatus.Reconciled) => "Reconciled in YS Heng; confirm bank and AutoCount receipt/account mapping before posting.",
+                (_, CollectionStatus.Reversed) => "Reversed in YS Heng; do not post as an active receipt. Review any matching AutoCount entry.",
                 _ => "Pending reconciliation in YS Heng; do not treat as a completed receipt."
             };
             return new[] {
@@ -826,7 +830,7 @@ public static partial class AutoCountExcel
     private static string RootRelationshipsXml() => "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>";
     private static string StylesXml() => "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs></styleSheet>";
     private static string Xml(string value) => SecurityElement.Escape(value) ?? "";
-    private static bool IsNumericColumn(string header) => header is "Year" or "PurchasePrice" or "ModifiedPurchasePrice" or "SellingPrice" or "AdditionalCharges" or "RefurbishmentTotal" or "CommissionTotal" or "Amount" or "NettPrice" or "SalesPrice" or "InterestAdditionalCharges" or "NcdAmount" or "WindscreenCharges"
+    private static bool IsNumericColumn(string header) => header is "Debit" or "Credit" or "Year" or "PurchasePrice" or "ModifiedPurchasePrice" or "SellingPrice" or "AdditionalCharges" or "RefurbishmentTotal" or "CommissionTotal" or "Amount" or "NettPrice" or "SalesPrice" or "InterestAdditionalCharges" or "NcdAmount" or "WindscreenCharges"
         or "InsurancePaidOnBehalfAmount" or "RoadTaxPaidOnBehalfAmount" or "AdvancePaidOnBehalfAmount" or "LineTotal" or "Difference" or "Quantity" or "UnitPrice" or "Discount" or "LineNumber" or "ReceiptTotal" or "Qty" or "FOCQty" or "SubTotal" or "TaxRate" or "LocalTotalCost" or "Duty" or "ForeignCharges" or "LocalCharges";
 
     private static string ColumnName(int column)

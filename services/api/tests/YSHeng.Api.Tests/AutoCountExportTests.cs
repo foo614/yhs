@@ -940,6 +940,68 @@ public sealed class AutoCountExportTests
             .Select(row => row.Elements(ns + "c").Select(cell => cell.Value).ToList()).ToList();
     }
 
+    [Theory]
+    [InlineData(InspectionCompany.YSHengAutomotive, 2)]
+    [InlineData(InspectionCompany.YSHengAuto, 4)]
+    public void Trade_in_export_balances_each_book_and_separates_posting_and_reversal_by_period(InspectionCompany purchaseBook, int lines)
+    {
+        var allocation = new TradeInAllocation
+        {
+            CollectionTransactionId = Guid.NewGuid(), Amount = 1250.50m,
+            SalesAccountingBook = InspectionCompany.YSHengAutomotive, PurchaseAccountingBook = purchaseBook,
+            SalesInvoiceNumber = "SALE-1", SalesPlateNumber = "NEW1", BuyerName = "Buyer",
+            PurchaseInvoiceNumber = "PUR-1", AutoCountPurchaseInvoiceNumber = "PI-1", PurchaseInvoiceRevisionNumber = 2,
+            TradeInPlateNumber = "OLD1", SellerName = "Seller",
+            PostedAt = new DateTime(2026, 9, 30, 15, 59, 0, DateTimeKind.Utc),
+            ReversedAt = new DateTime(2026, 9, 30, 16, 1, 0, DateTimeKind.Utc)
+        };
+        var credit = new CollectionTransaction
+        {
+            Id = allocation.CollectionTransactionId, TradeInAllocation = allocation, Method = CollectionMethod.TradeInCredit,
+            Status = CollectionStatus.Reversed, OfficialReceiptNumber = "OR-1", ReversalReason = "Wrong agreement",
+            ReceivedDate = new(2026, 9, 28), Reference = "AGR-1"
+        };
+        var historical = new CollectionTransaction { Method = CollectionMethod.TradeInCredit, Status = CollectionStatus.Reconciled,
+            ReceivedDate = credit.ReceivedDate };
+        var input = Input() with { Collections = [credit, historical] };
+        var reference = $"TC-{allocation.Id:N}";
+        foreach (var (date, reversal) in new[] { (new DateOnly(2026, 9, 30), false), (new DateOnly(2026, 10, 1), true) })
+        {
+            using var archive = new ZipArchive(new MemoryStream(AutoCountExcel.Export(input with { From = date, To = date })));
+            var rows = Rows(archive, "TradeInContra");
+            Assert.Equal(lines, rows.Count);
+            Assert.All(rows, row =>
+            {
+                Assert.Equal(reference, row["ContraReference"]);
+                Assert.Equal(reversal ? "Reversal" : "Posting", row["Event"]);
+                Assert.Equal("SALE-1", row["SalesInvoiceNumber"]);
+                Assert.Equal("PUR-1", row["PurchaseInvoiceNumber"]);
+                Assert.Equal("PI-1", row["AutoCountPurchaseInvoiceNumber"]);
+                Assert.Equal("NEW1", row["SalesPlate"]);
+                Assert.Equal("OLD1", row["TradeInPlate"]);
+                Assert.Equal("OR-1", row["CustomerReceipt"]);
+                Assert.Equal(reversal ? "Wrong agreement" : "", row["ReversalReason"]);
+            });
+            foreach (var group in rows.GroupBy(row => row["AccountingBook"]))
+            {
+                Assert.Single(group, row => row["Debit"] == "1250.5");
+                Assert.Single(group, row => row["Credit"] == "1250.5");
+            }
+            Assert.Equal("1250.5", rows.Single(row => row["AccountRole"].StartsWith("A/P"))[reversal ? "Credit" : "Debit"]);
+            Assert.Equal("1250.5", rows.Single(row => row["AccountRole"].StartsWith("A/R"))[reversal ? "Debit" : "Credit"]);
+            if (lines == 4)
+            {
+                Assert.Equal("YS Heng Automotive", rows.Single(row => row["AccountRole"] == "Intercompany receivable")["AccountingBook"]);
+                Assert.Equal("YS Heng Auto", rows.Single(row => row["AccountRole"] == "Intercompany payable")["AccountingBook"]);
+            }
+        }
+        using var earlier = new ZipArchive(new MemoryStream(AutoCountExcel.Export(input with { To = new(2026, 9, 28) })));
+        Assert.Empty(Rows(earlier, "TradeInContra"));
+        var history = Rows(earlier, "Collections");
+        Assert.Contains(history, row => row["Remark"].Contains("Use TradeInContra"));
+        Assert.Contains(history, row => row["Remark"].Contains("No posted paired offset"));
+    }
+
     private static AutoCountExportInput Input(IReadOnlyList<Vehicle>? vehicles = null, IReadOnlyList<Customer>? customers = null, IReadOnlyList<PaymentRecord>? payments = null) =>
         new(vehicles ?? [], customers ?? [], [], [], payments ?? [], [], [], [], [], [], [], null, null, new DateTime(2026, 8, 22, 0, 0, 0, DateTimeKind.Utc));
 

@@ -832,6 +832,10 @@ backOffice.MapPut("/vehicles/{id:guid}", async (Guid id, Vehicle update, AppDbCo
     var existingVehicle = await db.Vehicles.FirstOrDefaultAsync(item => item.Id == id);
     if (existingVehicle is null) return Results.NotFound();
     var existingSnapshot = existingVehicle with { };
+    if ((existingSnapshot.OwnerId != update.OwnerId || existingSnapshot.PurchaseSource != update.PurchaseSource ||
+         existingSnapshot.StockOwner != update.StockOwner || existingSnapshot.PlateNumber != update.PlateNumber) &&
+        await TradeInCredits.HasActiveReservationsAsync(db, id))
+        return Results.Conflict(new ApiError("Reverse the active trade-in credit before changing the trade-in vehicle's seller, acquisition source, owner company, or plate."));
     var canViewPrivateFields = context.User.IsInRole("BossAdmin");
     if (!canViewPrivateFields)
     {
@@ -1898,7 +1902,24 @@ backOffice.MapPut("/owners/{id:guid}", async (Guid id, Owner owner, AppDbContext
 backOffice.MapGet("/purchase-invoices", async (AppDbContext db) =>
 {
     var invoices = await db.PurchaseInvoices.AsNoTracking().OrderBy(invoice => invoice.InvoiceNumber).ToListAsync();
-    return Results.Ok(await OwnerPurchaseInvoiceReader.HydrateAsync(db, invoices));
+    var hydrated = await OwnerPurchaseInvoiceReader.HydrateAsync(db, invoices);
+    var affected = await db.TradeInAllocations.AsNoTracking().Select(item => item.PurchaseInvoiceId).Distinct().ToListAsync();
+    var invoiceIds = affected.ToHashSet();
+    var items = new List<PurchaseInvoice>(hydrated.Count);
+    foreach (var invoice in hydrated)
+    {
+        if (!invoiceIds.Contains(invoice.Id))
+        {
+            items.Add(invoice);
+            continue;
+        }
+        var vehicle = await db.Vehicles.AsNoTracking().SingleOrDefaultAsync(item => item.Id == invoice.VehicleId);
+        var source = vehicle is null ? null : await TradeInCredits.FindSourceAsync(db, vehicle);
+        var posted = source?.Posted ?? await db.TradeInAllocations.AsNoTracking()
+            .Where(item => item.PurchaseInvoiceId == invoice.Id && item.ReversedAt == null).SumAsync(item => item.Amount);
+        items.Add(invoice with { TradeInOffsetTotal = posted, RemainingSellerPayable = source?.Remaining });
+    }
+    return Results.Ok(items);
 }).RequireAuthorization("BossAdmin");
 backOffice.MapPost("/purchase-invoices", async (PurchaseInvoice invoice, AppDbContext db, HttpContext context) =>
 {
@@ -2046,6 +2067,9 @@ backOffice.MapPost("/purchase-invoices/{id:guid}/revisions", async (Guid id, Cre
     await using var transaction = await PurchaseInvoiceConcurrencyLock.BeginAsync(db, id);
     var invoice = await db.PurchaseInvoices.FirstOrDefaultAsync(item => item.Id == id);
     if (invoice is null) return Results.NotFound();
+    if (await TradeInCredits.HasActiveReservationsAsync(db, invoice.VehicleId) &&
+        invoice.SourceType == PurchaseInvoiceSourceType.OwnerAcquisition)
+        return Results.Conflict(new ApiError("Reverse the active trade-in credit before revising its owner purchase invoice."));
     if (invoice.SourceType != PurchaseInvoiceSourceType.OwnerAcquisition || (!invoice.OwnerId.HasValue && !invoice.SupplierId.HasValue))
         return Results.Conflict(new ApiError("Only system-generated owner purchase invoices have formal revision history."));
     if (request.ExpectedRevision != invoice.CurrentRevisionNumber)
@@ -3541,7 +3565,7 @@ backOffice.MapGet("/payments/export-autocount", async (DateOnly? from, DateOnly?
         to,
         generatedAtUtc,
         await db.FinanceInvoices.AsNoTracking().ToListAsync(),
-        await db.CollectionTransactions.AsNoTracking().ToListAsync(),
+        await db.CollectionTransactions.AsNoTracking().Include(item => item.TradeInAllocation).ToListAsync(),
         await db.Suppliers.AsNoTracking().ToListAsync(),
         await db.DeliveryAccountingCharges.AsNoTracking().ToListAsync(),
         await db.Owners.AsNoTracking().ToListAsync(),
@@ -3559,7 +3583,8 @@ backOffice.MapGet("/payments", async (AppDbContext db) =>
     var payments = await db.PaymentRecords.AsNoTracking().OrderByDescending(item => item.CreatedAt).ToListAsync();
     var paymentIds = payments.Select(item => item.Id).ToList();
     var invoices = await db.FinanceInvoices.AsNoTracking().Where(item => paymentIds.Contains(item.PaymentRecordId)).ToListAsync();
-    var collections = await db.CollectionTransactions.AsNoTracking().Where(item => paymentIds.Contains(item.PaymentRecordId)).ToListAsync();
+    var collections = await db.CollectionTransactions.AsNoTracking().Include(item => item.TradeInAllocation)
+        .Where(item => paymentIds.Contains(item.PaymentRecordId)).ToListAsync();
     var invoiceByPayment = invoices.ToDictionary(item => item.PaymentRecordId);
     var collectionsByPayment = collections.GroupBy(item => item.PaymentRecordId).ToDictionary(group => group.Key, group => (IReadOnlyList<CollectionTransaction>)group.OrderByDescending(item => item.CreatedAt).ToList());
     return Results.Ok(payments.Select(payment => FinanceApi.ToResponse(
@@ -3802,7 +3827,8 @@ backOffice.MapPost("/payments/{id:guid}/nett-price-override/approve", async (Gui
     {
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
-        var existingCollections = await db.CollectionTransactions.AsNoTracking().Where(item => item.PaymentRecordId == id).OrderByDescending(item => item.CreatedAt).ToListAsync();
+        var existingCollections = await db.CollectionTransactions.AsNoTracking().Include(item => item.TradeInAllocation)
+            .Where(item => item.PaymentRecordId == id).OrderByDescending(item => item.CreatedAt).ToListAsync();
         return Results.Ok(FinanceApi.ToResponse(payment, existingInvoice, existingCollections));
     }
 
@@ -3855,15 +3881,21 @@ backOffice.MapPost("/payments/{id:guid}/invoice", async (Guid id, AppDbContext d
             ? Results.Conflict(new ApiError("Invoice creation conflicted with another request. Refresh and retry safely."))
             : Results.Ok(recovered);
     }
-    var collections = await db.CollectionTransactions.AsNoTracking().Where(item => item.PaymentRecordId == id).OrderByDescending(item => item.CreatedAt).ToListAsync();
+    var collections = await db.CollectionTransactions.AsNoTracking().Include(item => item.TradeInAllocation)
+        .Where(item => item.PaymentRecordId == id).OrderByDescending(item => item.CreatedAt).ToListAsync();
     return Results.Ok(FinanceApi.ToResponse(issue.Payment, issuedInvoice, collections));
 }).RequireAuthorization("Finance");
+
+backOffice.MapGet("/payments/{id:guid}/trade-in-options", async (Guid id, AppDbContext db) =>
+    Results.Ok(await TradeInCredits.OptionsAsync(db, id))).RequireAuthorization("Finance");
 
 backOffice.MapPost("/payments/{id:guid}/collections", async (Guid id, CreateCollectionRequest request, AppDbContext db, HttpContext context) =>
 {
     var initialVehicleId = await db.PaymentRecords.AsNoTracking().Where(item => item.Id == id).Select(item => (Guid?)item.VehicleId).FirstOrDefaultAsync();
     if (!initialVehicleId.HasValue) return Results.NotFound();
-    await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, [initialVehicleId.Value]);
+    var lockVehicleIds = request.Method == CollectionMethod.TradeInCredit && request.TradeInVehicleId.HasValue
+        ? new[] { initialVehicleId.Value, request.TradeInVehicleId.Value } : [initialVehicleId.Value];
+    await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, lockVehicleIds);
     // The payment row lock serializes allocations so two requests cannot both consume the same available balance.
     var payment = await FinanceApi.LockPaymentAsync(db, id);
     if (payment is null) return Results.NotFound();
@@ -3872,7 +3904,7 @@ backOffice.MapPost("/payments/{id:guid}/collections", async (Guid id, CreateColl
     var vehicle = await FinanceApi.LockVehicleAsync(db, payment.VehicleId);
     var buyerValidation = FinanceV2Rules.ValidateCanonicalBuyer(payment, invoice, vehicle);
     if (!buyerValidation.IsValid) return Results.BadRequest(buyerValidation);
-    var collections = await db.CollectionTransactions.Where(item => item.PaymentRecordId == id).OrderByDescending(item => item.CreatedAt).ToListAsync();
+    var collections = await db.CollectionTransactions.Include(item => item.TradeInAllocation).Where(item => item.PaymentRecordId == id).OrderByDescending(item => item.CreatedAt).ToListAsync();
     var idempotencyKey = request.IdempotencyKey ?? Guid.NewGuid();
     var keyedRequest = request with { IdempotencyKey = idempotencyKey };
     var existingRetry = collections.SingleOrDefault(item => item.IdempotencyKey == idempotencyKey);
@@ -3903,6 +3935,17 @@ backOffice.MapPost("/payments/{id:guid}/collections", async (Guid id, CreateColl
     if (!validation.IsValid) return Results.BadRequest(validation);
 
     var collection = FinanceV2Rules.CreateCollection(id, keyedRequest, StaffIdentity.CurrentUserId(context), DateTime.UtcNow);
+    if (collection.TradeInVehicleId is { } tradeInVehicleId)
+    {
+        if (vehicle is null || invoice is null) return Results.BadRequest(TradeInCredits.Unavailable());
+        if (!TradeInCredits.HasMatchingSalesInvoice(payment, invoice))
+            return Results.Conflict(new ApiError("The issued sales invoice does not match this receivable. Review before recording a trade-in credit."));
+        var source = await TradeInCredits.LoadForAllocationAsync(db, vehicle, invoice, tradeInVehicleId,
+            collection.SalesAccountingBook!.Value, collection.PurchaseAccountingBook!.Value);
+        if (source is null) return Results.BadRequest(TradeInCredits.Unavailable());
+        if (collection.Amount > source.Available) return Results.BadRequest(TradeInCredits.ExcessAmount());
+        collection = collection with { TradeInPlateNumber = source.Vehicle.PlateNumber };
+    }
     db.CollectionTransactions.Add(collection);
     var aggregate = await FinanceApi.ApplyCollectionMutationAsync(db, collection);
     ApiAudit.Add(db, context.User, "finance.collectionRecorded", nameof(CollectionTransaction), collection.Id);
@@ -3962,15 +4005,14 @@ backOffice.MapPost("/collection-transactions/{id:guid}/financing-status", async 
 
 backOffice.MapPost("/collection-transactions/{id:guid}/reconcile", async (Guid id, AppDbContext db, HttpContext context) =>
 {
-    var initialVehicleId = await db.CollectionTransactions.AsNoTracking().Where(collection => collection.Id == id)
-        .Join(db.PaymentRecords.AsNoTracking(), collection => collection.PaymentRecordId, payment => payment.Id, (_, payment) => (Guid?)payment.VehicleId)
-        .FirstOrDefaultAsync();
-    if (!initialVehicleId.HasValue) return Results.NotFound();
-    await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, [initialVehicleId.Value]);
+    var links = await FinanceApi.CollectionVehicleLinksAsync(db, id);
+    if (links is null) return Results.NotFound();
+    await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, links.LockIds);
     var collection = await FinanceApi.LockCollectionAsync(db, id);
     if (collection is null) return Results.NotFound();
     var payment = await FinanceApi.LockPaymentAsync(db, collection.PaymentRecordId);
-    if (payment is null || payment.VehicleId != initialVehicleId.Value) return Results.Conflict(new ApiError("The collection receivable changed while reconciliation was starting. Try again."));
+    if (payment is null || payment.VehicleId != links.SalesVehicleId || collection.TradeInVehicleId != links.TradeInVehicleId)
+        return Results.Conflict(new ApiError("The collection links changed while reconciliation was starting. Try again."));
     var invoice = await db.FinanceInvoices.AsNoTracking().FirstOrDefaultAsync(item => item.PaymentRecordId == payment.Id);
     var vehicle = await FinanceApi.LockVehicleAsync(db, payment.VehicleId);
     var buyerValidation = FinanceV2Rules.ValidateCanonicalBuyer(payment, invoice, vehicle);
@@ -3992,7 +4034,24 @@ backOffice.MapPost("/collection-transactions/{id:guid}/reconcile", async (Guid i
         if (await db.OfficialReceipts.AsNoTracking().AnyAsync(item => item.CollectionTransactionId == collection.Id))
             return Results.Conflict(new ApiError("This pending collection already has an official receipt. Refresh before continuing."));
 
-        var receipt = OfficialReceiptFactory.CreateForCollection(collection, payment, invoice, evidence, actorUserId, now);
+        TradeInAllocation? tradeInAllocation = null;
+        if (collection.TradeInVehicleId is { } tradeInVehicleId)
+        {
+            if (!TradeInCredits.HasMatchingSalesInvoice(payment, invoice))
+                return Results.Conflict(new ApiError("The issued sales invoice does not match this receivable. Review before reconciling the trade-in credit."));
+            var otherCollections = await db.CollectionTransactions.AsNoTracking()
+                .Where(item => item.PaymentRecordId == payment.Id && item.Id != collection.Id).ToListAsync();
+            if (collection.Amount > FinanceV2Rules.AvailableToAllocate(payment, otherCollections))
+                return Results.Conflict(new ApiError("The trade-in credit exceeds the remaining sales receivable. Refresh and review the balance."));
+            var source = await TradeInCredits.LoadForAllocationAsync(db, vehicle, invoice, tradeInVehicleId,
+                collection.SalesAccountingBook!.Value, collection.PurchaseAccountingBook!.Value, collection.Id);
+            if (source is null) return Results.Conflict(TradeInCredits.Unavailable());
+            if (collection.Amount > source.Available) return Results.Conflict(TradeInCredits.ExcessAmount());
+            tradeInAllocation = TradeInCredits.Post(collection, invoice, source, now, actorUserId);
+            db.TradeInAllocations.Add(tradeInAllocation);
+            ApiAudit.Add(db, context.User, "finance.tradeInAllocationPosted", nameof(TradeInAllocation), tradeInAllocation.Id);
+        }
+        var receipt = OfficialReceiptFactory.CreateForCollection(collection, payment, invoice, evidence, actorUserId, now, tradeInAllocation);
         db.OfficialReceipts.Add(receipt);
         await WhatsAppBusinessEvents.StageReceiptAsync(db, receipt, whatsappCaptureEnabled, AuditTrail.ActorFrom(context.User));
         await WhatsAppWorkflowEvents.StageAsync(db, WhatsAppWorkflowEvents.OfficialReceiptIssued, receipt.Id, 1, vehicle,
@@ -4004,12 +4063,19 @@ backOffice.MapPost("/collection-transactions/{id:guid}/reconcile", async (Guid i
             ReconciledAt = now,
             OfficialReceiptId = receipt.Id,
             OfficialReceiptNumber = receipt.ReceiptNumber,
-            OfficialReceiptVoided = false
+            OfficialReceiptVoided = false,
+            TradeInAllocation = tradeInAllocation
         };
         db.Entry(collection).CurrentValues.SetValues(updated);
         collection = updated;
         ApiAudit.Add(db, context.User, "finance.collectionReconciled", nameof(CollectionTransaction), id);
         ApiAudit.Add(db, context.User, "officialReceipt.generated", nameof(OfficialReceipt), receipt.Id);
+    }
+    else if (collection.TradeInVehicleId.HasValue)
+    {
+        var allocation = await db.TradeInAllocations.AsNoTracking().SingleOrDefaultAsync(item => item.CollectionTransactionId == id && item.ReversedAt == null);
+        if (allocation is null) return Results.Conflict(new ApiError("The posted trade-in allocation is missing. Contact an administrator."));
+        collection = collection with { TradeInAllocation = allocation };
     }
     var aggregate = await FinanceApi.ApplyCollectionMutationAsync(db, collection);
     await db.SaveChangesAsync();
@@ -4019,29 +4085,43 @@ backOffice.MapPost("/collection-transactions/{id:guid}/reconcile", async (Guid i
 
 backOffice.MapPost("/collection-transactions/{id:guid}/reverse", async (Guid id, ReverseCollectionRequest request, AppDbContext db, HttpContext context) =>
 {
-    var initialVehicleId = await db.CollectionTransactions.AsNoTracking().Where(collection => collection.Id == id)
-        .Join(db.PaymentRecords.AsNoTracking(), collection => collection.PaymentRecordId, payment => payment.Id, (_, payment) => (Guid?)payment.VehicleId)
-        .FirstOrDefaultAsync();
-    if (!initialVehicleId.HasValue) return Results.NotFound();
-    await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, [initialVehicleId.Value]);
+    var links = await FinanceApi.CollectionVehicleLinksAsync(db, id);
+    if (links is null) return Results.NotFound();
+    await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, links.LockIds);
     // Locking the collection and its payment makes reconcile/reverse/financing transitions mutually exclusive.
     var collection = await FinanceApi.LockCollectionAsync(db, id);
     if (collection is null) return Results.NotFound();
     var payment = await FinanceApi.LockPaymentAsync(db, collection.PaymentRecordId);
-    if (payment is null || payment.VehicleId != initialVehicleId.Value) return Results.Conflict(new ApiError("The collection receivable changed while reversal was starting. Try again."));
+    if (payment is null || payment.VehicleId != links.SalesVehicleId || collection.TradeInVehicleId != links.TradeInVehicleId)
+        return Results.Conflict(new ApiError("The collection links changed while reversal was starting. Try again."));
+    if (collection.TradeInVehicleId.HasValue && collection.Status == CollectionStatus.Reversed &&
+        request.Reason?.Trim() == collection.ReversalReason)
+        return Results.Ok(await FinanceApi.ReloadResponseAsync(db, payment.Id));
     var validation = FinanceV2Rules.ValidateReverse(collection, request.Reason);
     if (!validation.IsValid) return Results.BadRequest(validation);
+    var receipt = await db.OfficialReceipts.FirstOrDefaultAsync(item => item.CollectionTransactionId == id);
+    var tradeInAllocation = collection.TradeInVehicleId.HasValue
+        ? await db.TradeInAllocations.SingleOrDefaultAsync(item => item.CollectionTransactionId == id) : null;
+    if (collection.TradeInVehicleId.HasValue && collection.Status == CollectionStatus.Reconciled &&
+        (tradeInAllocation is null || tradeInAllocation.ReversedAt.HasValue || receipt is null || receipt.IsVoided))
+        return Results.Conflict(new ApiError("The posted trade-in allocation or its official receipt is missing. Contact an administrator before reversal."));
     var updated = collection with
     {
         Status = CollectionStatus.Reversed,
         ReversedBy = StaffIdentity.CurrentUserId(context),
         ReversedAt = DateTime.UtcNow,
-        ReversalReason = request.Reason.Trim()
+        ReversalReason = request.Reason?.Trim()
     };
     db.Entry(collection).CurrentValues.SetValues(updated);
     collection = updated;
     ApiAudit.Add(db, context.User, "finance.collectionReversed", nameof(CollectionTransaction), id);
-    var receipt = await db.OfficialReceipts.FirstOrDefaultAsync(item => item.CollectionTransactionId == id);
+    if (tradeInAllocation is not null)
+    {
+        var reversedAllocation = tradeInAllocation with { ReversedAt = updated.ReversedAt, ReversedBy = updated.ReversedBy };
+        db.Entry(tradeInAllocation).CurrentValues.SetValues(reversedAllocation);
+        collection = collection with { TradeInAllocation = reversedAllocation };
+        ApiAudit.Add(db, context.User, "finance.tradeInAllocationReversed", nameof(TradeInAllocation), tradeInAllocation.Id);
+    }
     if (receipt is not null && !receipt.IsVoided)
     {
         var voided = receipt with
@@ -4394,6 +4474,8 @@ backOffice.MapGet("/finance-invoices/{invoiceId:guid}/content", async (Guid invo
             await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, [request.VehicleId]);
             var vehicle = await db.Vehicles.AsNoTracking().FirstOrDefaultAsync(x => x.Id == request.VehicleId);
             if (vehicle is null) return Results.NotFound();
+            if (await TradeInCredits.HasActiveReservationsAsync(db, vehicle.Id))
+                return Results.Conflict(new ApiError("Reverse the active trade-in credit before changing the acquisition's bank debt."));
             if (request.BankName is null || request.BankAccountNumber is null) return Results.BadRequest(new ApiError("Bank name and account number are required."));
             SettlementReminder? source = null;
             if (request.ReplacesSettlementId is { } sourceId)
@@ -4443,6 +4525,8 @@ backOffice.MapGet("/finance-invoices/{invoiceId:guid}/content", async (Guid invo
                 return Results.Conflict(new ApiError("Only an outstanding bank settlement can be updated."));
             if (record.BankDebtAmount != request.ExpectedBankDebtAmount || record.Deadline != request.ExpectedDeadline || record.BankName != request.ExpectedBankName || record.BankAccountNumber != request.ExpectedBankAccountNumber)
                 return Results.Conflict(new ApiError("Settlement details changed. Refresh before updating."));
+            if (record.BankDebtAmount != request.BankDebtAmount && await TradeInCredits.HasActiveReservationsAsync(db, vehicleId.Value))
+                return Results.Conflict(new ApiError("Reverse the active trade-in credit before changing the acquisition's bank debt."));
             var updated = record with { Amount = request.BankDebtAmount, BankDebtAmount = request.BankDebtAmount, Deadline = request.Deadline, BankName = request.BankName?.Trim(), BankAccountNumber = request.BankAccountNumber?.Trim() };
             var validation = BankSettlementRules.Validate(updated);
             if (!validation.IsValid) return Results.BadRequest(validation);
@@ -4510,6 +4594,8 @@ backOffice.MapPost("/settlement-reminders/{id:guid}/status", async (Guid id, Set
     }
     if (existing.SupersededById.HasValue || existing.Direction == SettlementDirection.PayBank)
         return Results.Conflict(new ApiError("Use the bank settlement workflow. Superseded historical records cannot be changed."));
+    if (await TradeInCredits.HasActiveReservationsAsync(db, vehicleId.Value))
+        return Results.Conflict(new ApiError("This historical seller settlement cannot be paid at its original amount while a trade-in credit is active. Review the remaining payable on the owner purchase invoice."));
 
     var updated = existing with { IsPaid = request.IsPaid };
     var financeValidation = FinanceRules.ValidateSettlement(updated, await db.Owners.AsNoTracking().ToListAsync());
@@ -4549,6 +4635,9 @@ backOffice.MapPut("/settlement-reminders/{id:guid}", async (Guid id, SettlementU
     }
     if (existing.SupersededById.HasValue || existing.Direction == SettlementDirection.PayBank)
         return Results.Conflict(new ApiError("Use the bank settlement workflow. Superseded historical records cannot be changed."));
+    if (request.BankDebtAmount.HasValue && request.BankDebtAmount != existing.BankDebtAmount &&
+        await TradeInCredits.HasActiveReservationsAsync(db, vehicleId.Value))
+        return Results.Conflict(new ApiError("Reverse the active trade-in credit before changing the historical seller settlement amount."));
 
     SettlementReminder updated;
     if (SettlementRules.IsLegacy(existing))
@@ -4964,16 +5053,24 @@ backOffice.MapPost("/payment-vouchers", async (PaymentVoucher voucher, AppDbCont
     };
     var validation = FinanceRules.ValidatePaymentVoucher(voucher, await db.Vehicles.AsNoTracking().ToListAsync());
     if (!validation.IsValid) return Results.BadRequest(validation);
+    await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, [voucher.VehicleId]);
+    if (!await TradeInCredits.VoucherFitsAsync(db, voucher))
+        return Results.Conflict(new ApiError("This seller voucher exceeds the amount remaining after trade-in credits and other vouchers."));
     db.PaymentVouchers.Add(voucher);
     ApiAudit.Add(db, context.User, "paymentVoucher.created", nameof(PaymentVoucher), voucher.Id);
     await db.SaveChangesAsync();
+    await transaction.CommitAsync();
     return Results.Created($"/api/payment-vouchers/{voucher.Id}", voucher);
 }).RequireAuthorization("Finance");
 backOffice.MapPut("/payment-vouchers/{id:guid}", async (Guid id, PaymentVoucher voucher, AppDbContext db, HttpContext context) =>
 {
     if (id != voucher.Id) return Results.BadRequest(ApiErrors.RouteIdMismatch("payment voucher"));
+    var existingVehicleId = await db.PaymentVouchers.AsNoTracking().Where(item => item.Id == id).Select(item => (Guid?)item.VehicleId).SingleOrDefaultAsync();
+    if (!existingVehicleId.HasValue) return Results.NotFound();
+    await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, [existingVehicleId.Value, voucher.VehicleId]);
     var existing = await db.PaymentVouchers.AsNoTracking().FirstOrDefaultAsync(item => item.Id == id);
     if (existing is null) return Results.NotFound();
+    if (existing.VehicleId != existingVehicleId.Value) return Results.Conflict(new ApiError("The payment voucher vehicle changed. Refresh before editing."));
     if (existing.Status != PaymentVoucherStatus.Pending) return Results.Conflict(new ApiError("Only pending payment vouchers can be edited."));
     voucher = voucher with
     {
@@ -4988,15 +5085,22 @@ backOffice.MapPut("/payment-vouchers/{id:guid}", async (Guid id, PaymentVoucher 
     };
     var validation = FinanceRules.ValidatePaymentVoucher(voucher, await db.Vehicles.AsNoTracking().ToListAsync());
     if (!validation.IsValid) return Results.BadRequest(validation);
+    if (!await TradeInCredits.VoucherFitsAsync(db, voucher, id))
+        return Results.Conflict(new ApiError("This seller voucher exceeds the amount remaining after trade-in credits and other vouchers."));
     db.PaymentVouchers.Update(voucher);
     ApiAudit.Add(db, context.User, "paymentVoucher.updated", nameof(PaymentVoucher), voucher.Id);
     await db.SaveChangesAsync();
+    await transaction.CommitAsync();
     return Results.Ok(voucher);
 }).RequireAuthorization("Finance");
 backOffice.MapPost("/payment-vouchers/{id:guid}/approve", async (Guid id, AppDbContext db, HttpContext context) =>
 {
+    var vehicleId = await db.PaymentVouchers.AsNoTracking().Where(item => item.Id == id).Select(item => (Guid?)item.VehicleId).SingleOrDefaultAsync();
+    if (!vehicleId.HasValue) return Results.NotFound();
+    await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, [vehicleId.Value]);
     var voucher = await db.PaymentVouchers.FirstOrDefaultAsync(item => item.Id == id);
     if (voucher is null) return Results.NotFound();
+    if (voucher.VehicleId != vehicleId.Value) return Results.Conflict(new ApiError("The payment voucher vehicle changed. Refresh before approving."));
     var actor = StaffIdentity.CurrentUserId(context);
     var validation = PaymentVoucherWorkflowRules.ValidateApproval(voucher, actor);
     if (!validation.IsValid) return Results.Conflict(validation);
@@ -5004,19 +5108,27 @@ backOffice.MapPost("/payment-vouchers/{id:guid}/approve", async (Guid id, AppDbC
     db.Entry(voucher).CurrentValues.SetValues(updated);
     ApiAudit.Add(db, context.User, "paymentVoucher.approved", nameof(PaymentVoucher), id);
     await db.SaveChangesAsync();
+    await transaction.CommitAsync();
     return Results.Ok(updated);
 }).RequireAuthorization("Finance");
 backOffice.MapPost("/payment-vouchers/{id:guid}/mark-paid", async (Guid id, MarkPaymentVoucherPaidRequest request, AppDbContext db, HttpContext context) =>
 {
+    var vehicleId = await db.PaymentVouchers.AsNoTracking().Where(item => item.Id == id).Select(item => (Guid?)item.VehicleId).SingleOrDefaultAsync();
+    if (!vehicleId.HasValue) return Results.NotFound();
+    await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, [vehicleId.Value]);
     var voucher = await db.PaymentVouchers.FirstOrDefaultAsync(item => item.Id == id);
     if (voucher is null) return Results.NotFound();
+    if (voucher.VehicleId != vehicleId.Value) return Results.Conflict(new ApiError("The payment voucher vehicle changed. Refresh before recording payment."));
     var actor = StaffIdentity.CurrentUserId(context);
     var validation = PaymentVoucherWorkflowRules.ValidatePaid(voucher, actor, request.PaymentEvidenceReference);
     if (!validation.IsValid) return Results.Conflict(validation);
+    if (!await TradeInCredits.VoucherFitsAsync(db, voucher, id))
+        return Results.Conflict(new ApiError("This seller voucher exceeds the amount remaining after trade-in credits and other vouchers."));
     var updated = voucher with { Status = PaymentVoucherStatus.Paid, PaidBy = actor, PaidAt = DateTime.UtcNow, PaymentEvidenceReference = request.PaymentEvidenceReference.Trim() };
     db.Entry(voucher).CurrentValues.SetValues(updated);
     ApiAudit.Add(db, context.User, "paymentVoucher.paid", nameof(PaymentVoucher), id);
     await db.SaveChangesAsync();
+    await transaction.CommitAsync();
     return Results.Ok(updated);
 }).RequireAuthorization("Finance");
 backOffice.MapGet("/payment-vouchers/{id:guid}/pdf", async (Guid id, AppDbContext db, HttpContext context) =>
@@ -6859,6 +6971,7 @@ else
     await SeedData.EnsureDeliveryWorkboardSchemaAsync(app);
     await SeedData.EnsureSupplierOperationalStatusSchemaAsync(app);
     await SeedData.EnsureOwnerPurchaseInvoiceSchemaAsync(app);
+    await SeedData.EnsureTradeInCreditSchemaAsync(app);
     await SeedData.EnsureLoanWorkflowSchemaAsync(app);
     await SeedData.EnsureVehiclePricingSchemaAsync(app);
     await SeedData.EnsureVehicleIntakeTimestampSchemaAsync(app);
@@ -6946,6 +7059,16 @@ internal static class FinanceApi
     public static Task<CollectionTransaction?> LockCollectionAsync(AppDbContext db, Guid collectionId) =>
         db.CollectionTransactions.FromSqlInterpolated($"SELECT * FROM \"CollectionTransactions\" WHERE \"Id\" = {collectionId} FOR UPDATE").SingleOrDefaultAsync();
 
+    internal sealed record CollectionVehicleLinks(Guid SalesVehicleId, Guid? TradeInVehicleId)
+    {
+        public Guid[] LockIds => TradeInVehicleId.HasValue ? [SalesVehicleId, TradeInVehicleId.Value] : [SalesVehicleId];
+    }
+
+    public static Task<CollectionVehicleLinks?> CollectionVehicleLinksAsync(AppDbContext db, Guid collectionId) =>
+        db.CollectionTransactions.AsNoTracking().Where(collection => collection.Id == collectionId)
+            .Join(db.PaymentRecords.AsNoTracking(), collection => collection.PaymentRecordId, payment => payment.Id,
+                (collection, payment) => new CollectionVehicleLinks(payment.VehicleId, collection.TradeInVehicleId)).SingleOrDefaultAsync();
+
     public static Task<CashHandover?> LockCashHandoverAsync(AppDbContext db, Guid handoverId) =>
         db.CashHandovers.FromSqlInterpolated($"SELECT * FROM \"CashHandovers\" WHERE \"Id\" = {handoverId} FOR UPDATE").SingleOrDefaultAsync();
 
@@ -6963,7 +7086,7 @@ internal static class FinanceApi
         if (payment is null) return null;
         var invoice = await db.FinanceInvoices.AsNoTracking().FirstOrDefaultAsync(item => item.PaymentRecordId == paymentId);
         if (invoice is null) return null;
-        var collections = await db.CollectionTransactions.AsNoTracking()
+        var collections = await db.CollectionTransactions.AsNoTracking().Include(item => item.TradeInAllocation)
             .Where(item => item.PaymentRecordId == paymentId)
             .OrderByDescending(item => item.CreatedAt)
             .ToListAsync();
@@ -7078,7 +7201,7 @@ internal static class FinanceApi
     {
         var payment = await db.PaymentRecords.FirstAsync(item => item.Id == changedCollection.PaymentRecordId);
         var invoice = await db.FinanceInvoices.AsNoTracking().FirstOrDefaultAsync(item => item.PaymentRecordId == payment.Id);
-        var collections = await db.CollectionTransactions
+        var collections = await db.CollectionTransactions.Include(item => item.TradeInAllocation)
             .Where(item => item.PaymentRecordId == payment.Id)
             .OrderByDescending(item => item.CreatedAt)
             .ToListAsync();
@@ -7160,13 +7283,18 @@ internal static class CashCustodyApi
 
 internal static class PurchaseInvoiceConcurrencyLock
 {
+    public static Task AcquireAsync(AppDbContext db, Guid purchaseInvoiceId)
+    {
+        var resourceKey = $"purchase-invoice:{purchaseInvoiceId:D}";
+        return db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({resourceKey}, 0))");
+    }
+
     public static async Task<IDbContextTransaction> BeginAsync(AppDbContext db, Guid purchaseInvoiceId)
     {
         var transaction = await db.Database.BeginTransactionAsync();
         try
         {
-            var resourceKey = $"purchase-invoice:{purchaseInvoiceId:D}";
-            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({resourceKey}, 0))");
+            await AcquireAsync(db, purchaseInvoiceId);
             return transaction;
         }
         catch
@@ -7214,6 +7342,9 @@ internal static class DeliveryConcurrencyLock
 
     public static Task AcquireDeliveryAsync(AppDbContext db, Guid deliveryId) =>
         AcquireAsync(db, DeliveryMutationRules.DeliveryAdvisoryLockKey(deliveryId));
+
+    public static Task AcquireVehicleAsync(AppDbContext db, Guid vehicleId) =>
+        AcquireAsync(db, DeliveryMutationRules.VehicleAdvisoryLockKey(vehicleId));
 
     public static Task AcquireSupplierInvoiceReferencesAsync(AppDbContext db) =>
         AcquireAsync(db, "supplier-invoice-references");

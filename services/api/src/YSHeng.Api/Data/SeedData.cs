@@ -34,6 +34,7 @@ public static class SeedData
         await EnsureAutoCountAccountingSchemaAsync(db);
         await EnsureSupplierOperationalStatusSchemaAsync(db);
         await EnsureOwnerPurchaseInvoiceSchemaAsync(db);
+        await EnsureTradeInCreditSchemaAsync(db);
         await EnsureLoanDecisionSchemaAsync(db);
         await EnsureLoanWorkflowSchemaAsync(db);
 
@@ -231,6 +232,57 @@ public static class SeedData
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await db.Database.EnsureCreatedAsync();
         await EnsureFinanceV2SchemaAsync(db);
+    }
+
+    public static async Task EnsureTradeInCreditSchemaAsync(WebApplication app)
+    {
+        using var scope = app.Services.CreateScope();
+        await EnsureTradeInCreditSchemaAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+    }
+
+    private static async Task EnsureTradeInCreditSchemaAsync(AppDbContext db)
+    {
+        await db.Database.ExecuteSqlRawAsync("""
+            ALTER TABLE "CollectionTransactions" ADD COLUMN IF NOT EXISTS "TradeInVehicleId" uuid NULL;
+            ALTER TABLE "CollectionTransactions" ADD COLUMN IF NOT EXISTS "TradeInPlateNumber" text NULL;
+            ALTER TABLE "CollectionTransactions" ADD COLUMN IF NOT EXISTS "SalesAccountingBook" integer NULL;
+            ALTER TABLE "CollectionTransactions" ADD COLUMN IF NOT EXISTS "PurchaseAccountingBook" integer NULL;
+            CREATE INDEX IF NOT EXISTS "IX_CollectionTransactions_TradeInVehicleId" ON "CollectionTransactions" ("TradeInVehicleId")
+                WHERE "TradeInVehicleId" IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS "TradeInAllocations" (
+                "Id" uuid NOT NULL PRIMARY KEY,
+                "CollectionTransactionId" uuid NOT NULL REFERENCES "CollectionTransactions" ("Id") ON DELETE RESTRICT,
+                "PaymentRecordId" uuid NOT NULL,
+                "FinanceInvoiceId" uuid NOT NULL REFERENCES "FinanceInvoices" ("Id") ON DELETE RESTRICT,
+                "SalesInvoiceNumber" text NOT NULL,
+                "SalesVehicleId" uuid NOT NULL,
+                "SalesPlateNumber" text NOT NULL,
+                "BuyerCustomerId" uuid NOT NULL,
+                "BuyerName" text NOT NULL,
+                "TradeInVehicleId" uuid NOT NULL,
+                "TradeInPlateNumber" text NOT NULL,
+                "PurchaseInvoiceId" uuid NOT NULL REFERENCES "PurchaseInvoices" ("Id") ON DELETE RESTRICT,
+                "PurchaseInvoiceNumber" text NOT NULL,
+                "PurchaseInvoiceRevisionNumber" integer NOT NULL,
+                "AutoCountPurchaseInvoiceNumber" text NULL,
+                "SellerOwnerId" uuid NOT NULL,
+                "SellerName" text NOT NULL,
+                "StockOwner" integer NOT NULL,
+                "SalesAccountingBook" integer NOT NULL,
+                "PurchaseAccountingBook" integer NOT NULL,
+                "Amount" numeric NOT NULL,
+                "SellerPayableBefore" numeric NOT NULL,
+                "SellerPayableAfter" numeric NOT NULL,
+                "PostedAt" timestamp with time zone NOT NULL,
+                "PostedBy" text NOT NULL,
+                "ReversedAt" timestamp with time zone NULL,
+                "ReversedBy" text NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_TradeInAllocations_CollectionTransactionId" ON "TradeInAllocations" ("CollectionTransactionId");
+            CREATE INDEX IF NOT EXISTS "IX_TradeInAllocations_FinanceInvoiceId" ON "TradeInAllocations" ("FinanceInvoiceId");
+            CREATE INDEX IF NOT EXISTS "IX_TradeInAllocations_PurchaseInvoiceId" ON "TradeInAllocations" ("PurchaseInvoiceId");
+            CREATE INDEX IF NOT EXISTS "IX_TradeInAllocations_TradeInVehicleId" ON "TradeInAllocations" ("TradeInVehicleId");
+        """);
     }
 
     public static async Task EnsureFinanceRepairEnhancementSchemaAsync(WebApplication app)

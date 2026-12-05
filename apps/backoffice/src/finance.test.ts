@@ -105,6 +105,20 @@ describe("finance workflow helpers", () => {
     expect(collectionCreateBlockReason(payment, { ...input, method: "BankDisbursement", financingStatus: "Disbursed" })).toBe("New bank financing must start as Pending.");
   });
 
+  it("validates a trade-in credit against the sale and the linked seller payable", () => {
+    const payment = { ...basePayment, balanceAmount: 12000, availableToAllocate: 8000 };
+    const input = { idempotencyKey: "trade-credit", amount: 6500, method: "TradeInCredit" as const, tradeInVehicleId: "old-car", salesAccountingBook: "YSHengAuto" as const, purchaseAccountingBook: "YSHengAuto" as const, financingStatus: "NotApplicable" as const, reference: "AG-120", receivedDate: "2026-12-06" };
+    const option = { tradeInVehicleId: "old-car", plateNumber: "ABC123", purchaseInvoiceId: "pi", purchaseInvoiceNumber: "PI-1", sellerPayableAmount: 9000, availableAmount: 6500 };
+
+    expect(collectionCreateBlockReason(payment, input, option)).toBeUndefined();
+    expect(collectionCreateBlockReason(payment, { ...input, amount: 6500.01 }, option)).toBeDefined();
+    expect(collectionCreateBlockReason(payment, { ...input, amount: 8000.01 }, { ...option, availableAmount: 9000 })).toBeDefined();
+    expect(collectionCreateBlockReason(payment, { ...input, tradeInVehicleId: "other-car" }, option)).toBeDefined();
+    expect(collectionCreateBlockReason(payment, { ...input, purchaseAccountingBook: "YSHengAutomotive" }, option)).toBeUndefined();
+    expect(collectionCreateBlockReason(payment, { ...input, purchaseAccountingBook: undefined }, option)).toBeDefined();
+    expect(collectionCreateBlockReason(payment, input)).toBeDefined();
+  });
+
   it("allows reconciliation only when receipt and invoice references are present", () => {
     expect(canReconcilePayment({
       ...basePayment,
