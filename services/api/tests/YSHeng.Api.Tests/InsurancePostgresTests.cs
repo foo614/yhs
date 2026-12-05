@@ -1,5 +1,11 @@
+using System.Net;
+using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -107,6 +113,106 @@ public sealed class InsurancePostgresTests
         Assert.Single(await check.AuditLogs.AsNoTracking().ToListAsync());
     }
 
+    // Previewing a policy must isolate the original attachment and preserve the saved insurance amounts.
+    [InsurancePostgresFact]
+    public async Task Policy_preview_is_case_scoped_and_review_only_and_omits_unapproved_ocr_fields()
+    {
+        var config = LocalTestConnection();
+        var database = "insurance_preview_" + Guid.NewGuid().ToString("N");
+        await using (var connection = new NpgsqlConnection(config.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\"", connection);
+            await create.ExecuteNonQueryAsync();
+        }
+        config.Database = database;
+        var extractor = new PolicyPreviewExtractor();
+        await using var factory = new InsurancePreviewFactory(config.ConnectionString, extractor);
+        using var admin = factory.CreateClient();
+        await LoginAsync(admin, "insurance-preview-admin@example.test");
+        using var createUser = await admin.PostAsJsonAsync("/api/admin/users", new
+        {
+            email = "insurance-preview-finance@example.test", displayName = "Synthetic Finance reviewer", password = "Synthetic-CI-123!", role = "Finance"
+        });
+        Assert.Equal(HttpStatusCode.Created, createUser.StatusCode);
+        using var finance = factory.CreateClient();
+        await LoginAsync(finance, "insurance-preview-finance@example.test");
+
+        var savedAt = new DateTimeOffset(2026, 8, 20, 12, 0, 0, TimeSpan.Zero);
+        var item = Case() with
+        {
+            PolicyNumber = "SYNTH-EXISTING", CaseType = "BankArranged", CreatedAt = savedAt, UpdatedAt = savedAt
+        };
+        var otherCase = Case() with { PlateNumber = "PGTEST283" };
+        var policy = new InsuranceAttachment
+        {
+            CaseId = item.Id, Kind = "Policy", FileName = "synthetic-insurance-policy.pdf", MimeType = "application/pdf",
+            Checksum = "synthetic-policy-checksum", Content = [1, 2, 3]
+        };
+        var paymentEvidence = policy with { Id = Guid.NewGuid(), Kind = "PaymentEvidence", Checksum = "synthetic-payment-checksum" };
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.AddRange(item, otherCase, policy, paymentEvidence);
+        await db.SaveChangesAsync();
+        var caseUrl = $"/api/insurance/{item.Id}";
+        var previewUrl = $"{caseUrl}/attachments/{policy.Id}/policy-preview";
+        using var anonymous = factory.CreateClient();
+        using var unsigned = await anonymous.PostAsync(previewUrl, null);
+        Assert.Equal(HttpStatusCode.Unauthorized, unsigned.StatusCode);
+        using var denied = await finance.PostAsync(previewUrl, null);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var wrongCase = await admin.PostAsync($"/api/insurance/{otherCase.Id}/attachments/{policy.Id}/policy-preview", null);
+        Assert.Equal(HttpStatusCode.NotFound, wrongCase.StatusCode);
+        using var wrongKind = await admin.PostAsync($"{caseUrl}/attachments/{paymentEvidence.Id}/policy-preview", null);
+        Assert.Equal(HttpStatusCode.NotFound, wrongKind.StatusCode);
+        Assert.Equal(0, extractor.Calls);
+        Assert.Empty(await db.AiUsageRecords.AsNoTracking().ToListAsync());
+
+        using var preview = await admin.PostAsync(previewUrl, null);
+        Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+        Assert.True(preview.Headers.CacheControl?.NoStore);
+        var result = await preview.Content.ReadFromJsonAsync<JsonElement>();
+        var fields = result.GetProperty("fields");
+        Assert.Equal(new[] { "coverEndDate", "coverStartDate", "insurerName", "policyNumber", "premium", "sumInsured" },
+            fields.EnumerateObject().Select(field => field.Name).Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal("SYNTH-READ-2026", fields.GetProperty("policyNumber").GetString());
+        Assert.Equal("798.12", fields.GetProperty("premium").GetString());
+        Assert.False(result.TryGetProperty("rawText", out _));
+        Assert.Equal(1, extractor.Calls);
+        Assert.Equal(policy.Id, extractor.Document?.Id);
+        Assert.Equal(FileCategory.Policy, extractor.Document?.Category);
+        Assert.Equal(policy.Content, extractor.Document?.Content);
+
+        var unchanged = await db.InsuranceCases.AsNoTracking().SingleAsync(saved => saved.Id == item.Id);
+        Assert.Equal(item, unchanged);
+        Assert.Equal(AiUsageStatus.Succeeded, (await db.AiUsageRecords.AsNoTracking().SingleAsync()).Status);
+        Assert.Single(await db.AuditLogs.AsNoTracking().Where(item => item.EntityId == policy.Id && item.Action == "insurance.policyPreviewed").ToListAsync());
+        Assert.Empty(await db.InsuranceReceipts.AsNoTracking().ToListAsync());
+        Assert.Empty(await db.InsuranceInsurerPayments.AsNoTracking().ToListAsync());
+
+        using var save = await admin.PutAsJsonAsync(caseUrl, unchanged with
+        {
+            PolicyNumber = fields.GetProperty("policyNumber").GetString(),
+            Insurer = fields.GetProperty("insurerName").GetString()!,
+            CoverStartDate = fields.GetProperty("coverStartDate").Deserialize<DateOnly>(),
+            ExpiryDate = fields.GetProperty("coverEndDate").Deserialize<DateOnly>()
+        });
+        Assert.Equal(HttpStatusCode.OK, save.StatusCode);
+        var afterSave = await db.InsuranceCases.AsNoTracking().SingleAsync(saved => saved.Id == item.Id);
+        Assert.Equal("SYNTH-READ-2026", afterSave.PolicyNumber);
+        Assert.Equal(new DateOnly(2027, 8, 31), afterSave.ExpiryDate);
+        Assert.Equal(item.InsuranceAmount, afterSave.InsuranceAmount);
+        Assert.Equal(item.Version + 1, afterSave.Version);
+        Assert.Empty(await db.InsuranceReceipts.AsNoTracking().ToListAsync());
+        Assert.Empty(await db.InsuranceInsurerPayments.AsNoTracking().ToListAsync());
+    }
+
+    private static async Task LoginAsync(HttpClient client, string email)
+    {
+        using var response = await client.PostAsJsonAsync("/api/auth/login?useCookies=true", new { email, password = "Synthetic-CI-123!" });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
     private static InsuranceCase Case() => new()
     {
         PlateNumber = "PGTEST282", CustomerName = "Synthetic insurance customer", Version = 1,
@@ -123,11 +229,17 @@ public sealed class InsurancePostgresTests
     private static string? TestConnection => Environment.GetEnvironmentVariable("INSURANCE_TEST_POSTGRES")
         ?? Environment.GetEnvironmentVariable("WHATSAPP_TEST_POSTGRES");
 
-    private static async Task<WebApplication> CreateIsolatedAppAsync(IInterceptor? interceptor = null)
+    private static NpgsqlConnectionStringBuilder LocalTestConnection()
     {
         var config = new NpgsqlConnectionStringBuilder(TestConnection) { Pooling = false };
         Assert.Contains(config.Host, new[] { "127.0.0.1", "localhost" });
         Assert.Contains(config.Database, new[] { "insurance_test", "whatsapp_ci" });
+        return config;
+    }
+
+    private static async Task<WebApplication> CreateIsolatedAppAsync(IInterceptor? interceptor = null)
+    {
+        var config = LocalTestConnection();
         // A generated schema isolates these tests from every other test and application table.
         // The disposable test database owns cleanup; no shared schema/table is dropped here.
         var schema = "insurance_pg_" + Guid.NewGuid().ToString("N");
@@ -146,6 +258,46 @@ public sealed class InsurancePostgresTests
             if (interceptor != null) options.AddInterceptors(interceptor);
         });
         return builder.Build();
+    }
+
+    private sealed class InsurancePreviewFactory(string connectionString, PolicyPreviewExtractor extractor) : WebApplicationFactory<Program>
+    {
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            builder.UseEnvironment("Testing");
+            builder.UseSetting("ConnectionStrings:Default", connectionString);
+            builder.UseSetting("SeedData:Enabled", "true");
+            builder.UseSetting("SeedAdmin:Email", "insurance-preview-admin@example.test");
+            builder.UseSetting("SeedAdmin:Password", "Synthetic-CI-123!");
+            builder.UseSetting("Worker:Enabled", "false");
+            builder.UseSetting("WhatsApp:SendingEnabled", "false");
+            builder.UseSetting("WhatsApp:CaptureEnabled", "false");
+            builder.ConfigureLogging(logging => logging.ClearProviders());
+            builder.ConfigureTestServices(services => services.AddSingleton<IOcrExtractor>(extractor));
+        }
+    }
+
+    private sealed class PolicyPreviewExtractor : IOcrExtractor
+    {
+        public int Calls { get; private set; }
+        public DocumentBlob? Document { get; private set; }
+
+        public Task<OcrExtractionResult> AnalyzeAsync(DocumentBlob document, IEnumerable<Vehicle> vehicles, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            Document = document;
+            return Task.FromResult(new OcrExtractionResult(FileCategory.Policy, 0.95m, [], new()
+            {
+                ["policyNumber"] = "SYNTH-READ-2026",
+                ["insurerName"] = "Synthetic Reviewed Insurer",
+                ["coverStartDate"] = "2026-09-01",
+                ["coverEndDate"] = "2027-08-31",
+                ["sumInsured"] = "21150.00",
+                ["premium"] = "798.12",
+                ["identityNumber"] = "SYNTHETIC-NOT-FOR-REVIEW",
+                ["unrelatedAccount"] = "SYNTHETIC-OTHER-ACCOUNT"
+            }, "Unfiltered synthetic document text", []));
+        }
     }
 
     private sealed class SchemaCreationBarrier : DbCommandInterceptor

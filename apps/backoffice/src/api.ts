@@ -4538,6 +4538,11 @@ export function previewInsuranceReceipt(id: string, receipt: InsuranceReceiptInp
 export function confirmInsuranceReceipt(id: string, receiptId: string) { return request<InsuranceReceipt>(`/api/insurance/${encodeURIComponent(id)}/receipts/${encodeURIComponent(receiptId)}/confirm`, { method: "POST", body: JSON.stringify({ confirmed: true }) }); }
 export function recordInsuranceInsurerPayment(id: string, payment: { idempotencyKey: string; amount: number; paidDate: string; reference: string }) { return request(`/api/insurance/${encodeURIComponent(id)}/insurer-payments`, { method: "POST", body: JSON.stringify(payment) }); }
 export function uploadInsuranceAttachment(id: string, kind: InsuranceAttachment["kind"], file: File) { return uploadFile<InsuranceAttachment>(`/api/insurance/${encodeURIComponent(id)}/attachments`, file, { kind }); }
+export function readInsurancePolicy(id: string, attachmentId: string) {
+  return request<{ fields: Record<string, string | null>; warnings: string[] }>(
+    `/api/insurance/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attachmentId)}/policy-preview`, { method: "POST" }
+  );
+}
 export function getInsuranceAttachment(id: string, attachmentId: string) { return requestBlob(`/api/insurance/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attachmentId)}`); }
 export function previewInsuranceImport(input: InsuranceImportInput) { return request<InsuranceImportPreview>("/api/insurance/import/preview", { method: "POST", body: JSON.stringify(input) }); }
 export function confirmInsuranceImport(input: InsuranceImportInput & { idempotencyKey: string }) { return request("/api/insurance/import/confirm", { method: "POST", body: JSON.stringify(input) }); }

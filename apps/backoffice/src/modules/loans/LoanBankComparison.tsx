@@ -134,6 +134,17 @@ export function LoanBankComparison({ loan, banks, loading, loadError, canProcess
           uploadOwner={{ ...uploadOwner, loanBankOptionId: bank.id, louPreview: true }}
           buttonLabel={`Upload / review LOU · ${bank.bankName} / 上传及复核`}
           applyLabel="Confirm this file’s bank terms / 确认此文件条款"
+          referenceFields={[
+            { name: "bankReference", label: "Bank reference / 银行编号" },
+            { name: "purchasePrice", label: "Purchase price (RM) / 购买价" },
+            { name: "purchasePriceBalance", label: "Balance of purchase price (RM) / 购买价余额" },
+            { name: "depositAmount", label: "Deposit (RM) / 订金" },
+            { name: "monthlyInstallment", label: "Monthly instalment (RM) / 月供" },
+            { name: "finalInstallment", label: "Final instalment (RM) / 最后一期" },
+            { name: "rentalRate", label: "Rental rate (%) / 租赁利率" },
+            { name: "handlingFee", label: "Handling fee (RM) / 手续费" },
+            { name: "processingFee", label: "Processing fee (RM) / 处理费" }
+          ]}
           fields={[
             { name: "loanBank", label: "Bank / 银行", type: "bank", required: true },
             { name: "loanAmount", label: "Loan amount / 贷款金额", type: "number", required: true },

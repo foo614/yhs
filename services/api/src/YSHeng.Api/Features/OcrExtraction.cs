@@ -409,7 +409,7 @@ public sealed class GoogleDocumentAiExtractor(
         GoogleDocumentAiRecognition recognition;
         try
         {
-            recognition = await client.RecognizeAsync(document, cancellationToken);
+            recognition = FinancialPdfText.Read(document, cancellationToken) ?? await client.RecognizeAsync(document, cancellationToken);
         }
         catch (Exception exception) when (
             document.Category == FileCategory.Voc &&
@@ -424,6 +424,10 @@ public sealed class GoogleDocumentAiExtractor(
             recognition.RawText,
             recognition.Confidence,
             recognition.Warnings);
+        if (document.Category == FileCategory.LoanDocument)
+            return LoanDocumentOcr.Apply(extraction, recognition.LayoutLines ?? []);
+        if (document.Category == FileCategory.Policy)
+            return InsurancePolicyOcr.Apply(extraction, recognition.LayoutLines ?? []);
         var mappedExtraction = GoogleDocumentAiEntityMapper.Apply(extraction, recognition.Entities);
         if (document.Category == FileCategory.Voc)
         {
@@ -1587,31 +1591,6 @@ public static class OcrExtractionParser
         }
 
         var warnings = new List<string>(initialWarnings);
-        if (document.Category == FileCategory.LoanDocument)
-        {
-            // Only labelled LOU values are safe drafts. A vehicle price or an
-            // instalment elsewhere in the document is not the approved loan.
-            string? UniqueValue(string pattern)
-            {
-                var values = Regex.Matches(text, pattern, RegexOptions.IgnoreCase | RegexOptions.Multiline)
-                    .Select(match => match.Groups["value"].Value.Trim())
-                    .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                return values.Length == 1 ? values[0] : null;
-            }
-
-            fields["loanBank"] = UniqueValue(@"^[ \t]*(?:bank(?: name)?|financier(?: name)?|lender(?: name)?|nama bank)[ \t]*:[ \t]*(?<value>[^\r\n]+)");
-            fields["loanAmount"] = UniqueValue(@"^\s*(?:loan amount|approved amount|financing amount|amount financed)\s*[:\-]?\s*(?:RM|MYR)?\s*(?<value>\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*$")?.Replace(",", "");
-            fields["interestRate"] = UniqueValue(@"^\s*(?:interest rate|profit rate|flat rate)\s*[:\-]?\s*(?<value>\d+(?:\.\d+)?)\s*%(?:\s*(?:p\.?a\.?|per annum))?\s*$");
-            fields["loanTenureMonths"] = UniqueValue(@"^\s*(?:tenure|loan tenure|financing tenure|period)\s*[:\-]?\s*(?<value>\d+)\s*months?\s*$");
-            fields["loanTerms"] = UniqueValue(@"^\s*(?:terms and conditions|terms & conditions|conditions|terms)\s*:?\s*\r?\n(?<value>[\s\S]+)\z");
-            fields["amount"] = fields["loanAmount"];
-            fields["nettPrice"] = null;
-            fields["salesPrice"] = null;
-            foreach (var key in new[] { "loanBank", "loanAmount", "interestRate", "loanTenureMonths", "loanTerms" })
-                if (string.IsNullOrWhiteSpace(fields[key]))
-                    warnings.Add($"LOU {key} was missing or ambiguous. Check the original document and enter it manually.");
-            warnings.Add("Review all extracted LOU values and the original bank terms before applying them.");
-        }
         if (document.Category != FileCategory.IdentityCard && string.IsNullOrWhiteSpace(fields["plateNumber"]))
         {
             warnings.Add("No car plate was detected. Please confirm the linked vehicle before saving.");
@@ -1655,7 +1634,7 @@ public static class OcrExtractionParser
             if (string.IsNullOrWhiteSpace(fields["year"])) warnings.Add("No manufacture year was detected. Confirm the VOC manually before saving vehicle details.");
         }
 
-        return new OcrExtractionResult(
+        var result = new OcrExtractionResult(
             document.Category,
             confidence,
             fields.Keys.ToDictionary(key => key, _ => 0.8m, StringComparer.OrdinalIgnoreCase),
@@ -1663,6 +1642,9 @@ public static class OcrExtractionParser
             text,
             warnings,
             lineItems);
+        return document.Category == FileCategory.LoanDocument
+            ? LoanDocumentOcr.Apply(result, [])
+            : result;
     }
 
     private static string? FindValue(string text, params string[] labels)
