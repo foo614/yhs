@@ -51,6 +51,9 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 builder.Services.Configure<GoogleDocumentAiOptions>(builder.Configuration.GetSection("Ocr:GoogleDocumentAi"));
 builder.Services.AddSingleton<IGoogleAccessTokenProvider, GoogleApplicationDefaultAccessTokenProvider>();
 builder.Services.AddHttpClient<GoogleDocumentAiClient>();
+builder.Services.AddHttpClient<FacebookReelClient>(client => client.Timeout = TimeSpan.FromSeconds(20))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+    .RemoveAllLoggers();
 builder.Services.AddHttpClient<JohorPublicHolidayImporter>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(20);
@@ -109,6 +112,7 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 if (workerEnabled)
 {
     builder.Services.AddHostedService<ReminderWorker>();
+    builder.Services.AddHostedService<FacebookReelSyncWorker>();
     builder.Services.AddHostedService<JohorPublicHolidayImportWorker>();
     builder.Services.AddHostedService<HrAttendanceAutoCheckoutWorker>();
 }
@@ -299,6 +303,43 @@ app.MapPost("/api/public/showroom-enquiries", async (ShowroomEnquiryRequest requ
 });
 
 var backOffice = app.MapGroup("/api").RequireAuthorization("BackOffice");
+backOffice.MapGet("/facebook-reels/mapping-options", async (FacebookReelClient client, AppDbContext db, CancellationToken ct) =>
+    Results.Ok(new
+    {
+        configured = client.Configured,
+        models = await db.VehicleCatalogModels.AsNoTracking().Where(model => model.IsActive)
+            .OrderBy(model => model.Make).ThenBy(model => model.Model)
+            .Select(model => new { model.Id, model.Make, model.Model }).ToListAsync(ct)
+    })).RequireAuthorization("Sales");
+
+backOffice.MapPost("/facebook-reels/mappings", FacebookReelAnalytics.CreateMappingAsync).RequireAuthorization("Sales");
+
+backOffice.MapGet("/dashboard/facebook-reels", async (FacebookReelClient client, AppDbContext db, CancellationToken ct) =>
+{
+    var rows = await (from reel in db.FacebookReelMappings.AsNoTracking()
+                      join model in db.VehicleCatalogModels.AsNoTracking() on reel.VehicleCatalogModelId equals model.Id
+                      select new
+                      {
+                          model.Id, model.Make, model.Model, reel.VideoId, reel.LifetimePlays,
+                          reel.LastSuccessAt, reel.LastAttemptAt, reel.SyncStatus
+                      }).ToListAsync(ct);
+
+    var models = rows.GroupBy(row => new { row.Id, row.Make, row.Model }).Select(group => new
+    {
+        group.Key.Id,
+        group.Key.Make,
+        group.Key.Model,
+        reelCount = group.Count(),
+        reportedCount = group.Count(row => row.LifetimePlays.HasValue),
+        lifetimePlays = group.Any(row => row.LifetimePlays.HasValue)
+            ? group.Sum(row => row.LifetimePlays) : null,
+        reels = group.OrderByDescending(row => row.LifetimePlays).ThenBy(row => row.VideoId)
+            .Select(row => new { row.VideoId, row.LifetimePlays, row.LastSuccessAt, row.LastAttemptAt, row.SyncStatus })
+    }).OrderByDescending(model => model.lifetimePlays).ThenBy(model => model.Make).ThenBy(model => model.Model);
+
+    return Results.Ok(new { configured = client.Configured, models });
+}).RequireAuthorization("Dashboard");
+
 InsuranceModule.MapRoutes(backOffice);
 InsuranceAutoCount.MapRoutes(backOffice);
 WhatsAppInsurance.MapRoutes(backOffice);
@@ -6783,6 +6824,7 @@ else
 }
 
 await InsuranceSchema.EnsureAsync(app);
+await FacebookReelAnalytics.EnsureSchemaAsync(app);
 await SeedData.EnsureWhatsAppSchemaAsync(app);
 await WhatsAppWorkflowEvents.EnsureSchemaAsync(app);
 if (whatsappAssistant.Ready)

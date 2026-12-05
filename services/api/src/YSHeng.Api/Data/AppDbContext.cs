@@ -7,6 +7,7 @@ namespace YSHeng.Api.Data;
 public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : IdentityDbContext<AppUser>(options)
 {
     public DbSet<Vehicle> Vehicles => Set<Vehicle>();
+    public DbSet<FacebookReelMapping> FacebookReelMappings => Set<FacebookReelMapping>();
     public DbSet<VehicleCatalogModel> VehicleCatalogModels => Set<VehicleCatalogModel>();
     public DbSet<Customer> Customers => Set<Customer>();
     public DbSet<Owner> Owners => Set<Owner>();
@@ -152,6 +153,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
         builder.Entity<LoanBankLouDocument>().HasKey(lou => lou.DocumentId);
         builder.Entity<LoanBankLouDocument>().HasOne<LoanBankOption>().WithMany().HasForeignKey(lou => lou.BankOptionId).OnDelete(DeleteBehavior.Cascade);
         builder.Entity<LoanBankLouDocument>().HasOne<DocumentBlob>().WithMany().HasForeignKey(lou => lou.DocumentId).OnDelete(DeleteBehavior.Restrict);
+        builder.Entity<FacebookReelMapping>().HasIndex(reel => reel.VideoId).IsUnique();
+        builder.Entity<FacebookReelMapping>().HasOne(reel => reel.VehicleCatalogModel)
+            .WithMany().HasForeignKey(reel => reel.VehicleCatalogModelId).OnDelete(DeleteBehavior.Restrict);
         builder.Entity<VehicleCatalogModel>().HasIndex(item => new { item.Make, item.Model }).IsUnique();
         builder.Entity<StockMovement>().HasIndex(movement => new { movement.VehicleId, movement.CreatedAt });
         builder.Entity<Supplier>().HasIndex(supplier => supplier.CompanyName).IsUnique();

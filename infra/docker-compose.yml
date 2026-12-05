@@ -25,6 +25,8 @@ services:
       ConnectionStrings__Default: Host=postgres;Port=5432;Database=${POSTGRES_DB:-ysheng};Username=${POSTGRES_USER:-ysheng};Password=${POSTGRES_PASSWORD:-ysheng_dev}
       AllowedOrigins__0: ${FRONTOFFICE_ORIGIN:-http://localhost:3000}
       AllowedOrigins__1: ${BACKOFFICE_ORIGIN:-http://localhost:3001}
+      FacebookReels__PageId: ${FACEBOOK_REELS_PAGE_ID:-}
+      FacebookReels__PageAccessToken: ${FACEBOOK_REELS_PAGE_ACCESS_TOKEN:-}
       SeedData__Enabled: ${SEED_DATA_ENABLED:-true}
       SeedAdmin__Email: ${SEED_ADMIN_EMAIL:-admin@ysheng.local}
       SeedAdmin__Password: ${SEED_ADMIN_PASSWORD:-ChangeMe123!}
@@ -53,6 +55,8 @@ services:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ASPNETCORE_URLS: http://+:8080
       ConnectionStrings__Default: Host=postgres;Port=5432;Database=${POSTGRES_DB:-ysheng};Username=${POSTGRES_USER:-ysheng};Password=${POSTGRES_PASSWORD:-ysheng_dev}
+      FacebookReels__PageId: ${FACEBOOK_REELS_PAGE_ID:-}
+      FacebookReels__PageAccessToken: ${FACEBOOK_REELS_PAGE_ACCESS_TOKEN:-}
       SeedData__Enabled: ${SEED_DATA_ENABLED:-true}
       Worker__Enabled: "true"
     depends_on:

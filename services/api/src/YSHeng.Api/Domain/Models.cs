@@ -1452,3 +1452,16 @@ public sealed record WhatsAppVehicleIntakeDraft
     public string? IcMime { get; set; }
     public long? ConfirmedAt { get; set; }
 }
+
+public sealed record FacebookReelMapping
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public string VideoId { get; init; } = "";
+    public string PageId { get; init; } = "";
+    public Guid VehicleCatalogModelId { get; init; }
+    public VehicleCatalogModel? VehicleCatalogModel { get; init; }
+    public long? LifetimePlays { get; set; }
+    public DateTimeOffset? LastSuccessAt { get; set; }
+    public DateTimeOffset? LastAttemptAt { get; set; }
+    public string SyncStatus { get; set; } = "Pending";
+}
