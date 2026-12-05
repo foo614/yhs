@@ -5443,7 +5443,7 @@ hr.MapGet("/dashboard", async (DateOnly? from, DateOnly? to, AppDbContext db, Ht
         days));
 });
 
-hr.MapGet("/availability-calendar", async (DateOnly? from, DateOnly? to, AppDbContext db, UserManager<AppUser> userManager, HttpContext context) =>
+hr.MapGet("/availability-calendar", async (DateOnly? from, DateOnly? to, bool? requestDecisions, AppDbContext db, UserManager<AppUser> userManager, HttpContext context) =>
 {
     var today = DateOnly.FromDateTime(DateTime.UtcNow);
     var startDate = from ?? today;
@@ -5453,15 +5453,20 @@ hr.MapGet("/availability-calendar", async (DateOnly? from, DateOnly? to, AppDbCo
     var isHrManager = DepartmentAccess.IsHrManager(context.User);
     var currentStaffId = StaffIdentity.CurrentUserId(context);
     var staff = await userManager.Users.AsNoTracking().ToDictionaryAsync(user => user.Id, user => user.DisplayName);
-    var approvedLeaves = await db.HrLeaveRequests.AsNoTracking()
-        .Where(leave => leave.Status == HrLeaveStatus.Approved && leave.StartDate <= endDate && leave.EndDate >= startDate)
+    var showDecisions = requestDecisions == true;
+    var leaves = await db.HrLeaveRequests.AsNoTracking()
+        .Where(leave => leave.StartDate <= endDate && leave.EndDate >= startDate &&
+            (leave.Status == HrLeaveStatus.Approved ||
+             (showDecisions && leave.Status == HrLeaveStatus.Rejected && (isHrManager || leave.StaffUserId == currentStaffId))))
         .ToListAsync();
-    var approvedTrips = await db.HrBusinessTrips.AsNoTracking()
-        .Where(trip => trip.Status == HrBusinessTripStatus.Approved && trip.StartDate <= endDate && trip.EndDate >= startDate)
+    var trips = await db.HrBusinessTrips.AsNoTracking()
+        .Where(trip => trip.StartDate <= endDate && trip.EndDate >= startDate &&
+            (trip.Status == HrBusinessTripStatus.Approved ||
+             (showDecisions && trip.Status == HrBusinessTripStatus.Rejected && (isHrManager || trip.StaffUserId == currentStaffId))))
         .ToListAsync();
     var result = new List<HrAvailabilityCalendarItem>();
 
-    foreach (var leave in approvedLeaves)
+    foreach (var leave in leaves)
     {
         var isOwner = isHrManager || leave.StaffUserId == currentStaffId;
         result.Add(new HrAvailabilityCalendarItem(
@@ -5470,12 +5475,13 @@ hr.MapGet("/availability-calendar", async (DateOnly? from, DateOnly? to, AppDbCo
             leave.StartDate,
             leave.EndDate,
             "Leave",
-            "Busy",
-            isOwner ? null : null,
-            isOwner ? leave.Reason : null));
+            showDecisions ? leave.Status.ToString() : "Busy",
+            null,
+            !showDecisions && isOwner ? leave.Reason : null,
+            leave.Id, leave.StartSession, leave.EndSession));
     }
 
-    foreach (var trip in approvedTrips)
+    foreach (var trip in trips)
     {
         var isOwner = isHrManager || trip.StaffUserId == currentStaffId;
         result.Add(new HrAvailabilityCalendarItem(
@@ -5484,9 +5490,10 @@ hr.MapGet("/availability-calendar", async (DateOnly? from, DateOnly? to, AppDbCo
             trip.StartDate,
             trip.EndDate,
             "Outstation",
-            "Busy",
-            isOwner ? trip.Location : null,
-            isOwner ? trip.Purpose : null));
+            showDecisions ? trip.Status.ToString() : "Busy",
+            !showDecisions && isOwner ? trip.Location : null,
+            !showDecisions && isOwner ? trip.Purpose : null,
+            trip.Id));
     }
 
     return Results.Ok(result.OrderBy(item => item.StartDate).ThenBy(item => item.StaffDisplayName));
@@ -6097,6 +6104,9 @@ hr.MapPost("/leave-requests/preview", async (HrLeaveCalculationPreviewRequest re
     var effectiveStaffUserId = DepartmentAccess.IsHrManager(context.User) && !string.IsNullOrWhiteSpace(request.StaffUserId) ? request.StaffUserId : actor;
     if (!await db.Users.AnyAsync(user => user.Id == effectiveStaffUserId, cancellationToken)) return Results.BadRequest(new ApiError("Select an existing staff member."));
     var calculation = await HrLeaveCalculationService.CalculateAsync(db, effectiveStaffUserId, request.StartDate, request.EndDate, request.StartSession, request.EndSession, cancellationToken);
+    if (calculation.Days > 0 && await HrLeaveStore.HasOverlapAsync(db, effectiveStaffUserId, request.StartDate, request.EndDate,
+        request.StartSession, request.EndSession, includePending: true, cancellationToken))
+        return Results.Conflict(new ApiError(HrLeaveStore.ActiveOverlapMessage));
     return Results.Ok(new HrLeaveCalculationPreviewResponse(effectiveStaffUserId, calculation.Days, calculation.ScheduledDates, calculation.HolidayDates));
 });
 
@@ -6109,7 +6119,7 @@ hr.MapPost("/leave-requests", async (HrLeaveRequest request, AppDbContext db, Ht
     var effectiveStaffUserId = DepartmentAccess.IsHrManager(context.User) && !string.IsNullOrWhiteSpace(request.StaffUserId) ? request.StaffUserId : staffUserId;
     var inputValidation = HrRules.ValidateLeaveCalculationInput(request.StartDate, request.EndDate, request.StartSession, request.EndSession);
     if (!inputValidation.IsValid) return Results.BadRequest(inputValidation);
-    var calculation = await HrLeaveCalculationService.CalculateAsync(db, effectiveStaffUserId, request.StartDate, request.EndDate, request.StartSession, request.EndSession);
+    var calculation = await HrLeaveCalculationService.CalculateAsync(db, effectiveStaffUserId, request.StartDate, request.EndDate, request.StartSession, request.EndSession, ct);
     var leave = request with
     {
         StaffUserId = effectiveStaffUserId,
@@ -6123,6 +6133,9 @@ hr.MapPost("/leave-requests", async (HrLeaveRequest request, AppDbContext db, Ht
     };
     var validation = HrRules.ValidateLeaveRequest(leave);
     if (!validation.IsValid) return Results.BadRequest(validation);
+    if (await HrLeaveStore.HasOverlapAsync(db, effectiveStaffUserId, leave.StartDate, leave.EndDate,
+        leave.StartSession, leave.EndSession, includePending: true, ct))
+        return Results.Conflict(new ApiError(HrLeaveStore.ActiveOverlapMessage));
     db.HrLeaveRequests.Add(leave);
     ApiAudit.Add(db, context.User, "hr.leave.created", nameof(HrLeaveRequest), leave.Id);
     await WhatsAppLeaveSubmission.StageAsync(db, assistant, dispatch, leave, staffUserId,
@@ -6140,6 +6153,11 @@ hr.MapPut("/leave-requests/{id:guid}/decision", async (Guid id, HrLeaveDecisionR
     if (await HrWorkflowStore.HasLockedPayrollRange(db, existing.StaffUserId, existing.StartDate, existing.EndDate)) return Results.Conflict(new ApiError("Payroll is under review or locked for these dates."));
     var decisionValidation = HrRules.ValidateLeaveDecision(existing, decision.Status);
     if (!decisionValidation.IsValid) return Results.BadRequest(decisionValidation);
+    // HR can choose which legacy pending request to approve, but already-approved leave takes precedence.
+    if (decision.Status == HrLeaveStatus.Approved &&
+        await HrLeaveStore.HasOverlapAsync(db, existing.StaffUserId, existing.StartDate, existing.EndDate,
+            existing.StartSession, existing.EndSession, includePending: false, context.RequestAborted))
+        return Results.Conflict(new ApiError(HrLeaveStore.ApprovalOverlapMessage));
     var balance = await db.HrLeaveBalances.FirstOrDefaultAsync(item => item.StaffUserId == existing.StaffUserId);
     var hasMedicalCertificate = existing.MedicalCertificateDocumentId is { } documentId &&
         await db.DocumentBlobs.Where(item => item.Id == documentId && item.Category == FileCategory.MedicalCertificate)
