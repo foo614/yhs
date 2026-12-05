@@ -695,6 +695,7 @@ async function verifyDashboardClarity() {
   await page.unroute(summaryPattern, fail);
   await page.locator(".dashboardSnapshotActions").getByRole("button", { name: "Refresh summary", exact: true }).click();
   await expect(status("Summary")).not.toContainText("Update failed");
+  await expect(status("Summary")).not.toContainText("Loading");
   await expect(status("Summary").locator("time")).toBeVisible();
   // A failed action refresh preserves its last complete timestamp, never all clear.
   await page.route("**/api/priority-actions", fail);
