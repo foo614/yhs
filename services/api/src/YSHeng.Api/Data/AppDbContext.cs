@@ -27,6 +27,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
     public DbSet<PurchaseInvoiceRevisionLine> PurchaseInvoiceRevisionLines => Set<PurchaseInvoiceRevisionLine>();
     public DbSet<RepairJob> RepairJobs => Set<RepairJob>();
     public DbSet<RepairReceipt> RepairReceipts => Set<RepairReceipt>();
+    public DbSet<SourceRepairReceipt> SourceRepairReceipts => Set<SourceRepairReceipt>();
     public DbSet<RepairReceiptItem> RepairReceiptItems => Set<RepairReceiptItem>();
     public DbSet<SupplierInvoice> SupplierInvoices => Set<SupplierInvoice>();
     public DbSet<LoanApplication> LoanApplications => Set<LoanApplication>();
@@ -192,6 +193,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
         builder.Entity<DocumentBlob>().HasIndex(document => document.OwnerId);
         builder.Entity<DocumentBlob>().HasIndex(document => document.OwnershipType);
         builder.Entity<DocumentBlob>().HasIndex(document => document.RepairJobId);
+        builder.Entity<DocumentBlob>().HasOne<DocumentBlob>().WithMany().HasForeignKey(document => document.OriginalRepairDocumentId).OnDelete(DeleteBehavior.Restrict);
         builder.Entity<DocumentBlob>().HasIndex(document => document.PaymentRecordId);
         builder.Entity<DocumentBlob>().HasIndex(document => document.CollectionTransactionId);
         builder.Entity<DocumentBlob>().HasIndex(document => document.DeliveryScheduleId);
@@ -209,6 +211,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
         builder.Entity<DeliveryActivity>().HasIndex(activity => new { activity.DeliveryScheduleId, activity.CreatedAt });
         builder.Entity<RepairReceipt>().HasIndex(receipt => receipt.RepairJobId);
         builder.Entity<RepairReceipt>().HasIndex(receipt => receipt.DocumentId).IsUnique();
+        builder.Entity<SourceRepairReceipt>().HasOne<DocumentBlob>().WithMany().HasForeignKey(receipt => receipt.DocumentId).OnDelete(DeleteBehavior.Restrict);
+        builder.Entity<SourceRepairReceipt>().HasIndex(receipt => new { receipt.SupplierId, receipt.NormalizedInvoiceNumber }).IsUnique();
+        builder.Entity<RepairReceipt>().HasOne<SourceRepairReceipt>().WithMany().HasForeignKey(receipt => receipt.SourceRepairReceiptId).OnDelete(DeleteBehavior.Restrict);
+        builder.Entity<SupplierInvoice>().HasOne<SourceRepairReceipt>().WithMany().HasForeignKey(invoice => invoice.SourceRepairReceiptId).OnDelete(DeleteBehavior.Restrict);
         builder.Entity<RepairReceiptItem>().HasIndex(item => new { item.RepairReceiptId, item.SortOrder });
         builder.Entity<FinanceInvoice>().Property(invoice => invoice.Content).HasColumnType("bytea");
         builder.Entity<FinanceInvoice>().HasIndex(invoice => invoice.PaymentRecordId).IsUnique();

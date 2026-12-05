@@ -2285,12 +2285,21 @@ public static class OcrExtractionParser
         return null;
     }
 
+    internal static IEnumerable<string> RegisteredRepairPlates(string text, IEnumerable<Vehicle> vehicles)
+    {
+        return vehicles.Select(vehicle => VehicleRules.NormalizeMalaysiaPlate(vehicle.PlateNumber))
+            .Where(plate => plate.Length >= 4)
+            .Distinct(StringComparer.Ordinal)
+            .Where(plate =>
+            {
+                var pattern = string.Join(@"[ \t]*", plate.Select(character => Regex.Escape(character.ToString())));
+                return Regex.IsMatch(text, $@"(?<![\p{{L}}\p{{N}}]){pattern}(?![\p{{L}}\p{{N}}])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            });
+    }
+
     private static string? FindRepairVehiclePlate(string text, IEnumerable<Vehicle> vehicles)
     {
-        var knownPlate = vehicles
-            .Select(vehicle => vehicle.PlateNumber.Trim())
-            .Where(plate => plate.Length >= 4)
-            .FirstOrDefault(plate => text.Contains(plate, StringComparison.OrdinalIgnoreCase));
+        var knownPlate = RegisteredRepairPlates(text, vehicles).FirstOrDefault();
         if (!string.IsNullOrWhiteSpace(knownPlate)) return knownPlate;
 
         var soldTo = Regex.Match(text, @"(?is)\bSOLD\s+TO\b(?<block>.*?)(?:\bTEL\b|\bDATE\b|\bITEM\b)");

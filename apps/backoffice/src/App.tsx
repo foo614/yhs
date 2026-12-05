@@ -104,7 +104,8 @@ import { compareRecordDates, newestRecordsFirst } from "./recordDates";
 import { DocumentUploadChecklist } from "./modules/shared/DocumentUploadChecklist";
 import { DocumentPreviewDrawer, documentPreviewKind, type DocumentPreviewSource } from "./modules/shared/DocumentPreviewDrawer";
 import { PreviewDocumentUpload } from "./modules/shared/PreviewDocumentUpload";
-import { OcrUploadReview, type OcrFieldSection, type OcrReviewValues } from "./modules/shared/OcrUploadReview";
+import { OcrUploadReview, type OcrReviewValues } from "./modules/shared/OcrUploadReview";
+import { RepairReceiptBatchForm } from "./modules/repairs/RepairReceiptBatchForm";
 import { ModuleGuideExperience } from "./modules/shared/ModuleGuideExperience";
 import { OperationsProTable as Table, operationsKeywordFromFields } from "./modules/shared/OperationsProTable";
 import { VehiclePage } from "./modules/vehicles/VehiclePage";
@@ -145,13 +146,11 @@ import {
   createPayment,
   createPaymentVoucher,
   createPurchaseInvoiceRevision,
-  createRepair,
-  createRepairWithReceipt,
+  createRepairReceiptBatch,
   confirmRepairReceipt,
   createSettlementReminder,
   createStaffUser,
   createSupplier,
-  createSupplierInvoice,
   createVehicleIntake,
   customerFromLead,
   customerSelectLabel,
@@ -280,8 +279,7 @@ import {
   type CashHandover,
   type CashHandoverPaymentLookup,
   type ConfirmRepairReceiptRequest,
-  type CreateRepairWithReceiptRequest,
-  type CreateRepairWithReceiptResponse,
+  type RepairReceiptBatchInput,
   type CreateStaffUserRequest,
   type CurrentUser,
   type Customer,
@@ -362,24 +360,6 @@ function browserModuleGuideStorage(): Storage | null {
 }
 
 const staffRoles: StaffRole[] = assignableStaffRoles;
-
-const repairReceiptOcrSections = {
-  supplier: {
-    key: "supplier",
-    title: "Supplier details / 供应商资料",
-    description: "Use this information to match an active supplier master record."
-  },
-  receipt: {
-    key: "receipt",
-    title: "Receipt and vehicle / 收据与车辆",
-    description: "Check the receipt reference and the plate printed on this document."
-  },
-  amountAndItems: {
-    key: "amount-and-items",
-    title: "Amount and receipt items / 金额与项目",
-    description: "Confirm the total and each line item before continuing."
-  }
-} satisfies Record<string, OcrFieldSection>;
 
 const bilingual = {
   dashboard: "Dashboard / 工作看板",
@@ -1449,17 +1429,14 @@ export default function App() {
               repairs={repairs}
               canApproveRepairs={currentRoles.includes("BossAdmin")}
               onRefreshRepairRecords={async () => { const [jobs, invoices] = await Promise.all([getRepairs(), getSupplierInvoices()]); setRepairs(jobs); setSupplierInvoices(invoices); }}
-              onCreateInvoice={(invoice) => runCreate(() => createSupplierInvoice(invoice), (record) => setSupplierInvoices((items) => [record, ...items]), "Supplier invoice created")}
               onUpdateInvoice={(invoice, expected) => runUpdate(() => updateSupplierInvoice(invoice, expected), (record) => setSupplierInvoices((items) => replaceById(items, record)), "Supplier invoice updated")}
-              onCreateRepair={(repair) => runCreate(() => createRepair(repair), (record) => setRepairs((items) => [record, ...items]), "Repair task created")}
-              onCreateRepairWithReceipt={(request) => runCreateWithResult(
-                () => createRepairWithReceipt(request),
-                (record) => {
-                  setRepairs((items) => [record.repair, ...items]);
-                  setSupplierInvoices((items) => [record.invoice, ...items]);
-                },
-                "Repair and receipt created"
-              )}
+              onCreateRepairReceiptBatch={async (batch, files) => {
+                const created = await createRepairReceiptBatch(batch, files);
+                const allocations = created.receipts.flatMap((receipt) => receipt.allocations);
+                setRepairs((items) => [...allocations.map((item) => item.repair), ...items]);
+                setSupplierInvoices((items) => [...allocations.map((item) => item.invoice), ...items]);
+                notifySuccess("Repair receipts saved", `${created.receipts.length} receipt(s) and ${allocations.length} vehicle allocation(s) saved.`);
+              }}
               onUpdateRepair={(repair) => runUpdate(() => updateRepair(repair), (record) => setRepairs((items) => replaceById(items, record)), "Repair task updated")}
               onConfirmReceipt={(repairId, receipt) => confirmRepairReceipt(repairId, receipt)}
               onApproveRepair={(repairId, notes) => runUpdate(() => approveRepair(repairId, notes, repairs.find(repair => repair.id === repairId)?.cost), (record) => setRepairs((items) => replaceById(items, record)), "Repair approved")}
@@ -3221,30 +3198,6 @@ export function repairReceiptDraftFromOcr(values: OcrReviewValues, job: OcrJob):
   };
 }
 
-export type SupplierOcrMatchInput = Pick<Supplier, "companyName"> & Partial<Pick<Supplier, "registrationNumber" | "tinNumber" | "address" | "phone" | "contactPerson">>;
-
-type SupplierDraftPrefill = SupplierOcrMatchInput;
-
-type ReceiptSupplierResolution =
-  | { kind: "matched"; supplier: Supplier }
-  | { kind: "inactive"; supplier: Supplier }
-  | { kind: "missing" };
-
-function supplierDraftPrefillFromOcr(values: OcrReviewValues): SupplierDraftPrefill | undefined {
-  const valueFor = (name: string) => String(values[name] ?? "").trim() || undefined;
-  const companyName = valueFor("supplierName");
-  if (!companyName) return undefined;
-
-  return {
-    companyName,
-    registrationNumber: valueFor("supplierRegistrationNumber"),
-    tinNumber: valueFor("supplierTinNumber"),
-    address: valueFor("supplierAddress"),
-    phone: valueFor("supplierPhone"),
-    contactPerson: valueFor("supplierContactPerson")
-  };
-}
-
 type RefurbishmentTableRecord = RefurbishmentRecord & {
   plateNumber: string;
   createdAt: string;
@@ -3280,48 +3233,7 @@ export function filterSupplierMaster(suppliers: Supplier[], keyword: string, sta
   ]) && (status === "All" || supplier.status === status));
 }
 
-export function supplierMasterMatchFromOcr(suppliers: Supplier[], source: SupplierOcrMatchInput | string | undefined): Supplier | undefined {
-  const receiptSupplier = typeof source === "string" ? { companyName: source } : source;
-  if (!receiptSupplier) return undefined;
-
-  const identifiers = [
-    [receiptSupplier.tinNumber, (supplier: Supplier) => supplier.tinNumber],
-    [receiptSupplier.registrationNumber, (supplier: Supplier) => supplier.registrationNumber],
-    [receiptSupplier.phone, (supplier: Supplier) => supplier.phone]
-  ] as const;
-  const identityMatches = suppliers.filter((supplier) => identifiers.some(([value, supplierValue]) => {
-    const normalizedValue = normalizeSupplierIdentifier(value);
-    return Boolean(normalizedValue) && normalizedValue === normalizeSupplierIdentifier(supplierValue(supplier));
-  }));
-  if (identityMatches.length === 1) return identityMatches[0];
-  if (identityMatches.length > 1) return undefined;
-
-  const normalizedName = normalizeSupplierIdentifier(receiptSupplier.companyName);
-  if (!normalizedName) return undefined;
-  const nameMatches = suppliers.filter((supplier) => normalizeSupplierIdentifier(supplier.companyName) === normalizedName);
-  return nameMatches.length === 1 ? nameMatches[0] : undefined;
-}
-
-function normalizeSupplierIdentifier(value?: string) {
-  return value?.toLocaleLowerCase().replace(/[^a-z0-9]/gi, "") ?? "";
-}
-
-export type ReceiptVehicleMatch =
-  | { kind: "matched"; vehicle: VehicleLookup }
-  | { kind: "different"; vehicle: VehicleLookup }
-  | { kind: "notFound"; plate: string };
-
-export function receiptVehicleMatchFromOcr(vehicles: VehicleLookup[], selectedVehicleId: string | undefined, receiptPlate: string | undefined): ReceiptVehicleMatch | undefined {
-  const plate = receiptPlate?.trim();
-  const normalizedPlate = normalizePlate(plate);
-  if (!plate || !normalizedPlate) return undefined;
-
-  const matches = vehicles.filter((vehicle) => normalizePlate(vehicle.plateNumber) === normalizedPlate);
-  if (matches.length !== 1) return { kind: "notFound", plate };
-  return matches[0].id === selectedVehicleId
-    ? { kind: "matched", vehicle: matches[0] }
-    : { kind: "different", vehicle: matches[0] };
-}
+export { receiptVehicleMatchFromOcr, supplierMasterMatchFromOcr } from "./repairs";
 
 export function filterDeliveryAccountingCharges(
   charges: DeliveryAccountingCharge[],
@@ -3444,10 +3356,8 @@ function RepairPage({
   supplierInvoices,
   repairs,
   canApproveRepairs,
-  onCreateInvoice,
   onUpdateInvoice,
-  onCreateRepair,
-  onCreateRepairWithReceipt,
+  onCreateRepairReceiptBatch,
   onUpdateRepair,
   onConfirmReceipt,
   onApproveRepair,
@@ -3460,10 +3370,8 @@ function RepairPage({
   supplierInvoices: SupplierInvoice[];
   repairs: RepairJob[];
   canApproveRepairs: boolean;
-  onCreateInvoice: (invoice: SupplierInvoice) => Promise<void>;
   onUpdateInvoice: (invoice: SupplierInvoice, expected?: SupplierInvoice) => Promise<void>;
-  onCreateRepair: (repair: RepairJob) => Promise<void>;
-  onCreateRepairWithReceipt: (request: CreateRepairWithReceiptRequest) => Promise<CreateRepairWithReceiptResponse>;
+  onCreateRepairReceiptBatch: (batch: RepairReceiptBatchInput, files: File[]) => Promise<void>;
   onUpdateRepair: (repair: RepairJob) => Promise<void>;
   onConfirmReceipt: (repairId: string, receipt: ConfirmRepairReceiptRequest) => Promise<unknown>;
   onApproveRepair: (repairId: string, notes?: string) => Promise<void>;
@@ -3481,17 +3389,8 @@ function RepairPage({
   const [supplierStatus, setSupplierStatus] = useState<Supplier["status"] | "All">("All");
   const [mobileSupplierPage, setMobileSupplierPage] = useState(1);
   const [supplierPageSize, setSupplierPageSize] = useState(10);
-  const [repairCreateMode, setRepairCreateMode] = useState<"receipt" | "manual">("receipt");
-  const [receiptDraft, setReceiptDraft] = useState<ConfirmRepairReceiptRequest | null>(null);
-  const [repairCreateForm] = Form.useForm();
+  const [repairBatchSaving, setRepairBatchSaving] = useState(false);
   const [supplierCreateForm] = Form.useForm();
-  const repairCreateVehicleId = Form.useWatch("vehicleId", repairCreateForm) as string | undefined;
-  const repairCreateSupplierId = Form.useWatch("supplierId", repairCreateForm) as string | undefined;
-  const repairCreateReceiptPlate = Form.useWatch("plateNumberOnInvoice", repairCreateForm) as string | undefined;
-  const receiptVehicleMatch = receiptVehicleMatchFromOcr(vehicles, repairCreateVehicleId, repairCreateReceiptPlate);
-  const [receiptSupplierResolution, setReceiptSupplierResolution] = useState<ReceiptSupplierResolution | null>(null);
-  const [unmatchedReceiptSupplier, setUnmatchedReceiptSupplier] = useState<SupplierDraftPrefill | null>(null);
-  const [creatingSupplierFromReceipt, setCreatingSupplierFromReceipt] = useState(false);
   const [documentReloadKey, setDocumentReloadKey] = useState(0);
   const [repairDocuments, setRepairDocuments] = useState<VehicleDocument[]>([]);
   const [repairDocumentsLoading, setRepairDocumentsLoading] = useState(false);
@@ -3517,20 +3416,11 @@ function RepairPage({
 
   const closeSupplierCreate = () => {
     setSupplierCreateOpen(false);
-    setCreatingSupplierFromReceipt(false);
     supplierCreateForm.resetFields();
   };
 
   const openNewSupplier = () => {
-    setCreatingSupplierFromReceipt(false);
     supplierCreateForm.resetFields();
-    setSupplierCreateOpen(true);
-  };
-
-  const openSupplierDraftFromReceipt = (prefill: SupplierDraftPrefill) => {
-    setCreatingSupplierFromReceipt(true);
-    supplierCreateForm.resetFields();
-    supplierCreateForm.setFieldsValue(prefill);
     setSupplierCreateOpen(true);
   };
 
@@ -3650,6 +3540,7 @@ function RepairPage({
     });
   };
   if (selectedRepair) {
+    const hasBatchReceipt = repairReceipts.some(({ receipt }) => Boolean(receipt.sourceRepairReceiptId));
     return (
       <Space direction="vertical" size={16} className="fullWidth">
         <Button onClick={() => setUploadRepairId("")}>Back to Repair List</Button>
@@ -3699,9 +3590,9 @@ function RepairPage({
               await onUpdateRepair(repair);
             }}
           >
-            <Form.Item name="vehicleId" label="Car Plate" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.plateNumber }))} /></Form.Item>
+            <Form.Item name="vehicleId" label="Car Plate" rules={[{ required: true }]}><Select disabled={hasBatchReceipt} showSearch optionFilterProp="label" options={vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.plateNumber }))} /></Form.Item>
             <Form.Item name="whatToDo" label="Repair title / 整备标题" rules={[{ required: true }]}><Input placeholder="Example: Windscreen replacement" /></Form.Item>
-            <Form.Item name="cost" label="Cost / 费用 (RM)"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
+            <Form.Item name="cost" label="Cost / 费用 (RM)"><InputNumber disabled={hasBatchReceipt} className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
             <Form.Item name="assignedTo" label="Repair owner / 负责人"><Input placeholder="Staff or workshop name" /></Form.Item>
             <Form.Item name="startedOn" label="Started on / 开始日期"><DatePicker className="fullWidth" format="YYYY-MM-DD" /></Form.Item>
             <Form.Item name="expectedCompletionDate" label="Expected completion / 预计完成"><DatePicker className="fullWidth" format="YYYY-MM-DD" /></Form.Item>
@@ -3725,7 +3616,7 @@ function RepairPage({
                 return {
                   label: documentCategoryLabel(category),
                   isPresent,
-                  action: (
+                  action: hasBatchReceipt ? undefined : (
                     <OcrUploadReview
                       vehicleId={selectedRepair.vehicleId}
                       resumeJobId={resumeOcrJobId}
@@ -3748,17 +3639,12 @@ function RepairPage({
                       ]}
                       onUploaded={() => setDocumentReloadKey((value) => value + 1)}
                       onApply={async (values, job) => {
-                        const items = repairReceiptItemsFromOcr(job);
+                        const draft = repairReceiptDraftFromOcr(values, job);
+                        const items = draft.items;
                         if (items.some((item) => !item.description)) {
                           throw new Error("Add a repair item description before confirming this receipt.");
                         }
-                        await onConfirmReceipt(selectedRepair.id, {
-                          documentId: job.documentId,
-                          supplierName: String(values.supplierName ?? "").trim() || undefined,
-                          invoiceNumber: String(values.invoiceNumber ?? "").trim() || undefined,
-                          totalAmount: Number(values.amount ?? 0),
-                          items
-                        });
+                        await onConfirmReceipt(selectedRepair.id, draft);
                         setDocumentReloadKey((value) => value + 1);
                         message.success(`${items.length} repair item${items.length === 1 ? "" : "s"} saved under this receipt.`);
                       }}
@@ -3798,6 +3684,7 @@ function RepairPage({
   }
 
   if (selectedSupplierInvoice) {
+    const isReceiptAllocation = Boolean(selectedSupplierInvoice.sourceRepairReceiptId);
     const plateStatus = supplierInvoicePlateStatus(selectedSupplierInvoice, vehicles);
     const agingStatus = supplierInvoiceAgingStatus(selectedSupplierInvoice);
     return (
@@ -3835,6 +3722,15 @@ function RepairPage({
                 dueDate: supplierInvoiceDateValue(values.dueDate),
                 paidAt: supplierInvoiceDateValue(values.paidAt)
               };
+              if (isReceiptAllocation) {
+                const dueDateError = supplierInvoiceDateBlockReason(invoice);
+                if (dueDateError) {
+                  message.warning(dueDateError);
+                  return;
+                }
+                await onUpdateInvoice({ ...selectedSupplierInvoice, dueDate: invoice.dueDate }, selectedSupplierInvoice);
+                return;
+              }
               const blockReason = supplierInvoiceCreateBlockReason(invoice, supplierInvoices, vehicles);
               if (blockReason) {
                 message.warning(blockReason);
@@ -3845,15 +3741,15 @@ function RepairPage({
             }}
           >
             <Form.Item name="id" label="Selected Supplier Invoice"><Select options={supplierInvoices.map((invoice) => ({ value: invoice.id, label: `${invoice.supplierName} / ${invoice.invoiceNumber}` }))} onChange={selectSupplierInvoice} /></Form.Item>
-            <Form.Item name="vehicleId" label="Car Plate" rules={[{ required: true }]}><Select className="repairVehicleSelect" showSearch optionFilterProp="label" options={repairVehicleOptions} optionRender={(option) => <div className="repairVehicleOption"><strong>{option.data.plateNumber}</strong><span>{option.data.vehicleDescription}</span></div>} labelRender={(selected) => {
+            <Form.Item name="vehicleId" label="Car Plate" rules={[{ required: true }]}><Select disabled={isReceiptAllocation} className="repairVehicleSelect" showSearch optionFilterProp="label" options={repairVehicleOptions} optionRender={(option) => <div className="repairVehicleOption"><strong>{option.data.plateNumber}</strong><span>{option.data.vehicleDescription}</span></div>} labelRender={(selected) => {
                const vehicle = vehicles.find((item) => item.id === selected.value);
                return vehicle ? <div className="repairVehicleOption"><strong>{vehicle.plateNumber}</strong><span>{repairVehicleDescription(vehicle)}</span></div> : selected.label;
              }} /></Form.Item>
-            <Form.Item name="supplierId" label="Supplier" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={supplierMaster.filter((supplier) => isSupplierUsable(supplier) || supplier.id === selectedSupplierInvoice.supplierId).map((supplier) => ({ value: supplier.id, label: supplier.status === "Inactive" ? `${supplier.companyName} (Inactive; retained record)` : supplier.companyName, disabled: supplier.status === "Inactive" }))} /></Form.Item>
-            <Form.Item name="invoiceNumber" label="Invoice" rules={[{ required: true }]}><Input /></Form.Item>
-            <Form.Item name="invoiceDate" label="Invoice date" getValueProps={supplierInvoiceDatePickerProps} getValueFromEvent={supplierInvoiceDateFromPicker}><DatePicker className="fullWidth" format="YYYY-MM-DD" onKeyDown={handleInvoiceDateKeyDown} /></Form.Item>
-            <Form.Item name="plateNumberOnInvoice" label="Plate on Supplier Invoice / 发票车牌"><Input placeholder="Plate number printed on supplier invoice" /></Form.Item>
-            <Form.Item name="amount" label="Amount / 金额 (RM)" rules={supplierInvoiceAmountRules}><ReceiptTotalInput /></Form.Item>
+            <Form.Item name="supplierId" label="Supplier" rules={[{ required: true }]}><Select disabled={isReceiptAllocation} showSearch optionFilterProp="label" options={supplierMaster.filter((supplier) => isSupplierUsable(supplier) || supplier.id === selectedSupplierInvoice.supplierId).map((supplier) => ({ value: supplier.id, label: supplier.status === "Inactive" ? `${supplier.companyName} (Inactive; retained record)` : supplier.companyName, disabled: supplier.status === "Inactive" }))} /></Form.Item>
+            <Form.Item name="invoiceNumber" label="Invoice" rules={[{ required: true }]}><Input disabled={isReceiptAllocation} /></Form.Item>
+            <Form.Item name="invoiceDate" label="Invoice date" getValueProps={supplierInvoiceDatePickerProps} getValueFromEvent={supplierInvoiceDateFromPicker}><DatePicker className="fullWidth" format="YYYY-MM-DD" onKeyDown={handleInvoiceDateKeyDown} disabled={isReceiptAllocation} /></Form.Item>
+            <Form.Item name="plateNumberOnInvoice" label="Plate on Supplier Invoice / 发票车牌"><Input disabled={isReceiptAllocation} placeholder="Plate number printed on supplier invoice" /></Form.Item>
+            <Form.Item name="amount" label="Amount / 金额 (RM)" rules={supplierInvoiceAmountRules}><ReceiptTotalInput disabled={isReceiptAllocation} /></Form.Item>
             <Form.Item name="dueDate" label="Due Date" dependencies={["invoiceDate"]} rules={[supplierInvoiceDateRule("dueDate")]} getValueProps={supplierInvoiceDatePickerProps} getValueFromEvent={supplierInvoiceDateFromPicker}><DatePicker className="fullWidth" format="YYYY-MM-DD" onKeyDown={handleInvoiceDateKeyDown} /></Form.Item>
             <Form.Item name="paidAt" label="Paid Date" dependencies={["invoiceDate"]} rules={[supplierInvoiceDateRule("paidAt")]} getValueProps={supplierInvoiceDatePickerProps} getValueFromEvent={supplierInvoiceDateFromPicker}><DatePicker disabled className="fullWidth" format="YYYY-MM-DD" onKeyDown={handleInvoiceDateKeyDown} /></Form.Item>
             <Form.Item className="formActions"><Button type="primary" htmlType="submit">Update Supplier Invoice</Button></Form.Item>
@@ -3976,7 +3872,7 @@ function RepairPage({
       </details>
       <Modal width={dialogWidths.form} centered
         mask={{ closable: false }}
-        title={<>{creatingSupplierFromReceipt ? "Create supplier from receipt / 从收据建立供应商" : "New Supplier / 新增供应商"}{creatingSupplierFromReceipt && unmatchedReceiptSupplier && <FieldHelp label="Supplier receipt review guidance">Review the OCR details and complete the required fields. The new supplier can be used immediately after creation.</FieldHelp>}</>}
+        title="New Supplier / 新增供应商"
         open={supplierCreateOpen}
         onCancel={closeSupplierCreate}
         footer={null}
@@ -3997,16 +3893,9 @@ function RepairPage({
           };
           setSupplierSaving(true);
           try {
-            const createdSupplier = await createSupplier(supplier);
+            await createSupplier(supplier);
             await reloadSupplierMaster();
-            if (creatingSupplierFromReceipt) {
-              setReceiptSupplierResolution({ kind: "matched", supplier: createdSupplier });
-              setUnmatchedReceiptSupplier(null);
-              repairCreateForm.setFieldsValue({ supplierId: createdSupplier.id, supplierName: createdSupplier.companyName });
-              message.success("Supplier created and selected. You can finish the repair now.");
-            } else {
-              message.success("Supplier created and ready to use.");
-            }
+            message.success("Supplier created and ready to use.");
             closeSupplierCreate();
           } catch (error) {
             message.error(humanizeApiError(error, "Unable to create supplier."));
@@ -4014,7 +3903,6 @@ function RepairPage({
             setSupplierSaving(false);
           }
         }}>
-          {creatingSupplierFromReceipt && unmatchedReceiptSupplier ? <Alert className="operationalInfoAlert" type="warning" showIcon message={`“${unmatchedReceiptSupplier.companyName}” was not found in Supplier Master.`} /> : null}
           <Form.Item name="companyName" label="Company name" rules={[{ required: true }]}><Input /></Form.Item>
           <Form.Item name="registrationNumber" label="Registration number"><Input /></Form.Item>
           <Form.Item name="tinNumber" label="TIN"><Input /></Form.Item>
@@ -4028,309 +3916,23 @@ function RepairPage({
       <Modal centered
         mask={{ closable: false }}
         title="New Repair / 新增整备"
-        width={dialogWidths.formWide}
+        width={dialogWidths.form}
         open={repairCreateOpen}
-        onCancel={() => {
-          setRepairCreateOpen(false);
-          setRepairCreateMode("receipt");
-          setReceiptDraft(null);
-          setReceiptSupplierResolution(null);
-          setUnmatchedReceiptSupplier(null);
-          repairCreateForm.resetFields();
-        }}
+        onCancel={() => { if (!repairBatchSaving) setRepairCreateOpen(false); }}
         footer={null}
-        destroyOnClose
+        destroyOnHidden
         className="recordCreateModal"
       >
-        <Form name="repairCreate" form={repairCreateForm} layout="vertical" className="modalForm formGrid" onFinish={async (values) => {
-          if (repairCreateMode === "receipt") {
-            if (!receiptDraft) {
-              message.warning("Upload and review a receipt before creating this repair.");
-              return;
-            }
-
-            const invoice: SupplierInvoice = {
-              id: newId(),
-              vehicleId: values.vehicleId,
-              supplierId: values.supplierId,
-              supplierName: supplierMaster.find((supplier) => supplier.id === values.supplierId)?.companyName ?? String(values.supplierName ?? "").trim(),
-              invoiceNumber: String(values.invoiceNumber ?? "").trim(),
-              plateNumberOnInvoice: String(values.plateNumberOnInvoice ?? "").trim() || undefined,
-              invoiceDate: dayjs().format("YYYY-MM-DD"),
-              amount: Number(values.amount ?? 0),
-              dueDate: supplierInvoiceDateValue(values.dueDate),
-              paidAt: supplierInvoiceDateValue(values.paidAt)
-            };
-            const invoiceBlockReason = supplierInvoiceCreateBlockReason({ ...invoice, plateNumberOnInvoice: undefined }, supplierInvoices, vehicles);
-            if (invoiceBlockReason) {
-              message.warning(invoiceBlockReason);
-              return;
-            }
-
-            const repair: RepairJob = {
-              id: newId(),
-              vehicleId: invoice.vehicleId,
-              repairPart: "",
-              whatToDo: String(values.whatToDo ?? "").trim(),
-              cost: invoice.amount,
-              checklistDone: false
-            };
-            const repairBlockReason = repairCreateBlockReason(repair);
-            if (repairBlockReason) {
-              message.warning(repairBlockReason);
-              return;
-            }
-
-            const created = await onCreateRepairWithReceipt({
-              repair,
-              invoice,
-              receipt: {
-                ...receiptDraft,
-                supplierName: invoice.supplierName,
-                invoiceNumber: invoice.invoiceNumber,
-                totalAmount: invoice.amount
-              }
-            });
-            repairCreateForm.resetFields();
-            setReceiptDraft(null);
+        <RepairReceiptBatchForm
+          suppliers={supplierMaster}
+          vehicles={vehicles}
+          onOpenSupplier={openNewSupplier}
+          onSavingChange={setRepairBatchSaving}
+          onSave={async (batch, files) => {
+            await onCreateRepairReceiptBatch(batch, files);
             setRepairCreateOpen(false);
-            setRepairCreateMode("receipt");
-            setUploadRepairId(created.repair.id);
-            message.success(`${receiptDraft.items.length} receipt item${receiptDraft.items.length === 1 ? "" : "s"} added to the new repair.`);
-            return;
-          }
-
-          const invoice: SupplierInvoice = {
-            id: newId(),
-            vehicleId: values.vehicleId,
-            supplierId: values.supplierId,
-            supplierName: supplierMaster.find((supplier) => supplier.id === values.supplierId)?.companyName ?? values.supplierName,
-            invoiceNumber: values.invoiceNumber,
-            plateNumberOnInvoice: values.plateNumberOnInvoice?.trim() || undefined,
-            invoiceDate: supplierInvoiceDateValue(values.invoiceDate) ?? dayjs().format("YYYY-MM-DD"),
-            amount: Number(values.amount ?? 0),
-            dueDate: supplierInvoiceDateValue(values.dueDate),
-            paidAt: supplierInvoiceDateValue(values.paidAt)
-          };
-          const blockReason = supplierInvoiceCreateBlockReason(invoice, supplierInvoices, vehicles);
-          if (blockReason) {
-            message.warning(blockReason);
-            return;
-          }
-
-          const repair: RepairJob = {
-            id: newId(),
-            vehicleId: values.vehicleId,
-            repairPart: "",
-            whatToDo: String(values.whatToDo ?? "").trim(),
-            cost: invoice.amount,
-            checklistDone: values.checklistDone === "done"
-          };
-          const repairBlockReason = repairCreateBlockReason(repair);
-          if (repairBlockReason) {
-            message.warning(repairBlockReason);
-            return;
-          }
-
-          const saveRepair = async () => {
-            await onCreateInvoice(invoice);
-            await onCreateRepair(repair);
-            setUploadRepairId(repair.id);
-            repairCreateForm.resetFields();
-            setReceiptDraft(null);
-            setRepairCreateOpen(false);
-            setRepairCreateMode("receipt");
-          };
-
-          if (repair.checklistDone) {
-            showRepairCompletionConfirmation(repair, saveRepair);
-            return;
-          }
-
-          await saveRepair();
-        }} initialValues={{ vehicleId: vehicles[0]?.id, checklistDone: "pending", invoiceDate: dayjs().format("YYYY-MM-DD") }}>
-          <div className="repairCreateContext">
-            <div className="repairCreateContextHeading">
-              <Typography.Text strong>Car & supplier / 车辆与供应商</Typography.Text>
-              <Typography.Text type="secondary">
-                {repairCreateMode === "receipt"
-                  ? "Choose the car first. We will match an active supplier after you review the receipt. / 请先选择车辆。审核收据后，系统会匹配启用中的供应商。"
-                  : "Choose the car and supplier for this repair. / 请选择此整备记录的车辆和供应商。"}
-              </Typography.Text>
-            </div>
-            <div className="repairCreateContextFields">
-              <Form.Item name="vehicleId" label="Car Plate / 车牌" rules={[{ required: true }]}><Select className="repairVehicleSelect" showSearch optionFilterProp="label" options={repairVehicleOptions} optionRender={(option) => <div className="repairVehicleOption"><strong>{option.data.plateNumber}</strong><span>{option.data.vehicleDescription}</span></div>} labelRender={(selected) => {
-                const vehicle = vehicles.find((item) => item.id === selected.value);
-                return vehicle ? <div className="repairVehicleOption"><strong>{vehicle.plateNumber}</strong><span>{repairVehicleDescription(vehicle)}</span></div> : selected.label;
-              }} /></Form.Item>
-              <Form.Item
-                name="supplierId"
-                label="Supplier / 供应商"
-                rules={[{ required: true }]}
-                extra={repairCreateMode === "receipt" && receiptDraft && repairCreateSupplierId ? "Matched or selected after receipt review. / 已在收据审核后匹配或选择。" : undefined}
-                tooltip={fieldTooltip(repairCreateMode === "receipt" ? receiptDraft ? !repairCreateSupplierId ? "Choose an active supplier to continue. / 请选择启用中的供应商以继续。" : undefined : "This will be matched after the receipt review. / 审核收据后将进行匹配。" : undefined, "Supplier selection guidance")}
-              >
-                <Select
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder={repairCreateMode === "receipt" && !receiptDraft ? "Waiting for receipt match / 等待收据匹配" : "Select a supplier / 选择供应商"}
-                  disabled={repairCreateMode === "receipt" && !receiptDraft}
-                  options={supplierMaster.filter(isSupplierUsable).map((supplier) => ({ value: supplier.id, label: `${supplier.companyName} · ${supplier.phone}` }))}
-                  onChange={() => { setReceiptSupplierResolution(null); setUnmatchedReceiptSupplier(null); }}
-                />
-              </Form.Item>
-            </div>
-          </div>
-          <Radio.Group
-            className="repairCreateMode fullWidth"
-            value={repairCreateMode}
-            optionType="button"
-            buttonStyle="solid"
-            onChange={(event) => {
-              const nextMode = event.target.value as "receipt" | "manual";
-              setRepairCreateMode(nextMode);
-              setReceiptDraft(null);
-              setReceiptSupplierResolution(null);
-              setUnmatchedReceiptSupplier(null);
-              if (nextMode === "receipt") repairCreateForm.setFieldValue("supplierId", undefined);
-            }}
-          >
-            <Radio.Button value="receipt">From receipt / 从收据建立</Radio.Button>
-            <Radio.Button value="manual">Enter manually / 手动建立</Radio.Button>
-          </Radio.Group>
-          {repairCreateMode === "receipt" ? (
-            <div className="fullWidth repairReceiptFlow">
-              <div className="repairReceiptStart">
-                <div className="repairReceiptStartHeading">
-                  <span className="ocrStepLabel">Step 1 of 3 / 步骤一</span>
-                  <Typography.Text strong>Upload a repair receipt / 上传整备收据<FieldHelp label="Repair receipt guidance">Receipt scanning fills supplier and amount details only. Enter the repair instructions below. / 扫描收据只会填写供应商和金额资料。请在下方填写整备说明。</FieldHelp></Typography.Text>
-
-                </div>
-              </div>
-              <div className="repairReceiptUploadAction">
-                <OcrUploadReview
-                  vehicleId={repairCreateVehicleId}
-                  category="RepairInvoice"
-                  buttonLabel="Upload receipt / 上传收据"
-                  applyLabel="Use receipt details / 使用收据资料"
-                  reviewPresentation="inline"
-                  compact
-                  disabled={!repairCreateVehicleId}
-                  fields={[
-                    { name: "supplierName", label: "Supplier / 供应商", section: repairReceiptOcrSections.supplier, fullWidth: true },
-                    { name: "supplierAddress", label: "Supplier address / 供应商地址", section: repairReceiptOcrSections.supplier, fullWidth: true },
-                    { name: "supplierPhone", label: "Supplier phone / 供应商电话", section: repairReceiptOcrSections.supplier },
-                    { name: "supplierRegistrationNumber", label: "Supplier registration number / 供应商注册号", section: repairReceiptOcrSections.supplier },
-                    { name: "supplierTinNumber", label: "Supplier TIN / 供应商税务识别号", section: repairReceiptOcrSections.supplier, fullWidth: true },
-                    { name: "invoiceNumber", label: "Receipt / Invoice reference / 收据或发票编号", section: repairReceiptOcrSections.receipt },
-                    { name: "plateNumberOnInvoice", label: "Plate on receipt / invoice / 收据或发票车牌", section: repairReceiptOcrSections.receipt },
-                    { name: "amount", label: "Receipt / Invoice total / 收据或发票总额 (RM)", type: "number", section: repairReceiptOcrSections.amountAndItems, fullWidth: true },
-                  ]}
-                  onApply={async (values, job) => {
-                    const draft = repairReceiptDraftFromOcr(values, job);
-                    if (draft.items.some((item) => !item.description)) {
-                      throw new Error("Add a repair item description before confirming this receipt.");
-                    }
-
-                    setReceiptDraft(draft);
-                    const supplierPrefill = supplierDraftPrefillFromOcr(values);
-                    const matchedSupplier = supplierPrefill
-                      ? supplierMasterMatchFromOcr(supplierMaster, supplierPrefill)
-                      : undefined;
-                    if (!supplierPrefill) {
-                      setReceiptSupplierResolution({ kind: "missing" });
-                      setUnmatchedReceiptSupplier(null);
-                    } else if (matchedSupplier && isSupplierUsable(matchedSupplier)) {
-                      setReceiptSupplierResolution({ kind: "matched", supplier: matchedSupplier });
-                      setUnmatchedReceiptSupplier(null);
-                    } else if (matchedSupplier) {
-                      setReceiptSupplierResolution({ kind: "inactive", supplier: matchedSupplier });
-                      setUnmatchedReceiptSupplier(null);
-                    } else {
-                      setReceiptSupplierResolution(null);
-                      setUnmatchedReceiptSupplier(supplierPrefill);
-                      openSupplierDraftFromReceipt(supplierPrefill);
-                    }
-                    repairCreateForm.setFieldsValue({
-                      supplierId: matchedSupplier && isSupplierUsable(matchedSupplier) ? matchedSupplier.id : undefined,
-                      supplierName: String(values.supplierName ?? "").trim(),
-                      invoiceNumber: String(values.invoiceNumber ?? "").trim(),
-                      plateNumberOnInvoice: String(values.plateNumberOnInvoice ?? "").trim() || undefined,
-                      amount: Number(values.amount ?? 0)
-                    });
-                  }}
-                />
-              </div>
-              {receiptDraft && receiptVehicleMatch?.kind === "matched" ? (
-                <Alert className="operationalInfoAlert" type="success" showIcon message={`Receipt plate matches the selected car: ${receiptVehicleMatch.vehicle.plateNumber}.`} />
-              ) : null}
-              {receiptDraft && receiptVehicleMatch?.kind === "different" ? (
-                <Alert className="operationalInfoAlert" type="warning" showIcon message={`Receipt plate matches ${receiptVehicleMatch.vehicle.plateNumber}, not the selected car.`} description="This uploaded receipt remains linked to the car selected before upload. To create this repair for the matched plate, close this form and upload the receipt again after selecting that car." />
-              ) : null}
-              {receiptDraft && receiptVehicleMatch?.kind === "notFound" ? (
-                <Alert className="operationalInfoAlert" type="warning" showIcon message={`Receipt plate ${receiptVehicleMatch.plate} is not in the current car list.`} description="Check the printed plate and selected car before creating the repair." />
-              ) : null}
-              {receiptSupplierResolution?.kind === "matched" ? (
-                <Alert className="operationalInfoAlert" type="success" showIcon message={`Receipt supplier matched: ${receiptSupplierResolution.supplier.companyName}.`} />
-              ) : null}
-              {receiptSupplierResolution?.kind === "inactive" ? (
-                <Alert className="operationalInfoAlert" type="warning" showIcon message={`Supplier inactive: ${receiptSupplierResolution.supplier.companyName}.`} description="Reactivate this supplier or select another active supplier before creating this repair." />
-              ) : null}
-              {receiptSupplierResolution?.kind === "missing" ? (
-                <Alert className="operationalInfoAlert" type="warning" showIcon message="The receipt did not include a supplier name." description="Select an active supplier manually before creating this repair." />
-              ) : null}
-              {unmatchedReceiptSupplier ? (
-                <Alert
-                  className="operationalInfoAlert"
-                  type="warning"
-                  showIcon
-                  message={`“${unmatchedReceiptSupplier.companyName}” is not in Supplier Master.`}
-                  description={<Space wrap><span>Create the supplier from the reviewed details, then continue this repair.</span><Button size="small" onClick={() => openSupplierDraftFromReceipt(unmatchedReceiptSupplier)}>Create supplier</Button></Space>}
-                />
-              ) : null}
-              {receiptDraft ? (
-                <section className="repairReceiptFinalStep">
-                  <div className="repairReceiptFinalStepHeading">
-                    <span className="ocrStepLabel">Step 3 of 3 / 步骤三</span>
-                    <Typography.Text strong>Finish this repair / 完成整备记录<FieldHelp label="Repair instructions guidance">Receipt details and items have been reviewed. Add one short title for this repair work. / 收据资料和项目已经审核。请为此整备工作填写简短标题。</FieldHelp></Typography.Text>
-
-                  </div>
-                  <Form.Item name="whatToDo" label="Repair title / 整备标题" rules={[{ required: true }]}><Input placeholder="Example: Windscreen replacement / 例如：更换挡风玻璃" /></Form.Item>
-                  <Form.Item className="formActions"><Button type="primary" htmlType="submit" disabled={!repairCreateSupplierId}>Create repair / 建立整备</Button></Form.Item>
-                </section>
-              ) : null}
-            </div>
-          ) : null}
-          {repairCreateMode === "manual" ? (
-            <section className="repairManualFlow" aria-label="Manual repair entry">
-              <div className="repairManualIntro">
-                <span className="repairManualEyebrow">Manual entry / 手动建立</span>
-                <Typography.Text strong>Add the supplier invoice / 填写供应商发票<FieldHelp label="Supplier invoice guidance">The selected supplier will be used for this repair. Enter the printed invoice details and a short repair title. / 此整备记录将使用已选择的供应商。请填写发票上的资料和简短整备标题。</FieldHelp></Typography.Text>
-
-              </div>
-              <div className="repairManualFields">
-                <Form.Item name="invoiceNumber" label="Receipt / Invoice reference / 收据或发票编号" rules={[{ required: true }]}><Input /></Form.Item>
-                <Form.Item name="amount" label="Receipt / Invoice total / 收据或发票总额 (RM)" rules={supplierInvoiceAmountRules}><ReceiptTotalInput /></Form.Item>
-                <Form.Item name="invoiceDate" label="Invoice date / 发票日期" getValueProps={supplierInvoiceDatePickerProps} getValueFromEvent={supplierInvoiceDateFromPicker}><DatePicker className="fullWidth" format="YYYY-MM-DD" onKeyDown={handleInvoiceDateKeyDown} /></Form.Item>
-                <Form.Item name="dueDate" label="Payment due date / 付款到期日" dependencies={["invoiceDate"]} rules={[supplierInvoiceDateRule("dueDate")]} getValueProps={supplierInvoiceDatePickerProps} getValueFromEvent={supplierInvoiceDateFromPicker}><DatePicker className="fullWidth" format="YYYY-MM-DD" onKeyDown={handleInvoiceDateKeyDown} /></Form.Item>
-                <Form.Item
-                  name="paidAt"
-                  label={<span>Paid date / 付款日期{" "}<Tooltip title="After approval and receipt linkage, Boss/Admin selects Record payment in the Repair list to enter the actual payment date. / 批准并关联收据后，由老板或管理员在整备列表选择“记录付款”，再填写实际付款日期。" trigger={["hover", "focus", "click"]}><QuestionCircleOutlined role="button" tabIndex={0} aria-label="Paid date help / 付款日期说明" onClick={(event) => event.preventDefault()} /></Tooltip></span>}
-                  dependencies={["invoiceDate"]}
-                  rules={[supplierInvoiceDateRule("paidAt")]}
-                  getValueProps={supplierInvoiceDatePickerProps}
-                  getValueFromEvent={supplierInvoiceDateFromPicker}
-                ><DatePicker disabled className="fullWidth" format="YYYY-MM-DD" onKeyDown={handleInvoiceDateKeyDown} /></Form.Item>
-                <Form.Item className="repairManualFieldFullWidth" name="plateNumberOnInvoice" label="Plate on receipt / invoice / 收据或发票车牌"><Input placeholder="Plate number printed on the receipt or invoice / 收据或发票上印有的车牌" /></Form.Item>
-                <Form.Item className="repairManualFieldFullWidth" name="whatToDo" label="Repair title / 整备标题" tooltip={fieldTooltip("An Admin records approval separately after checking the repair work and cost. / 管理员检查整备工作和费用后，另行记录批准。", "Repair approval guidance")} rules={[{ required: true }]}><Input placeholder="Example: Windscreen replacement / 例如：更换挡风玻璃" /></Form.Item>
-              </div>
-              <div className="repairManualApprovalNote">
-
-              </div>
-              <Form.Item className="formActions repairManualSubmit"><Button type="primary" htmlType="submit">Save repair / 保存整备</Button></Form.Item>
-            </section>
-          ) : null}
-        </Form>
+          }}
+        />
       </Modal>
     </Space>
   );

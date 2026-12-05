@@ -813,6 +813,115 @@ async function verifyRepairReviewTotal() {
   await expect(total).toContainText("RM 1,200.00");
 }
 
+async function verifyRepairReceiptBatch() {
+  const secondVehicle = { ...vehicle, id: "second-car", plateNumber: "TEST5678" };
+  fixtures["/api/vehicle-lookup"] = [vehicle, secondVehicle];
+  fixtures["/api/supplier-master"] = [
+    { id: "batch-supplier", companyName: "Synthetic Batch Workshop", status: "Active" },
+    { id: "other-supplier", companyName: "Synthetic Bodyworks", tinNumber: "TEST-ID-02", status: "Active" }
+  ];
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const mutations = [];
+  await page.route("**/api/repairs/receipt-batch/ocr", route => {
+    const upload = route.request().postData() ?? "";
+    const fields = upload.includes("first.pdf")
+      ? { invoiceNumber: "R-100", invoiceDate: "2026-11-01", plateNumberOnInvoice: "TEST1234", amount: "100.05" }
+      : { receiptNumber: "R-200", invoiceDate: "2026-11-02", amount: "25.45", ...(upload.includes("second.jpg")
+        ? { supplierName: "Unlisted Workshop" }
+        : { supplierName: "Synthetic Batch Workshop", supplierTinNumber: "TEST-ID-02" }) };
+    return route.fulfill({ json: { fields, lineItems: [] } });
+  });
+  await page.route("**/api/repairs/receipt-batch/availability?*", route => route.fulfill({
+    json: { available: new URL(route.request().url()).searchParams.get("invoiceNumber") !== "R-100" }
+  }));
+  await page.route("**/api/repairs/receipt-batch", async route => {
+    const request = route.request();
+    const form = await new Request(request.url(), {
+      method: "POST",
+      headers: { "content-type": request.headers()["content-type"] },
+      body: request.postDataBuffer()
+    }).formData();
+    mutations.push({ batch: JSON.parse(form.get("batch")), files: form.getAll("files").map(file => file.name) });
+    await route.fulfill({ json: { receipts: [{ allocations: [] }] } });
+  });
+
+  await page.getByRole("button", { name: /New Repair/ }).click();
+  const dialog = page.getByRole("dialog", { name: /New Repair/ });
+  await expect(dialog.getByRole("button", { name: /Upload PDF or photo/ })).toHaveCount(0);
+  const supplier = dialog.getByRole("combobox", { name: /Supplier/ });
+  await supplier.fill("Synthetic Batch Workshop");
+  await supplier.press("ArrowDown");
+  await supplier.press("Enter");
+  await dialog.locator('input[type="file"]').setInputFiles({ name: "first.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 synthetic") });
+  const first = dialog.getByRole("region", { name: /Receipt 1/ });
+  const firstNumber = first.getByRole("textbox", { name: /Receipt or invoice number/ });
+  await expect(firstNumber).toHaveValue("R-100");
+  await expect(first.getByRole("combobox", { name: /Car plate/ })).toHaveValue("TEST1234");
+  await expect(first.getByRole("spinbutton", { name: /Allocated amount/ })).toHaveCount(0);
+  await expect(first.getByRole("checkbox", { name: /Use Synthetic Batch Workshop/ })).toHaveCount(0);
+  await inspect("repair-receipt-single", width);
+  if (visualEvidence) await dialog.screenshot({ path: `${output}/repair-receipt-single-form-${width}.png` });
+  const review = dialog.getByRole("button", { name: /Review & save/ });
+  await review.click();
+  await expect(first.getByText(/This reference is already in use/)).toBeVisible();
+  await firstNumber.fill("R-101");
+  await first.getByText("Payment terms / 付款条款", { exact: true }).click();
+  const firstDueDate = first.getByRole("textbox", { name: /Payment due date/ });
+  await firstDueDate.fill("2026-10-31");
+  await firstDueDate.press("Enter");
+  await review.click();
+  await expect(first.getByText(/Payment due date cannot be before/)).toBeVisible();
+  await firstDueDate.fill("2026-11-15");
+  await firstDueDate.press("Enter");
+  await first.getByRole("button", { name: /Add vehicle/ }).click();
+  const firstPlates = first.getByRole("combobox", { name: /Car plate/ });
+  const amounts = first.getByRole("spinbutton", { name: /Allocated amount/ });
+  await firstPlates.nth(1).fill("UNKNOWN9");
+  await expect(first.getByText(/does not match a unique vehicle/)).toBeVisible();
+  await firstPlates.nth(1).fill("TEST5678");
+  await amounts.nth(0).fill("60.02");
+  await amounts.nth(1).fill("40.02");
+  await review.click();
+  await expect(first.getByText(/Vehicle amounts must add up/)).toBeVisible();
+  await amounts.nth(1).fill("40.03");
+
+  await dialog.getByRole("button", { name: /Add another receipt/ }).click();
+  const second = dialog.getByRole("region", { name: /Receipt 2/ });
+  await second.locator('input[type="file"]').setInputFiles({ name: "second.jpg", mimeType: "image/jpeg", buffer: Buffer.from("synthetic photograph") });
+  await expect(second.getByRole("textbox", { name: /Receipt or invoice number/ })).toHaveValue("R-200");
+  await second.getByRole("combobox", { name: /Car plate/ }).fill("TEST5678");
+  await expect(second.getByText(/Scanned supplier.*Unlisted Workshop/)).toBeVisible();
+  await review.click();
+  await expect(second.getByText(/Confirm the supplier mismatch/)).toBeVisible();
+  await second.getByRole("checkbox", { name: /Use Synthetic Batch Workshop/ }).check();
+  await second.locator('input[type="file"]').setInputFiles({ name: "replacement.jpg", mimeType: "image/jpeg", buffer: Buffer.from("synthetic replacement photograph") });
+  await expect(second.getByText(/Scanned supplier.*Synthetic Batch Workshop.*TEST-ID-02/)).toBeVisible();
+  const acknowledge = second.getByRole("checkbox", { name: /Use Synthetic Batch Workshop/ });
+  await expect(acknowledge).not.toBeChecked();
+  await second.getByRole("combobox", { name: /Car plate/ }).fill("TEST5678");
+  await review.click();
+  await expect(second.getByText(/Confirm the supplier mismatch/)).toBeVisible();
+  await acknowledge.check();
+  await expect(dialog.getByText(/Batch total.*125\.50/)).toBeVisible();
+  await inspect("repair-receipt-batch", width);
+  await review.click();
+  const confirmation = page.getByRole("dialog", { name: /Confirm repair receipts/ });
+  await expect(confirmation.getByText(/Batch total.*125\.50/)).toBeVisible();
+  await expect(confirmation.getByText(/Payment due date.*2026-11-15/)).toBeVisible();
+  expect(mutations).toHaveLength(0);
+  await inspect("repair-receipt-batch-confirmation", width);
+  await confirmation.getByRole("button", { name: /Save receipts/ }).click();
+  await expect(dialog).toBeHidden();
+  expect(mutations).toHaveLength(1);
+  expect(mutations[0].files).toEqual(["first.pdf", "replacement.jpg"]);
+  expect(mutations[0].batch.supplierId).toBe("batch-supplier");
+  expect(mutations[0].batch.receipts.map(receipt => receipt.dueDate)).toEqual(["2026-11-15", undefined]);
+  expect(mutations[0].batch.receipts.map(receipt => [receipt.invoiceNumber, receipt.invoiceDate, receipt.totalAmount, receipt.allocations.map(({ vehicleId, amount }) => [vehicleId, amount])])).toEqual([
+    ["R-101", "2026-11-01", 100.05, [[vehicle.id, 60.02], [secondVehicle.id, 40.03]]],
+    ["R-200", "2026-11-02", 25.45, [[secondVehicle.id, 25.45]]]
+  ]);
+}
+
 try {
   await page.setViewportSize({ width, height: Number(process.env.RESPONSIVE_HEIGHT ?? 900) });
   for (const route of routes) {
@@ -891,7 +1000,10 @@ try {
           await expect(caseDialog).toBeHidden();
           diagnostics.insuranceBackdrop = "Backdrop preserves case, receipt and import drafts; explicit cancel retains its discard flow.";
         }
-        if (route === "repairs") await verifyRepairReviewTotal();
+        if (route === "repairs") {
+          await verifyRepairReviewTotal();
+          await verifyRepairReceiptBatch();
+        }
         if (route === "leads") await verifyLeadRecovery();
         if (route === "loans") await verifyLoanCompletion();
         if (route === "admin" && [360, 820, 1440].includes(width)) {

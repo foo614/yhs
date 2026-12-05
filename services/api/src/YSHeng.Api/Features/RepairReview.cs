@@ -54,10 +54,10 @@ public static class RepairReviewRules
         var linkedRepairs = new HashSet<Guid>();
         var links = invoices.ToDictionary(invoice => invoice.Id, invoice =>
         {
-            var matches = receipts.Where(receipt => Same(receipt.InvoiceNumber, invoice.InvoiceNumber) && Same(receipt.SupplierName, invoice.SupplierName)
+            var matches = receipts.Where(receipt => MatchesInvoice(receipt, invoice)
                 && repairs.Any(repair => repair.Id == receipt.RepairJobId && repair.VehicleId == invoice.VehicleId)).ToList();
-            var uniqueInvoice = invoices.Count(other => other.VehicleId == invoice.VehicleId && Same(other.InvoiceNumber, invoice.InvoiceNumber) && Same(other.SupplierName, invoice.SupplierName)) == 1;
-            return matches.Count == 1 && uniqueInvoice ? matches[0] : null;
+            var uniqueInvoice = matches.Count == 1 && invoices.Count(other => other.VehicleId == invoice.VehicleId && MatchesInvoice(matches[0], other)) == 1;
+            return uniqueInvoice ? matches[0] : null;
         });
         foreach (var invoice in invoices)
         {
@@ -78,10 +78,14 @@ public static class RepairReviewRules
     }
 
     public static bool HasPaidReceipt(RepairJob repair, IReadOnlyList<SupplierInvoice> invoices, IReadOnlyList<RepairReceipt> receipts) =>
-        invoices.Any(invoice => invoice.VehicleId == repair.VehicleId && invoice.PaidAt.HasValue && receipts.Any(receipt => receipt.RepairJobId == repair.Id && Same(receipt.InvoiceNumber, invoice.InvoiceNumber) && Same(receipt.SupplierName, invoice.SupplierName)));
+        invoices.Any(invoice => invoice.VehicleId == repair.VehicleId && invoice.PaidAt.HasValue && receipts.Any(receipt => receipt.RepairJobId == repair.Id && MatchesInvoice(receipt, invoice)));
 
     public static bool HasRejectedReceipt(SupplierInvoice invoice, IReadOnlyList<RepairJob> repairs, IReadOnlyList<RepairReceipt> receipts) =>
-        receipts.Any(receipt => Same(receipt.InvoiceNumber, invoice.InvoiceNumber) && Same(receipt.SupplierName, invoice.SupplierName) && repairs.Any(repair => repair.Id == receipt.RepairJobId && repair.VehicleId == invoice.VehicleId && repair.ApprovalStatus == RepairApprovalStatus.Rejected));
+        receipts.Any(receipt => MatchesInvoice(receipt, invoice) && repairs.Any(repair => repair.Id == receipt.RepairJobId && repair.VehicleId == invoice.VehicleId && repair.ApprovalStatus == RepairApprovalStatus.Rejected));
+
+    public static bool MatchesInvoice(RepairReceipt receipt, SupplierInvoice invoice) =>
+        receipt.SourceRepairReceiptId == invoice.SourceRepairReceiptId &&
+        Same(receipt.InvoiceNumber, invoice.InvoiceNumber) && Same(receipt.SupplierName, invoice.SupplierName);
 
     private static bool Same(string? left, string? right) => !string.IsNullOrWhiteSpace(left) && !string.IsNullOrWhiteSpace(right)
         && string.Equals(string.Join(" ", left.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)), string.Join(" ", right.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)), StringComparison.OrdinalIgnoreCase);

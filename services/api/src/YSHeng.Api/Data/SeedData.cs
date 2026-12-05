@@ -1478,6 +1478,24 @@ public static class SeedData
     private static async Task EnsureRepairReceiptSchemaAsync(AppDbContext db)
     {
         await db.Database.ExecuteSqlRawAsync("""
+            ALTER TABLE "DocumentBlobs" ADD COLUMN IF NOT EXISTS "OriginalRepairDocumentId" uuid NULL REFERENCES "DocumentBlobs" ("Id") ON DELETE RESTRICT;
+            CREATE INDEX IF NOT EXISTS "IX_DocumentBlobs_OriginalRepairDocumentId" ON "DocumentBlobs" ("OriginalRepairDocumentId");
+            CREATE TABLE IF NOT EXISTS "SourceRepairReceipts" (
+                "Id" uuid NOT NULL PRIMARY KEY,
+                "SupplierId" uuid NOT NULL,
+                "DocumentId" uuid NOT NULL REFERENCES "DocumentBlobs" ("Id") ON DELETE RESTRICT,
+                "InvoiceNumber" text NOT NULL,
+                "NormalizedInvoiceNumber" text NOT NULL,
+                "InvoiceDate" date NOT NULL,
+                "TotalAmount" numeric NOT NULL,
+                "CreatedAt" timestamp with time zone NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_SourceRepairReceipts_SupplierId_NormalizedInvoiceNumber"
+                ON "SourceRepairReceipts" ("SupplierId", "NormalizedInvoiceNumber");
+            CREATE INDEX IF NOT EXISTS "IX_SourceRepairReceipts_DocumentId" ON "SourceRepairReceipts" ("DocumentId");
+            ALTER TABLE "SupplierInvoices" ADD COLUMN IF NOT EXISTS "SourceRepairReceiptId" uuid NULL REFERENCES "SourceRepairReceipts" ("Id") ON DELETE RESTRICT;
+            ALTER TABLE "SupplierInvoices" ADD COLUMN IF NOT EXISTS "OriginalInvoiceNumber" text NULL;
+            CREATE INDEX IF NOT EXISTS "IX_SupplierInvoices_SourceRepairReceiptId" ON "SupplierInvoices" ("SourceRepairReceiptId");
             CREATE TABLE IF NOT EXISTS "RepairReceipts" (
                 "Id" uuid NOT NULL PRIMARY KEY,
                 "RepairJobId" uuid NOT NULL,
@@ -1487,6 +1505,8 @@ public static class SeedData
                 "TotalAmount" numeric NULL,
                 "CreatedAt" timestamp with time zone NOT NULL
             );
+            ALTER TABLE "RepairReceipts" ADD COLUMN IF NOT EXISTS "SourceRepairReceiptId" uuid NULL REFERENCES "SourceRepairReceipts" ("Id") ON DELETE RESTRICT;
+            CREATE INDEX IF NOT EXISTS "IX_RepairReceipts_SourceRepairReceiptId" ON "RepairReceipts" ("SourceRepairReceiptId");
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_RepairReceipts_DocumentId" ON "RepairReceipts" ("DocumentId");
             CREATE INDEX IF NOT EXISTS "IX_RepairReceipts_RepairJobId" ON "RepairReceipts" ("RepairJobId");
             CREATE TABLE IF NOT EXISTS "RepairReceiptItems" (

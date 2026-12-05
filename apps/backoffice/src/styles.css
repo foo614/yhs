@@ -3162,46 +3162,98 @@ button .navActionBadge .navActionBadgeUrgent {
   min-width: 148px;
 }
 
-.repairCreateMode {
-  display: flex;
-  grid-column: 1 / -1;
-}
-
-.repairCreateMode .ant-radio-button-wrapper {
-  flex: 1;
-  text-align: center;
-  white-space: nowrap;
-}
-
-.repairReceiptFlow {
+.repairBatch,
+.repairBatchReceipt,
+.repairBatchAllocation,
+.repairBatchGrid,
+.repairBatchSupplier {
   display: grid;
-  grid-column: 1 / -1;
-  gap: 10px;
-}
-
-.repairCreateContext {
-  display: grid;
-  grid-column: 1 / -1;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid rgba(20, 72, 61, .12);
-  border-radius: 8px;
-  background: #f8fbfa;
-}
-
-.repairCreateContextHeading {
-  display: grid;
-  gap: 2px;
-}
-
-.repairCreateContextFields {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+  min-width: 0;
 }
 
-.repairCreateContextFields .ant-form-item {
-  margin-bottom: 0;
+.repairBatchReceipt {
+  padding: 12px 14px;
+  border: 1px solid var(--yhs-line, #dbe7e3);
+  border-radius: 8px;
+}
+
+.repairBatchAllocation,
+.repairBatchSummary {
+  border-top: 1px solid var(--yhs-line, #dbe7e3);
+  padding-top: 12px;
+}
+
+.repairBatchSummary {
+  margin-top: 4px;
+}
+
+.repairBatchBetween {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.repairBatch h5.ant-typography,
+.repairBatch .ant-form-item {
+  margin: 0;
+  min-width: 0;
+}
+
+.repairBatch .ant-form-item-label {
+  white-space: normal;
+}
+
+.repairBatch .ant-form-item-label > label {
+  height: auto;
+  white-space: normal;
+}
+
+.repairBatch .ant-alert ul {
+  margin: 0;
+  padding-inline-start: 18px;
+}
+
+.repairBatchFile,
+.repairBatchReceipt .ant-typography {
+  overflow-wrap: anywhere;
+}
+
+.repairBatchDetails > summary {
+  color: var(--yhs-green, #14644f);
+  cursor: pointer;
+}
+
+.repairBatchDetails[open] > summary,
+.repairBatchDetails > .ant-checkbox-wrapper {
+  margin-bottom: 10px;
+}
+
+.repairBatch > .ant-btn,
+.repairBatchSupplier .ant-btn {
+  justify-self: start;
+}
+
+@media (min-width: 640px) {
+  .repairBatchGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .repairBatchSupplier {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+  }
+}
+
+@media (max-width: 639px) {
+  .repairBatch .ant-btn {
+    min-height: 44px;
+    max-width: 100%;
+    white-space: normal;
+  }
 }
 
 .repairVehicleOption {
@@ -3228,100 +3280,6 @@ button .navActionBadge .navActionBadgeUrgent {
 .repairVehicleSelect .ant-select-selection-item {
   display: grid;
   line-height: 1.35;
-}
-
-.repairReceiptStart {
-  display: grid;
-  gap: 8px;
-  padding: 12px 14px;
-  border: 1px solid rgba(20, 72, 61, .12);
-  border-radius: 8px;
-  background: #f8fbfa;
-}
-
-.repairReceiptStartHeading,
-.repairReceiptFinalStepHeading {
-  display: grid;
-  gap: 3px;
-}
-
-.repairReceiptUploadAction,
-.repairReceiptUploadAction > .ant-space,
-.repairReceiptUploadAction .ant-space-item,
-.repairReceiptUploadAction .ant-upload-wrapper,
-.repairReceiptUploadAction .ant-upload,
-.repairReceiptUploadAction .ant-btn {
-  width: 100%;
-}
-
-.repairReceiptUploadAction .ant-btn {
-  min-height: 42px;
-  justify-content: center;
-  font-weight: 650;
-}
-
-.repairReceiptUploadAction .ant-upload {
-  display: block;
-}
-
-.repairReceiptFinalStep {
-  display: grid;
-  gap: 10px;
-  padding-top: 14px;
-  border-top: 1px solid rgba(20, 72, 61, .12);
-}
-
-.repairReceiptFinalStep .ant-form-item {
-  margin-bottom: 0;
-}
-
-.repairReceiptFlow .ocrReviewInline {
-  margin-top: 0;
-}
-
-.repairManualFlow {
-  display: grid;
-  grid-column: 1 / -1;
-  gap: 14px;
-  min-width: 0;
-}
-
-.repairManualIntro {
-  display: grid;
-  gap: 3px;
-  padding: 12px 14px;
-  border: 1px solid rgba(20, 72, 61, .12);
-  border-radius: 8px;
-  background: #f8fbfa;
-}
-
-.repairManualEyebrow {
-  color: #0d6b57;
-  font-size: 11px;
-  font-weight: 760;
-  letter-spacing: .06em;
-  text-transform: uppercase;
-}
-
-.repairManualFields {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px 18px;
-  min-width: 0;
-}
-
-.repairManualFields .ant-form-item {
-  min-width: 0;
-  margin-bottom: 0;
-}
-
-.repairManualFieldFullWidth {
-  grid-column: 1 / -1;
-}
-
-.repairManualApprovalNote {
-  padding-top: 12px;
-  border-top: 1px solid rgba(20, 72, 61, .12);
 }
 
 .vehicleMarkdownField,
@@ -5438,8 +5396,7 @@ button .navActionBadge .navActionBadgeUrgent {
     margin-bottom: 0;
   }
 
-  .ocrReviewFieldGrid,
-  .repairCreateContextFields {
+  .ocrReviewFieldGrid {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -5583,14 +5540,6 @@ button .navActionBadge .navActionBadgeUrgent {
   .dashboardInsightGridFinance,
   .salesFunnel {
     grid-template-columns: 1fr;
-  }
-
-  .repairCreateMode {
-    flex-wrap: wrap;
-  }
-
-  .repairCreateMode .ant-radio-button-wrapper {
-    flex: 1 1 100%;
   }
 
   .dashboardPriorityAction {
@@ -6244,39 +6193,6 @@ button .navActionBadge .navActionBadgeUrgent {
 
   .nativeSearchDesktopOnly .ant-pro-query-filter {
     display: none;
-  }
-
-  .repairManualFlow,
-  .repairManualFields {
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  .repairManualFields {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-  }
-
-  .repairManualFieldFullWidth {
-    grid-column: auto;
-  }
-
-  .recordCreateModal .repairManualSubmit {
-    position: sticky;
-    bottom: 0;
-    z-index: 1;
-    padding: 12px 0 max(12px, env(safe-area-inset-bottom));
-    background: #fff;
-  }
-
-  .recordCreateModal .repairManualSubmit .ant-form-item-control-input-content,
-  .recordCreateModal .repairManualSubmit .ant-btn {
-    width: 100%;
-  }
-
-  .recordCreateModal .repairManualSubmit .ant-btn {
-    min-width: 0;
-    min-height: 44px;
   }
 
   .documentPreviewFooter {

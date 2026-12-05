@@ -8464,6 +8464,18 @@ public sealed class BusinessRulesTests
     }
 
     [Fact]
+    public void Repair_ocr_preserves_the_printed_plate_when_the_registered_plate_is_only_a_prefix()
+    {
+        var shorter = VehicleSeed.Available(publicVisible: false) with { PlateNumber = "ABC123" };
+        var document = new DocumentBlob {
+            Category = FileCategory.RepairInvoice, FileName = "repair.txt", MimeType = "text/plain",
+            Content = System.Text.Encoding.UTF8.GetBytes("Workshop\nPlate: ABC1234\nTotal RM 80.00")
+        };
+        var result = AnalyzeOcrFixture(document, [shorter]);
+        Assert.Equal("ABC1234", result.Fields["plateNumberOnInvoice"]);
+    }
+
+    [Fact]
     public void Ocr_parser_extracts_repair_invoice_supplier_and_plate()
     {
         var vehicle = VehicleSeed.Available(publicVisible: false) with { PlateNumber = "ABC1234" };

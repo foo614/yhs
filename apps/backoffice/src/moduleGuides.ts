@@ -291,16 +291,16 @@ const repairGuide: ModuleGuideDefinition = {
   summary: "Control active suppliers, repair work, supplier invoices, supporting evidence, cost, and completion.",
   quickSteps: [
     {
-      title: "Choose vehicle and supplier / 选择车辆与供应商",
-      description: "Use the correct car plate and active supplier master; create an active supplier when details are missing."
+      title: "Choose the supplier / 选择供应商",
+      description: "Select the active supplier that issued the receipt. Use Supplier Master to add a missing supplier."
     },
     {
-      title: "Record work and cost / 记录工作与费用",
-      description: "Describe the repair part and work, enter the receipt or invoice reference and actual amount, and upload the final evidence."
+      title: "Attach the receipt / 上传收据",
+      description: "Check the reference, date, registered plate and amount. Split the total across vehicles if the receipt covers more than one car."
     },
     {
-      title: "Verify before completion / 完成前核对",
-      description: "Check the invoice plate, checklist, actual repair result, total cost, and any required Admin approval."
+      title: "Review the receipts / 核对收据",
+      description: "Check the receipt totals and vehicle allocations before saving. Verify completed repair work separately in Repair Details."
     }
   ],
   sections: [
@@ -330,27 +330,15 @@ const repairGuide: ModuleGuideDefinition = {
     },
     {
       key: "create-repair-receipt",
-      label: "New Repair: From receipt / 新增整备：从收据建立",
+      label: "New Repair / 新增整备",
       kind: "section",
       audience: "Repair",
-      purpose: "Create a repair and supporting supplier records from a reviewed receipt.",
-      actions: ["Select vehicle and active supplier.", "Scan the receipt.", "Review supplier, reference, printed plate, amount, and every extracted item.", "Fill missing item descriptions.", "Enter Repair Part and What To Do separately.", "Create the repair."],
-      requiredItems: ["Reviewed receipt draft", "Active supplier", "Repair Part", "What To Do"],
-      completeWhen: "The repair, supplier invoice, linked receipt, and confirmed receipt items are created together.",
+      purpose: "Create repair allocations and supplier invoices from original receipts.",
+      actions: ["Select the active supplier.", "Attach a PDF or photo.", "Check or enter the receipt number, receipt date, registered plate, and amount.", "Add a vehicle or receipt when needed.", "Review the batch total and save."],
+      requiredItems: ["Active supplier", "Original receipt", "Receipt number and date", "Registered plates and allocated amounts"],
+      completeWhen: "Each vehicle allocation is saved with its supplier invoice and a link to the original receipt.",
       handoff: "Repair Details.",
-      warnings: ["OCR receipt items do not replace the operational repair instructions."]
-    },
-    {
-      key: "create-repair-manual",
-      label: "New Repair: Enter manually / 新增整备：手动建立",
-      kind: "section",
-      audience: "Repair",
-      purpose: "Create a repair and supplier invoice without OCR.",
-      actions: ["Select vehicle and active supplier.", "Enter invoice reference, date, printed plate, amount, due date, and paid date.", "Enter Repair Part and What To Do.", "Save the repair."],
-      requiredItems: ["Active supplier", "Invoice number", "Amount greater than zero", "Repair task"],
-      completeWhen: "The repair and supplier invoice are saved.",
-      handoff: "Approval and Repair Details.",
-      warnings: ["Supplier plus invoice number must be unique.", "A printed plate must match the selected vehicle.", "Required approval is a separate action."]
+      warnings: ["Vehicle amounts must add up to the receipt total.", "Receipt references must be unique per supplier."]
     },
     {
       key: "repair-details-summary",

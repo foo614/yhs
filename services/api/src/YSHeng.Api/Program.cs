@@ -1520,7 +1520,8 @@ backOffice.MapGet("/vehicles/{id:guid}/documents/{documentId:guid}/content", asy
     if (vehicle is null) return Results.NotFound();
     var vehicleLoans = await db.LoanApplications.AsNoTracking().Where(item => item.VehicleId == id).ToListAsync();
     if (!LoanDocumentRules.CanAccessDocument(document, vehicle, vehicleLoans, context.User, StaffIdentity.CurrentUserId(context))) return Results.Forbid();
-    return Results.File(document.Content, document.MimeType, document.FileName);
+    var content = await RepairReceiptBatch.ReadDocumentContentAsync(db, document, context.RequestAborted);
+    return content is null ? Results.NotFound() : Results.File(content, document.MimeType, document.FileName);
 });
 
 backOffice.MapPost("/documents/{documentId:guid}/ocr-jobs", async (Guid documentId, AppDbContext db, HttpContext context, IOcrExtractor extractor, AiUsageQuotaService aiUsageQuota, CancellationToken cancellationToken) =>
@@ -1535,6 +1536,12 @@ backOffice.MapPost("/documents/{documentId:guid}/ocr-jobs", async (Guid document
     if (vehicle is null) return Results.Forbid();
     var vehicleLoans = await db.LoanApplications.AsNoTracking().Where(item => item.VehicleId == vehicle.Id).ToListAsync();
     if (!LoanDocumentRules.CanAccessDocument(document, vehicle, vehicleLoans, context.User, StaffIdentity.CurrentUserId(context))) return Results.Forbid();
+    if (document.OriginalRepairDocumentId.HasValue)
+    {
+        var content = await RepairReceiptBatch.ReadDocumentContentAsync(db, document, cancellationToken);
+        if (content is null) return Results.NotFound();
+        document = document with { Content = content };
+    }
 
     // Historical evidence remains downloadable, but must pass the same VOC
     // content checks as new uploads before being sent to the OCR provider.
@@ -3066,6 +3073,9 @@ backOffice.MapPost("/delivery-accounting-charges/{id:guid}/confirm", async (Guid
 }).RequireAuthorization("Finance");
 
 backOffice.MapGet("/repairs", async (AppDbContext db) => await db.RepairJobs.AsNoTracking().ToListAsync()).RequireAuthorization("Repairs");
+backOffice.MapPost("/repairs/receipt-batch", RepairReceiptBatch.CreateAsync).RequireAuthorization("Repairs").DisableAntiforgery();
+backOffice.MapGet("/repairs/receipt-batch/availability", RepairReceiptBatch.CheckAvailabilityAsync).RequireAuthorization("Repairs");
+backOffice.MapPost("/repairs/receipt-batch/ocr", RepairReceiptBatch.PreviewOcrAsync).RequireAuthorization("Repairs").DisableAntiforgery();
 backOffice.MapPost("/repairs", async (RepairJob repair, AppDbContext db, HttpContext context) =>
 {
     repair = RepairApprovalRules.PrepareForCreate(repair);
@@ -3083,6 +3093,7 @@ backOffice.MapPost("/repairs/from-receipt", async (CreateRepairWithReceiptReques
     var repair = RepairApprovalRules.PrepareForCreate(request.Repair);
     if (request.Invoice.PaidAt.HasValue) return Results.BadRequest(new ApiError("Record payment only after repair approval."));
     await using var transaction = await DeliveryConcurrencyLock.BeginRepairReceiptAsync(db, repair.VehicleId, request.Receipt.DocumentId);
+    await DeliveryConcurrencyLock.AcquireSupplierInvoiceReferencesAsync(db);
 
     var existingReceipt = await db.RepairReceipts.AsNoTracking().FirstOrDefaultAsync(item => item.DocumentId == request.Receipt.DocumentId);
     if (existingReceipt is not null)
@@ -3123,11 +3134,13 @@ backOffice.MapPost("/repairs/from-receipt", async (CreateRepairWithReceiptReques
     if (request.Invoice.VehicleId != repair.VehicleId) return Results.BadRequest(new ApiError("Supplier invoice and repair task must use the same vehicle."));
     var supplier = request.Invoice.SupplierId.HasValue ? await db.Suppliers.AsNoTracking().FirstOrDefaultAsync(item => item.Id == request.Invoice.SupplierId && item.Status == SupplierStatus.Active) : null;
     if (supplier is null) return Results.BadRequest(new ApiError("Select an active supplier master record."));
-    request = request with { Invoice = request.Invoice with { SupplierName = supplier.CompanyName } };
+    request = request with { Invoice = request.Invoice with { SupplierName = supplier.CompanyName, SourceRepairReceiptId = null, OriginalInvoiceNumber = null } };
     // A receipt plate mismatch is surfaced as an OCR review warning; it must not
     // block creating the repair after the operator explicitly confirms it.
     var invoiceValidation = SupplierInvoiceRules.Validate(request.Invoice with { PlateNumberOnInvoice = null }, await db.SupplierInvoices.AsNoTracking().ToListAsync(), vehicles);
     if (!invoiceValidation.IsValid) return Results.BadRequest(invoiceValidation);
+    if ((await RepairReceiptBatch.ReferencesAsync(db, supplier)).Contains(RepairReceiptBatch.NormalizeReference(request.Invoice.InvoiceNumber)))
+        return Results.Conflict(new ApiError("Supplier invoice number already exists for this supplier."));
     var receiptValidation = RepairReceiptRules.Validate(request.Receipt);
     if (!receiptValidation.IsValid) return Results.BadRequest(receiptValidation);
 
@@ -3205,6 +3218,9 @@ backOffice.MapPut("/repairs/{id:guid}", async (Guid id, RepairJob repair, AppDbC
     if (existingRepair.VehicleId != vehicleId.Value) return Results.Conflict(new ApiError("The linked vehicle changed. Reload before editing this repair."));
     if (existingRepair.ApprovalStatus == RepairApprovalStatus.Rejected) return Results.Conflict(new ApiError("Rejected repairs are retained for reference and cannot be changed."));
     if (RepairReviewRules.HasPaidReceipt(existingRepair, await db.SupplierInvoices.Where(item => item.VehicleId == existingRepair.VehicleId).ToListAsync(), await db.RepairReceipts.Where(item => item.RepairJobId == id).ToListAsync())) return Results.Conflict(new ApiError("Paid repairs cannot be edited."));
+    if ((repair.VehicleId != existingRepair.VehicleId || repair.Cost != existingRepair.Cost) &&
+        await db.RepairReceipts.AnyAsync(item => item.RepairJobId == id && item.SourceRepairReceiptId != null))
+        return Results.Conflict(new ApiError("The linked vehicle and cost must match the saved receipt allocation."));
     repair = RepairApprovalRules.PrepareForUpdate(existingRepair, repair);
     var validation = WorkflowReferenceRules.ValidateVehicleLink(repair.VehicleId, await db.Vehicles.AsNoTracking().ToListAsync());
     if (!validation.IsValid) return Results.BadRequest(validation);
@@ -3281,6 +3297,8 @@ backOffice.MapPost("/repairs/{id:guid}/receipts/confirm", async (Guid id, Confir
     }
 
     if (repair.ApprovalStatus != RepairApprovalStatus.Pending) return Results.Conflict(new ApiError("Approved repairs cannot accept additional receipts. Correct the repair and submit it for review first."));
+    if (await db.RepairReceipts.AnyAsync(item => item.RepairJobId == id && item.SourceRepairReceiptId != null))
+        return Results.Conflict(new ApiError("This repair uses a receipt allocation. Create a separate repair for another receipt."));
     var receipt = new RepairReceipt { RepairJobId = id, DocumentId = request.DocumentId, SupplierName = request.SupplierName?.Trim(), InvoiceNumber = request.InvoiceNumber?.Trim(), TotalAmount = request.TotalAmount };
     var items = request.Items.Select(item => new RepairReceiptItem { RepairReceiptId = receipt.Id, Description = item.Description.Trim(), RepairPart = item.RepairPart?.Trim(), Quantity = item.Quantity?.Trim(), Unit = item.Unit?.Trim(), UnitPrice = item.UnitPrice, Amount = item.Amount, SortOrder = item.SortOrder }).ToList();
     db.RepairReceipts.Add(receipt);
@@ -3345,17 +3363,22 @@ backOffice.MapGet("/supplier-invoices/aging", async (AppDbContext db) =>
 backOffice.MapPost("/supplier-invoices", async (SupplierInvoice invoice, AppDbContext db, HttpContext context) =>
 {
     if (invoice.PaidAt.HasValue) return Results.BadRequest(new ApiError("Record payment only after repair approval."));
+    await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, [invoice.VehicleId]);
+    await DeliveryConcurrencyLock.AcquireSupplierInvoiceReferencesAsync(db);
     var supplier = invoice.SupplierId.HasValue ? await db.Suppliers.AsNoTracking().FirstOrDefaultAsync(item => item.Id == invoice.SupplierId && item.Status == SupplierStatus.Active) : null;
     if (supplier is null) return Results.BadRequest(new ApiError("Select an active supplier master record."));
-    invoice = invoice with { SupplierName = supplier!.CompanyName };
+    invoice = invoice with { SupplierName = supplier.CompanyName, SourceRepairReceiptId = null, OriginalInvoiceNumber = null };
     var result = SupplierInvoiceRules.Validate(
         invoice,
         await db.SupplierInvoices.AsNoTracking().ToListAsync(),
         await db.Vehicles.AsNoTracking().ToListAsync());
     if (!result.IsValid) return Results.BadRequest(result);
+    if ((await RepairReceiptBatch.ReferencesAsync(db, supplier)).Contains(RepairReceiptBatch.NormalizeReference(invoice.InvoiceNumber)))
+        return Results.Conflict(new ApiError("Supplier invoice number already exists for this supplier."));
     db.SupplierInvoices.Add(invoice);
     ApiAudit.Add(db, context.User, "supplierInvoice.created", nameof(SupplierInvoice), invoice.Id);
     await db.SaveChangesAsync();
+    await transaction.CommitAsync();
     return Results.Created($"/api/supplier-invoices/{invoice.Id}", invoice);
 }).RequireAuthorization("Repairs");
 backOffice.MapPut("/supplier-invoices/{id:guid}", async (Guid id, SupplierInvoice invoice, AppDbContext db, HttpContext context) =>
@@ -3364,6 +3387,7 @@ backOffice.MapPut("/supplier-invoices/{id:guid}", async (Guid id, SupplierInvoic
     var vehicleId = await db.SupplierInvoices.Where(item => item.Id == id).Select(item => (Guid?)item.VehicleId).FirstOrDefaultAsync();
     if (!vehicleId.HasValue) return Results.NotFound();
     await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, [vehicleId.Value, invoice.VehicleId]);
+    await DeliveryConcurrencyLock.AcquireSupplierInvoiceReferencesAsync(db);
     var existing = await db.SupplierInvoices.AsNoTracking().FirstOrDefaultAsync(item => item.Id == id);
     if (existing is null) return Results.NotFound();
     if (invoice.PaidAt != existing.PaidAt) return Results.Conflict(new ApiError("Use the repair review payment action to record payment."));
@@ -3375,16 +3399,31 @@ backOffice.MapPut("/supplier-invoices/{id:guid}", async (Guid id, SupplierInvoic
     var vehicleInvoices = await db.SupplierInvoices.AsNoTracking().Where(item => item.VehicleId == existing.VehicleId).ToListAsync();
     var review = RepairReviewRules.Build(repairs, vehicleInvoices, receipts, []).First(item => item.SupplierInvoiceId == id);
     if (review.Status == "Rejected") return Results.Conflict(new ApiError("Rejected receipts cannot be changed."));
+    if (existing.SourceRepairReceiptId.HasValue)
+    {
+        if (invoice.SupplierId != existing.SupplierId || invoice.InvoiceNumber != existing.InvoiceNumber ||
+            invoice.InvoiceDate != existing.InvoiceDate || invoice.Amount != existing.Amount || invoice.PlateNumberOnInvoice != existing.PlateNumberOnInvoice)
+            return Results.Conflict(new ApiError("The supplier, invoice reference, date, plate and amount must match the saved receipt allocation."));
+        if (review.Status != "Submitted")
+            return Results.Conflict(new ApiError("Only pending supplier invoices can be corrected."));
+        if (invoice.DueDate < existing.InvoiceDate)
+            return Results.BadRequest(new ApiError("Payment due date cannot be before the invoice date."));
+        invoice = existing with { DueDate = invoice.DueDate };
+        db.SupplierInvoices.Update(invoice);
+        ApiAudit.Add(db, context.User, "supplierInvoice.corrected", nameof(SupplierInvoice), invoice.Id);
+        await db.SaveChangesAsync();
+        await transaction.CommitAsync();
+        return Results.Ok(invoice);
+    }
     var possibleReceiptLinks = receipts.Where(receipt =>
-        RepairCorrectionText.Same(receipt.InvoiceNumber, existing.InvoiceNumber) &&
-        RepairCorrectionText.Same(receipt.SupplierName, existing.SupplierName) &&
+        RepairReviewRules.MatchesInvoice(receipt, existing) &&
         repairs.Any(repair => repair.Id == receipt.RepairJobId && repair.VehicleId == existing.VehicleId)).ToList();
     if (review.RepairId is null && possibleReceiptLinks.Count > 0)
         return Results.Conflict(new ApiError("This receipt link is ambiguous. Correct it from receipt review before editing the invoice."));
 
     var supplier = invoice.SupplierId.HasValue ? await db.Suppliers.AsNoTracking().FirstOrDefaultAsync(item => item.Id == invoice.SupplierId) : null;
     if (!SupplierRules.IsAllowedForOperationalWrite(supplier, invoice.SupplierId, existing.SupplierId)) return Results.BadRequest(new ApiError("Select an active supplier master record."));
-    invoice = invoice with { VehicleId = existing.VehicleId, SupplierName = supplier!.CompanyName, PaidAt = existing.PaidAt, CreatedAt = existing.CreatedAt };
+    invoice = invoice with { VehicleId = existing.VehicleId, SupplierName = supplier!.CompanyName, PaidAt = existing.PaidAt, CreatedAt = existing.CreatedAt, SourceRepairReceiptId = null, OriginalInvoiceNumber = null };
     RepairJob? linkedRepair = null;
     RepairReceipt? linkedReceipt = null;
     IReadOnlyList<RepairReceiptItem> linkedReceiptItems = [];
@@ -3398,7 +3437,7 @@ backOffice.MapPut("/supplier-invoices/{id:guid}", async (Guid id, SupplierInvoic
         linkedReceipt = linkedReceipts[0];
         linkedReceiptItems = await db.RepairReceiptItems.AsNoTracking().Where(item => item.RepairReceiptId == linkedReceipt.Id).ToListAsync();
         linkedInvoices = vehicleInvoices.Where(item => receipts.Any(receipt => receipt.RepairJobId == repairId &&
-            RepairCorrectionText.Same(receipt.InvoiceNumber, item.InvoiceNumber) && RepairCorrectionText.Same(receipt.SupplierName, item.SupplierName))).ToList();
+            RepairReviewRules.MatchesInvoice(receipt, item))).ToList();
         if (linkedInvoices.Count == 0 || linkedInvoices.All(item => item.Id != id))
             return Results.Conflict(new ApiError("This receipt link is ambiguous. Correct it from receipt review before editing the invoice."));
 
@@ -3431,6 +3470,8 @@ backOffice.MapPut("/supplier-invoices/{id:guid}", async (Guid id, SupplierInvoic
         vehicleInvoices,
         await db.Vehicles.AsNoTracking().ToListAsync());
     if (!result.IsValid) return Results.BadRequest(result);
+    if ((await RepairReceiptBatch.ReferencesAsync(db, supplier, id)).Contains(RepairReceiptBatch.NormalizeReference(invoice.InvoiceNumber)))
+        return Results.Conflict(new ApiError("Supplier invoice number already exists for this supplier."));
     if (linkedRepair is not null && linkedReceipt is not null)
     {
         var updatedReceipt = linkedReceipt with
@@ -7173,6 +7214,9 @@ internal static class DeliveryConcurrencyLock
 
     public static Task AcquireDeliveryAsync(AppDbContext db, Guid deliveryId) =>
         AcquireAsync(db, DeliveryMutationRules.DeliveryAdvisoryLockKey(deliveryId));
+
+    public static Task AcquireSupplierInvoiceReferencesAsync(AppDbContext db) =>
+        AcquireAsync(db, "supplier-invoice-references");
 
     private static async Task<IDbContextTransaction> BeginAsync(AppDbContext db, IEnumerable<Guid> vehicleIds, string? secondaryResourceKey)
     {

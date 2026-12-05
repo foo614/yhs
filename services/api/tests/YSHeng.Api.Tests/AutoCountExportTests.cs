@@ -537,7 +537,7 @@ public sealed class AutoCountExportTests
         Assert.Contains("do not post", row["Remark"]);
     }
 
-    private static IReadOnlyList<Dictionary<string, string>> Rows(ZipArchive archive, string sheetName)
+    internal static IReadOnlyList<Dictionary<string, string>> Rows(ZipArchive archive, string sheetName)
     {
         XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
         var sheets = XDocument.Parse(Read(archive, "xl/workbook.xml")).Descendants(ns + "sheet").ToList();
@@ -841,6 +841,47 @@ public sealed class AutoCountExportTests
     }
 
     [Fact]
+    public void Multi_vehicle_repair_receipt_exports_each_plate_and_only_its_share_of_the_original()
+    {
+        var input = RepairInput();
+        const string original = "LK-690";
+        var source = Guid.NewGuid();
+        var first = input.SupplierInvoices.Single() with { OriginalInvoiceNumber = original, SourceRepairReceiptId = source, InvoiceNumber = original + " (1)", PlateNumberOnInvoice = "TEST 500" };
+        var otherCar = input.Vehicles.Single() with { Id = Guid.NewGuid(), PlateNumber = "TEST501" };
+        var second = first with { Id = Guid.NewGuid(), VehicleId = otherCar.Id, InvoiceNumber = original + " (2)", Amount = 110m, PlateNumberOnInvoice = otherCar.PlateNumber };
+        var otherJob = input.Repairs.Single() with { Id = Guid.NewGuid(), VehicleId = otherCar.Id, Cost = second.Amount };
+        var firstReceipt = input.RepairReceipts!.Single() with { InvoiceNumber = first.InvoiceNumber, SourceRepairReceiptId = source };
+        var secondReceipt = firstReceipt with { Id = Guid.NewGuid(), RepairJobId = otherJob.Id, InvoiceNumber = second.InvoiceNumber, TotalAmount = second.Amount };
+        input = input with {
+            Vehicles = [..input.Vehicles, otherCar], Repairs = [..input.Repairs, otherJob],
+            RepairReceipts = [firstReceipt, secondReceipt], SupplierInvoices = [first, second]
+        };
+
+        using var archive = new ZipArchive(new MemoryStream(AutoCountExcel.Export(input)), ZipArchiveMode.Read);
+        var guide = Rows(archive, "PasteGuide").Where(row => row["SourceId"] != "").ToDictionary(row => row["CarPlate"]);
+        Assert.Equal(2, guide.Count);
+        Assert.Empty(Rows(archive, "Expenses"));
+        foreach (var pair in new[] { (Plate: "TEST500", Invoice: first), (Plate: "TEST501", Invoice: second) })
+        {
+            var entry = guide[pair.Plate];
+            Assert.Equal(pair.Invoice.InvoiceNumber, entry["SupplierInvoiceNumber"]);
+            Assert.Equal("ReviewRequired", entry["ReviewStatus"]);
+            var sheet = NativeRows(archive, entry["Sheet"]);
+            Assert.Equal(pair.Plate, sheet.Single(row => row.Count == 2 && row[0] == "Remark3")[1]);
+            Assert.Equal(original, sheet.Single(row => row.Count == 2 && row[0] == "Remark4")[1]);
+            var header = sheet.FindIndex(row => row.Count > 2 && row[0] == "ItemCode");
+            var columns = sheet[header];
+            var lines = sheet.Skip(header + 1).ToArray();
+            Assert.Equal(pair.Invoice.Amount, lines.Sum(row => decimal.Parse(row[columns.IndexOf("SubTotal")], System.Globalization.CultureInfo.InvariantCulture)));
+            var line = Assert.Single(lines);
+            Assert.Equal($"REFURBISHMENT COST-{pair.Plate}", line[columns.IndexOf("Description")]);
+            Assert.Equal("1", line[columns.IndexOf("Qty")]);
+        }
+        var review = Rows(archive, "RepairReceiptReview").Where(row => row["CarPlate"] == "TEST500").ToList();
+        Assert.Equal(new[] { "Test part", "Test labour" }, review.Select(row => row["Description"]));
+    }
+
+    [Fact]
     public void Native_sales_preserves_all_signed_charge_lines_and_text_account_codes()
     {
         var vehicle = new Vehicle { PlateNumber = "PASTE100" };
@@ -889,7 +930,7 @@ public sealed class AutoCountExportTests
         Assert.NotEmpty(Rows(archive, "Purchases"));
     }
 
-    private static List<List<string>> NativeRows(ZipArchive archive, string name)
+    internal static List<List<string>> NativeRows(ZipArchive archive, string name)
     {
         XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
         var sheets = XDocument.Parse(Read(archive, "xl/workbook.xml")).Descendants(ns + "sheet").ToList();
