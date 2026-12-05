@@ -1,5 +1,6 @@
-import { Alert, Button, Card, Modal, Select, Space, Tag, Typography } from "antd";
+import { Alert, Button, Card, Form, Modal, Select, Space, Tag, Typography } from "antd";
 import { useEffect, useState } from "react";
+import { HrEntryDialog } from "./HrEntryDialog";
 import {
   decideHrBrokerShiftSwap,
   getHrBrokerShiftSwapOptions,
@@ -20,6 +21,9 @@ export function BrokerShiftSwaps({ schedules, onChanged, formatTime }: {
   const [shiftId, setShiftId] = useState<string>();
   const [choices, setChoices] = useState<HrBrokerSwapChoice[]>([]);
   const [peerShiftId, setPeerShiftId] = useState<string>();
+  const [requestOpen, setRequestOpen] = useState(false);
+  const [optionsError, setOptionsError] = useState("");
+  const [optionsAttempt, setOptionsAttempt] = useState(0);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -38,18 +42,24 @@ export function BrokerShiftSwaps({ schedules, onChanged, formatTime }: {
   }, []);
 
   useEffect(() => {
-    if (!selectedShift?.id) return;
+    if (!requestOpen || !selectedShift?.id) return;
     let active = true;
     setLoading(true);
+    setOptionsError("");
     void getHrBrokerShiftSwapOptions(selectedShift.id).then(next => {
       if (active) setChoices(next);
     }).catch(problem => {
-      if (active) setError(humanizeApiError(problem));
+      if (active) setOptionsError(humanizeApiError(problem));
     }).finally(() => {
       if (active) setLoading(false);
     });
     return () => { active = false; };
-  }, [selectedShift?.id]);
+  }, [selectedShift?.id, requestOpen, optionsAttempt]);
+
+  const refresh = async () => {
+    const [next] = await Promise.all([getHrBrokerShiftSwaps(), onChanged()]);
+    setItems(next);
+  };
 
   const run = async (action: () => Promise<unknown>, complete: () => void) => {
     setError("");
@@ -57,8 +67,7 @@ export function BrokerShiftSwaps({ schedules, onChanged, formatTime }: {
     try {
       await action();
       complete();
-      const [next] = await Promise.all([getHrBrokerShiftSwaps(), onChanged()]);
-      setItems(next);
+      await refresh();
     } catch (problem) {
       setError(humanizeApiError(problem));
     } finally {
@@ -66,37 +75,21 @@ export function BrokerShiftSwaps({ schedules, onChanged, formatTime }: {
     }
   };
 
+  const closeRequest = () => {
+    setRequestOpen(false);
+    setShiftId(undefined);
+    setPeerShiftId(undefined);
+    setChoices([]);
+    setOptionsError("");
+    setLoading(false);
+  };
+
   return <Card size="small" title="Broker shift swaps / 经纪人换班">
     <Space direction="vertical" className="fullWidth" size={12}>
       {error && <Alert type="error" showIcon message={error} />}
-      {future.length > 0 && <Space direction="vertical" className="fullWidth">
-        <label htmlFor="broker-swap-own-shift">Your shift / 你的班次</label>
-        <Select id="broker-swap-own-shift" className="fullWidth" disabled={busy} value={selectedShift?.id} options={future.map(shift => ({
-          value: shift.id, label: formatTime(shift.startAt),
-        }))} onChange={id => {
-          setShiftId(id);
-          setChoices([]);
-          setPeerShiftId(undefined);
-          setError("");
-        }} />
-        {selectedShift && (loading || choices.length > 0) && <>
-          <label htmlFor="broker-swap-peer-shift">Peer shift / 同事班次</label>
-          <Select id="broker-swap-peer-shift" className="fullWidth" loading={loading} disabled={busy || loading}
-            value={peerShiftId} onChange={setPeerShiftId} options={choices.map(choice => ({
-              value: choice.shiftId, label: `${choice.staffName} · ${formatTime(choice.startAt)}`,
-            }))} />
-          <Button disabled={!peerShiftId} loading={busy} onClick={() => {
-            if (!peerShiftId) return;
-            void run(() => requestHrBrokerShiftSwap(selectedShift.id, peerShiftId), () => {
-              setShiftId(undefined);
-              setPeerShiftId(undefined);
-              setChoices([]);
-            });
-          }}>Request swap / 申请换班</Button>
-        </>}
-      </Space>}
-      {(future.length === 0 || (selectedShift && !loading && choices.length === 0 && !error))
-        && <Alert type="info" showIcon message="Liaise with HR or Boss Admin." />}
+      {future.length > 0
+        ? <div className="hrEntryActions"><Button disabled={busy} onClick={() => setRequestOpen(true)}>Request swap / 申请换班</Button></div>
+        : <Alert type="info" showIcon message="Liaise with HR or Boss Admin." />}
       {items.map(item => <Space key={item.id} direction="vertical" className="fullWidth">
         <Space wrap><strong>{item.peerName}</strong><Tag>{item.status}</Tag></Space>
         <Typography.Text>Your shift / 你的班次 {formatTime(item.ownStartAt)}</Typography.Text>
@@ -107,6 +100,33 @@ export function BrokerShiftSwaps({ schedules, onChanged, formatTime }: {
         </Space>}
       </Space>)}
     </Space>
+    {requestOpen && <HrEntryDialog name="broker-request-swap" title="Request shift swap / 申请换班" submitLabel="Request swap / 申请换班"
+      submitDisabled={loading || !selectedShift || !peerShiftId} onClose={closeRequest} onFinish={async () => {
+        if (!selectedShift || !peerShiftId) return;
+        await requestHrBrokerShiftSwap(selectedShift.id, peerShiftId);
+        setError("");
+        await refresh().catch(problem => setError(humanizeApiError(problem, "The request was sent, but the list could not be refreshed.")));
+      }}>
+      <Form.Item label="Your shift / 你的班次" htmlFor="broker-swap-own-shift" required>
+        <Select id="broker-swap-own-shift" value={selectedShift?.id} options={future.map(shift => ({
+          value: shift.id, label: formatTime(shift.startAt),
+        }))} onChange={id => {
+          setShiftId(id);
+          setChoices([]);
+          setPeerShiftId(undefined);
+          setOptionsError("");
+          setLoading(true);
+        }} />
+      </Form.Item>
+      {selectedShift && <Form.Item label="Peer shift / 同事班次" htmlFor="broker-swap-peer-shift" required>
+        <Select id="broker-swap-peer-shift" loading={loading} disabled={loading || choices.length === 0}
+          value={peerShiftId} onChange={setPeerShiftId} options={choices.map(choice => ({
+            value: choice.shiftId, label: `${choice.staffName} · ${formatTime(choice.startAt)}`,
+          }))} />
+      </Form.Item>}
+      {optionsError && <Alert type="error" showIcon message={optionsError} action={<Button size="small" onClick={() => setOptionsAttempt(attempt => attempt + 1)}>Retry / 重试</Button>} />}
+      {selectedShift && !loading && choices.length === 0 && !optionsError && <Alert type="info" showIcon message="Liaise with HR or Boss Admin." />}
+    </HrEntryDialog>}
     <Modal centered mask={{ closable: false }} open={Boolean(decision)} confirmLoading={busy}
       title={decision?.accept ? "Accept shift swap? / 接受换班？" : "Decline shift swap? / 拒绝换班？"}
       onCancel={() => setDecision(undefined)} onOk={() => {

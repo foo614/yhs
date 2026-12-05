@@ -2742,27 +2742,6 @@ button .navActionBadge .navActionBadgeUrgent {
   white-space: nowrap;
 }
 
-.hrCalendarName {
-  display: block;
-  overflow: hidden;
-  color: #a23b23;
-  font-size: 12px;
-  line-height: 18px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hrCalendarDayPanel {
-  margin-top: 16px;
-}
-
-.hrCalendarDayNames {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-  padding-left: 20px;
-}
-
 .leaveRequestCard .ant-pro-card-body {
   padding-top: 12px;
 }

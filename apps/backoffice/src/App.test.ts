@@ -601,7 +601,7 @@ describe("workflow list query controls", () => {
   }];
   it("keeps compact mobile filters while loan tables expose the native desktop query form", () => {
     const loanMarkup = renderToStaticMarkup(createElement(LoanPage, {
-      vehicles, customers, loans, currentUser: { isAuthenticated: true, id: "loan-user", roles: ["Loan"] }, roles: ["Loan"], dashboardFocus: {}, onClearDashboardFocus: () => {}, onBackToList: () => {}, onCreate: () => {}, onTake: async () => {}, onUpdate: () => {}, onRefresh: async () => {}, onDecide: async () => {}, onUploadDocument: async () => {}
+      vehicles, customers, loans, currentUser: { isAuthenticated: true, id: "loan-user", roles: ["Loan"] }, roles: ["Loan"], dashboardFocus: {}, onClearDashboardFocus: () => {}, onOpenLoan: () => {}, onBackToList: () => {}, onCreate: () => {}, onTake: async () => {}, onUpdate: () => {}, onRefresh: async () => {}, onDecide: async () => {}, onUploadDocument: async () => {}
     }));
     const deliveryMarkup = renderToStaticMarkup(createElement(DeliveryPage, {
       vehicles, dashboardFocus: {}, onClearDashboardFocus: () => {}, onOpenCustomer: () => {}
@@ -618,7 +618,7 @@ describe("workflow list query controls", () => {
   it("does not offer generic completion when a loan requires an exact LOU file", () => {
     const markup = renderToStaticMarkup(createElement(LoanPage, {
       vehicles, customers, loans: [{ ...loans[0], status: "Approved", louApproved: true, requiresExactLouFinalization: true, approvedBanks: [{ id: "bank-1", bankName: "Example Bank", isSelected: false }] }],
-      currentUser: { isAuthenticated: true, id: "loan-user", roles: ["Loan"] }, roles: ["Loan"], dashboardFocus: {}, onClearDashboardFocus: () => {}, onBackToList: () => {}, onCreate: () => {}, onTake: async () => {}, onUpdate: () => {}, onRefresh: async () => {}, onDecide: async () => {}, onUploadDocument: async () => {}
+      currentUser: { isAuthenticated: true, id: "loan-user", roles: ["Loan"] }, roles: ["Loan"], dashboardFocus: {}, onClearDashboardFocus: () => {}, onOpenLoan: () => {}, onBackToList: () => {}, onCreate: () => {}, onTake: async () => {}, onUpdate: () => {}, onRefresh: async () => {}, onDecide: async () => {}, onUploadDocument: async () => {}
     }));
     expect(markup).not.toContain("Mark Done");
     expect(markup).toContain("Confirm the final file in bank applications");

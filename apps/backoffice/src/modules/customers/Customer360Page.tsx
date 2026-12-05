@@ -497,7 +497,10 @@ export function Customer360Page({
   canAccessPath: (path: Customer360SourcePath) => boolean;
 }) {
   const [options, setOptions] = useState<CustomerProfileOption[]>([]);
-  const selectedCustomerId = customerId ?? options[0]?.id ?? "";
+  const selectedCustomerId = customerId ?? "";
+  const [customerSearch, setCustomerSearch] = useState("");
+  const [customerPage, setCustomerPage] = useState(1);
+  const [customerPageSize, setCustomerPageSize] = useState(10);
   const [loadedProfile, setLoadedProfile] = useState<{ data: CustomerProfile; refreshedAt: string; version: number } | null>(null);
   const [selectedVehicleId, setSelectedVehicleId] = useState("all");
   const [loadingOptions, setLoadingOptions] = useState(true);
@@ -689,6 +692,41 @@ export function Customer360Page({
   const historicalDocumentGroups = profile
     ? groupMissingDocuments(profile.missingDocuments.filter((item) => !item.isActiveBlocker && matchesVehicle(item.vehicleId)))
     : [];
+  const optionsUnavailable = optionsError && <Alert className="operationalInfoAlert" type="error" showIcon message="Customer list unavailable" description={optionsError} action={<Button size="small" onClick={() => setOptionsRequestVersion((version) => version + 1)}>Try again</Button>} />;
+
+  if (customerId === undefined) {
+    const query = customerSearch.trim().toLocaleLowerCase();
+    const matchingCustomers = options.filter(option => !query || customerProfileOptionLabel(option).toLocaleLowerCase().includes(query));
+    const customerColumns: ColumnsType<CustomerProfileOption> = [
+      { title: "Customer / 客户", key: "name", dataIndex: "name", render: value => <Typography.Text strong>{value}</Typography.Text> },
+      { title: "Phone / 电话", key: "phone", dataIndex: "phone", render: value => value?.trim() || "No phone recorded" },
+      { title: "Action / 操作", key: "action", fixed: "right", width: 156, render: (_, option) => (
+        <Button aria-label={`View profile for ${option.name}`} onClick={() => onCustomerChange(option.id)}>View profile / 查看档案</Button>
+      ) }
+    ];
+    return <ProCard title="Customer 360 / 客户全景" className="customer360List">
+      <Space direction="vertical" size="middle" className="fullWidth">
+        <Input.Search
+          className="customer360ListSearch"
+          aria-label="Search customers by name or phone"
+          placeholder="Search name or phone / 搜索姓名或电话"
+          allowClear
+          value={customerSearch}
+          onChange={event => { setCustomerSearch(event.target.value); setCustomerPage(1); }}
+        />
+        {optionsUnavailable || (loadingOptions
+          ? <Spin aria-label="Loading customers" />
+          : matchingCustomers.length === 0
+            ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={query ? "No customers match your search / 没有匹配的客户" : "No customer records / 暂无客户记录"} />
+            : <ProfileTable columns={customerColumns} dataSource={matchingCustomers} pagination={{
+                current: Math.min(customerPage, Math.ceil(matchingCustomers.length / customerPageSize)),
+                pageSize: customerPageSize,
+                showSizeChanger: true,
+                onChange: (page, size) => { setCustomerPage(size === customerPageSize ? page : 1); setCustomerPageSize(size); }
+              }} />)}
+      </Space>
+    </ProCard>;
+  }
 
   return (
     <Space direction="vertical" size={16} className="fullWidth">
@@ -731,6 +769,7 @@ export function Customer360Page({
             />
           </div>
           <Space wrap>
+            <Button onClick={() => onNavigate("/customer-360")}>Back to customer list / 返回客户列表</Button>
             <Button aria-label="Refresh profile" aria-busy={loadingProfile} disabled={!selectedCustomerAvailable || loadingOptions} loading={loadingProfile} onClick={() => setProfileRequestVersion(version => version + 1)}>Refresh profile</Button>
             {profile && loadedProfile ? <Typography.Text type="secondary">Last refreshed: {formatCustomer360Date(loadedProfile.refreshedAt)}</Typography.Text> : null}
           </Space>
@@ -738,11 +777,10 @@ export function Customer360Page({
         </Space>
       </ProCard>
 
-      {optionsError ? <Alert className="operationalInfoAlert" type="error" showIcon message="Customer selector unavailable" description={optionsError} action={<Button size="small" onClick={() => setOptionsRequestVersion((version) => version + 1)}>Try again</Button>} /> : null}
+      {optionsUnavailable}
       {unavailable ? <Alert type="warning" showIcon message="Customer unavailable or access denied" description="This requested customer is not available to your account. Select another customer or retry the selector." action={<Button onClick={() => setOptionsRequestVersion(version => version + 1)}>Retry selector</Button>} /> : null}
       {profileError ? <Alert className="operationalInfoAlert" type="error" showIcon message="Customer profile unavailable or access denied" description={profileError} action={<Button onClick={() => setProfileRequestVersion(version => version + 1)}>Retry profile</Button>} /> : null}
       {loadingProfile ? <ProCard><Spin /></ProCard> : null}
-      {!loadingOptions && !loadingProfile && !profile && !profileError && !unavailable && !optionsError ? <ProCard><Empty description="Select a customer to view linked history." /></ProCard> : null}
       {profile ? (
         <>
           <ProCard title="Customer summary / 客户摘要">

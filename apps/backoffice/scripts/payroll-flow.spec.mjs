@@ -1,68 +1,207 @@
 import { test, expect } from "playwright/test";
 import { fixtureTemplate, routes, widths } from "./responsive-check.mjs";
 
+test("retries a failed medical certificate upload on the saved leave request after a refresh failure", async ({ page, context }) => {
+  test.skip(!routes.includes("hr-salary") || !widths.includes(1440));
+  test.setTimeout(45_000);
+  await page.setViewportSize({ width: 1440, height: 960 });
+  const user = { id: "synthetic-employee", name: "Synthetic employee", roles: ["Sales"], isAuthenticated: true };
+  const savedId = "synthetic-saved-leave";
+  let leaveSubmissions = 0;
+  let uploadAttempts = 0;
+  let refreshFailures = 0;
+  await context.addInitScript(() => localStorage.setItem(
+    `ysheng:module-guide:v2:${encodeURIComponent("synthetic-employee:Sales")}:${encodeURIComponent("/hr-salary")}`,
+    "seen"
+  ));
+  await context.route("**/api/**", async route => {
+    const request = route.request();
+    const { pathname } = new URL(request.url());
+    if (request.method() === "GET") {
+      if (pathname === "/api/auth/me") return route.fulfill({ json: user });
+      if (pathname === "/api/hr/dashboard" && leaveSubmissions) {
+        refreshFailures++;
+        return route.fulfill({ status: 503, json: { message: "HR refresh unavailable" } });
+      }
+      return route.fulfill({ json: fixtureTemplate[pathname] ?? [] });
+    }
+    if (request.method() === "POST" && pathname === "/api/hr/leave-requests/preview") {
+      return route.fulfill({ json: { staffUserId: user.id, days: 1, scheduledDates: [], holidayDates: [] } });
+    }
+    if (request.method() === "POST" && pathname === "/api/hr/leave-requests") {
+      leaveSubmissions++;
+      expect(request.postDataJSON().type).toBe("MedicalLeave");
+      return route.fulfill({ status: 201, json: { ...request.postDataJSON(), id: savedId, status: "Pending" } });
+    }
+    if (request.method() === "POST" && pathname === `/api/hr/leave-requests/${savedId}/mc`) {
+      uploadAttempts++;
+      return uploadAttempts === 1
+        ? route.fulfill({ status: 400, json: { message: "Synthetic certificate upload failure" } })
+        : route.fulfill({ status: 201, json: { id: "synthetic-mc-document" } });
+    }
+    throw Error("Unexpected leave request: " + pathname);
+  });
+
+  await page.goto("/hr-salary");
+  const leaveTab = page.getByRole("tab", { name: /Leave \/ MC/ });
+  await leaveTab.focus();
+  await leaveTab.press("Enter");
+  await page.getByRole("button", { name: /Request leave/ }).click();
+  const dialog = page.getByRole("dialog", { name: /Request leave/ });
+  await dialog.getByRole("combobox", { name: /Leave Type/ }).click();
+  await page.locator(".ant-select-item-option").filter({ hasText: "Medical Leave" }).click();
+  const startDate = dialog.getByRole("textbox", { name: /Start Date/ });
+  await startDate.fill("2026-12-07");
+  await startDate.press("Enter");
+  const endDate = dialog.getByRole("textbox", { name: /End Date/ });
+  await endDate.fill("2026-12-07");
+  await endDate.press("Enter");
+  for (const [label, session] of [[/Start Session/, "AM / 上午"], [/End Session/, "PM / 下午"]]) {
+    await dialog.getByRole("combobox", { name: label }).click();
+    const option = page.locator(".ant-select-item-option:visible").filter({ hasText: session });
+    await option.click();
+    await expect(option).toBeHidden();
+  }
+  await dialog.locator('input[type="file"]').setInputFiles({
+    name: "synthetic-mc.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("%PDF-1.4 synthetic certificate")
+  });
+  const submit = dialog.getByRole("button", { name: /Submit request/ });
+  await expect(submit).toBeEnabled();
+  await submit.click();
+  await expect(dialog.getByText(/Leave request saved\. Retry the MC upload/)).toBeVisible();
+  await expect(dialog.getByText(/Synthetic certificate upload failure/)).toBeVisible();
+  await dialog.getByRole("button", { name: /Finish/ }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("button", { name: "Preview MC" })).toBeVisible();
+  expect(leaveSubmissions).toBe(1);
+  expect(uploadAttempts).toBe(2);
+  expect(refreshFailures).toBe(2);
+});
+
+async function openPayrollTab(page, width) {
+  await page.goto("/hr-salary");
+  if (width <= 767) {
+    await page.locator(".hrMobileSectionPicker .fullWidth").click();
+    await page.locator(".hrSectionOptions .ant-select-item-option").filter({ hasText: "Pay Slip" }).click();
+  } else {
+    const tab = page.getByRole("tab", { name: /Pay Slip/ });
+    await tab.focus();
+    await tab.press("Enter");
+  }
+  await expect(page.getByRole("combobox", { name: "Selected pay month / 选择薪资月份" })).toBeVisible();
+}
+
 for (const width of widths.filter(value => [360, 1440].includes(value))) {
-  test(`clerical loan claim and boss decision at ${width}px`, async ({ page, context }) => {
+  test(`Boss reviews a special loan once before preparing payroll at ${width}px`, async ({ page, context }) => {
     test.skip(!routes.includes("hr-salary"));
     await page.setViewportSize({ width, height: 960 });
-    const period = { id: "apr", name: "April payroll", startDate: "2025-04-01", endDate: "2025-04-30", workingDays: 26 };
+    const period = { id: "apr", name: "April payroll", startDate: "2026-04-01", endDate: "2026-04-30", workingDays: 26 };
+    const clerk = { id: "test-Loan", displayName: "Synthetic clerk", email: "synthetic-clerk@example.test", roles: ["Loan"], isActive: true };
+    const candidate = {
+      loanId: "case-id", payPeriodId: period.id, plate: "TEST123", staffUserId: clerk.id, staffName: clerk.displayName,
+      uploadCount: 2, uploadFileNames: ["edited-lou.pdf", "original-lou.pdf"], bankNames: ["Test Bank"],
+      uploaders: [{ staffUserId: clerk.id, staffName: clerk.displayName }],
+      bankVersions: [
+        { bankOptionId: "test-bank", bankName: "Test Bank", documentId: "original-doc", version: "Original" },
+        { bankOptionId: "test-bank", bankName: "Test Bank", documentId: "edited-doc", version: "Edited" }
+      ]
+    };
     let role = "Loan";
-    const rows = [];
+    let claim;
+    let payslips = [];
+    let candidateReads = 0;
+    const prepareToken = "preview-with-approved-commission";
+    const mutationOrder = [];
+    const draftWithCommission = () => ({
+      id: "commission-payslip", payPeriodId: period.id, staffUserId: clerk.id, staffName: clerk.displayName,
+      status: "Draft", employmentType: "Monthly", monthlyPayrollMethod: "ClericalCalendar", baseSalary: 2200,
+      adminLoanCommission: claim.amount, adminLoanClaimCount: 1, grossPay: 2200 + claim.amount,
+      netPay: 2200 + claim.amount, version: 1, generatedAt: "2026-05-01T00:00:00Z"
+    });
     await context.addInitScript(() => {
-      for (const role of ["Loan", "BossAdmin"]) localStorage.setItem(`ysheng:module-guide:v2:${encodeURIComponent("test-" + role + ":" + role)}:${encodeURIComponent("/hr-salary")}`, "seen");
+      for (const role of ["Loan", "HrSalary", "BossAdmin"]) localStorage.setItem(`ysheng:module-guide:v2:${encodeURIComponent("test-" + role + ":" + role)}:${encodeURIComponent("/hr-salary")}`, "seen");
     });
     await context.route("**/api/**", async route => {
       const req = route.request(), url = new URL(req.url());
       const reply = json => route.fulfill({ json });
       if (req.method() === "GET") {
         if (url.pathname === "/api/auth/me") return reply({ isAuthenticated: true, id: "test-" + role, name: "Synthetic", roles: [role] });
-        if (url.pathname === "/api/hr/payroll-profiles") return reply([{ staffUserId: "test-Loan", employmentType: "Monthly", monthlyPayrollMethod: "ClericalCalendar" }]);
+        if (url.pathname === "/api/hr/staff") return reply([clerk]);
+        if (url.pathname === "/api/hr/payroll-profiles") return reply([{ staffUserId: clerk.id, employmentType: "Monthly", monthlyPayrollMethod: "ClericalCalendar" }]);
         if (url.pathname === "/api/hr/pay-periods") return reply([period]);
-        if (url.pathname === "/api/hr/loan-document-claims") return reply(rows);
-        if (url.pathname.endsWith("/loan-document-claims/cases")) {
-          expect(url.searchParams.get("plate")).toBe("TEST123");
-          return reply([{ loanId: "case-id", plate: "TEST123" }]);
+        if (url.pathname === "/api/hr/payslips") return reply(role === "Loan" ? payslips.filter(slip => slip.status === "Published") : payslips);
+        if (url.pathname === "/api/hr/loan-document-claims/review-candidates") {
+          candidateReads++;
+          expect(role).toBe("BossAdmin");
+          expect(url.searchParams.get("payPeriodId")).toBe(period.id);
+          return reply([{ ...candidate, claimId: claim?.id ?? null, status: claim?.status ?? null, amount: claim?.amount ?? 100 }]);
+        }
+        if (url.pathname === `/api/hr/pay-periods/${period.id}/preview`) {
+          expect(["HrSalary", "BossAdmin"]).toContain(role);
+          if (claim) mutationOrder.push("preview with saved decision");
+          return reply([{
+            staffUserId: clerk.id, staffName: clerk.displayName, existingPayslip: payslips[0] ?? null,
+            draft: claim ? draftWithCommission() : null, action: claim ? "Prepare" : null, previewToken: claim ? prepareToken : null,
+            blockingReason: claim ? null : "Boss Admin must review special loan document cases before preparing payroll."
+          }]);
         }
         return reply(fixtureTemplate[url.pathname] ?? []);
       }
-      if (req.method() === "POST" && url.pathname === "/api/hr/loan-document-claims") {
-        expect(role).toBe("Loan");
-        expect(req.postDataJSON()).toEqual({ loanId: "case-id", payPeriodId: period.id, preparedAllDocuments: true });
-        rows.push({ id: "claim-1", vehiclePlate: "TEST123", staffName: "Test clerk", payPeriodId: period.id, periodName: period.name, amount: 100, status: "Pending" });
-        return reply({ id: "claim-1" });
-      }
-      if (req.method() === "PUT" && url.pathname.endsWith("/loan-document-claims/claim-1/decision")) {
+      if (req.method() === "POST" && url.pathname === `/api/hr/loan-document-claims/review-candidates/${candidate.loanId}`) {
         expect(role).toBe("BossAdmin");
-        expect(req.postDataJSON()).toEqual({ approve: true, comment: "Documents checked" });
-        rows[0].status = "Approved";
-        return reply({ id: "claim-1" });
+        expect(claim).toBeUndefined();
+        expect(req.postDataJSON()).toEqual({ payPeriodId: period.id, approve: true, comment: "Both versions checked", amount: 137.5, staffUserId: clerk.id });
+        claim = { id: "claim-1", loanId: candidate.loanId, status: "Approved", amount: req.postDataJSON().amount };
+        mutationOrder.push("approve once");
+        return reply(claim);
+      }
+      if (req.method() === "POST" && url.pathname === `/api/hr/pay-periods/${period.id}/generate-payslips`) {
+        expect(role).toBe("BossAdmin");
+        expect(req.postDataJSON()).toEqual({ selections: [{ staffUserId: clerk.id, action: "Prepare", previewToken: prepareToken }] });
+        expect(payslips).toEqual([]);
+        payslips = [draftWithCommission()];
+        mutationOrder.push("prepare draft");
+        return reply(payslips);
       }
       throw Error("Unexpected payroll mutation: " + url.pathname);
     });
-    const open = async () => {
-      await page.goto("/hr-salary");
-      if (width === 360) {
-        await page.locator(".hrMobileSectionPicker .fullWidth").click();
-        await page.locator(".hrSectionOptions .ant-select-item-option").filter({ hasText: "Loan document claims" }).click();
-      } else {
-        const tab = page.getByRole("tab", { name: /Loan document claims/ }); await tab.focus(); await tab.press("Enter");
-      }
-    };
-    await open();
-    await page.getByRole("textbox", { name: /Vehicle plate/ }).fill("TEST123");
-    await page.getByRole("button", { name: /Find case/ }).click();
-    await page.getByRole("combobox", { name: "Pay period", exact: true }).click();
-    await page.locator(".ant-select-item-option").filter({ hasText: period.name }).click();
-    const submit = page.getByRole("button", { name: /Submit RM100/ });
-    await expect(submit).toBeDisabled();
-    await page.getByRole("checkbox", { name: /I prepared/ }).check();
-    await submit.click(); await expect(page.getByText("Pending", { exact: true })).toBeVisible();
-    role = "BossAdmin"; await open();
-    await page.getByRole("button", { name: "Approve / 核准" }).click();
+
+    const prepare = page.getByRole("button", { name: /Prepare new payslips/ });
+    await openPayrollTab(page, width);
+    await expect(prepare).toHaveCount(0);
+    role = "HrSalary";
+    await openPayrollTab(page, width);
+    await prepare.click();
     const dlg = page.getByRole("dialog");
-    await dlg.getByRole("textbox").fill("Documents checked");
-    await dlg.getByRole("button", { name: "Confirm / 确认" }).click();
-    await expect(page.getByText("Approved", { exact: true })).toBeVisible();
+    await expect(dlg.getByText(/Boss Admin must review special loan/)).toBeVisible();
+    await expect(dlg.getByRole("checkbox", { name: clerk.displayName })).toBeDisabled();
+    await expect(dlg.getByRole("button", { name: /Review selected/ })).toBeDisabled();
+    expect(candidateReads).toBe(0);
+    expect(mutationOrder).toEqual([]);
+    await dlg.getByRole("button", { name: /Cancel/ }).click();
+
+    role = "BossAdmin";
+    await openPayrollTab(page, width);
+    await prepare.click();
+    await dlg.getByRole("checkbox", { name: clerk.displayName }).check();
+    await dlg.getByRole("button", { name: /Review selected/ }).click();
+    await expect(dlg.getByText(/Documents.*\(2\).*edited-lou\.pdf.*original-lou\.pdf/)).toBeVisible();
+    await expect(dlg.getByRole("checkbox", { name: /Approve/ })).toBeChecked();
+    await dlg.getByRole("spinbutton").fill("137.50");
+    await dlg.getByRole("textbox", { name: /Review comment/ }).fill("Both versions checked");
+    await dlg.getByRole("button", { name: /Confirm & prepare drafts/ }).click();
+    await expect(dlg).toBeHidden();
+    expect(mutationOrder).toEqual(["approve once", "preview with saved decision", "prepare draft"]);
+
+    await openPayrollTab(page, width);
+    const row = page.locator(width < 768 ? ".mobileRecordCard" : ".ant-table-row").filter({ hasText: clerk.displayName }).filter({ visible: true });
+    await row.getByRole("button", { name: "Details / 详情", exact: true }).click();
+    const details = page.getByRole("dialog");
+    await expect(details.getByText(/Admin loan document commission \(1\)/)).toBeVisible();
+    await expect(details.getByText("RM 137.50", { exact: true })).toBeVisible();
+    await expect(details.getByText(/RM 2,337\.50/).first()).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   });
 }
@@ -140,7 +279,17 @@ for (const width of widths.filter(value => [360, 768, 1440].includes(value))) {
     const period = { id: "period-test", name: "September 2025", startDate: "2025-09-01", endDate: "2025-09-30", workingDays: 22 };
     const statutoryKeys = ["employeeEpf", "employeeSocso", "employeeEis", "pcb", "employerEpf", "employerSocso", "employerEis"];
     const staff = ["new-a", "new-b", "existing", "locked"].map(id => ({ id, displayName: `Synthetic ${id}`, email: `${id}@example.test`, roles: ["Sales"], isActive: true }));
-    const makeSlip = (id, values = {}) => ({ id: `slip-${id}`, staffUserId: id, staffName: `Synthetic ${id}`, payPeriodId: period.id, status: "Draft", employmentType: "Monthly", baseSalary: 2200, hourlyRate: 0, workedHours: 0, attendancePay: 0, workingDays: 22, dailySalary: 100, unpaidLeaveDays: 0, unpaidLeaveDeduction: 0, overtimePay: 0, allowances: 0, manualDeductions: 0, grossPay: 2200, netPay: 2200, version: 1, generatedAt: "2025-10-01T00:00:00Z", ...values });
+    let existingPreviewRevision = 1;
+    const makeSlip = (id, values = {}) => {
+      const allowances = id === "existing" && existingPreviewRevision > 1 ? 100 : 0;
+      return {
+        id: `slip-${id}`, staffUserId: id, staffName: `Synthetic ${id}`, payPeriodId: period.id, status: "Draft",
+        employmentType: "Monthly", baseSalary: 2200, hourlyRate: 0, workedHours: 0, attendancePay: 0,
+        workingDays: 22, dailySalary: 100, unpaidLeaveDays: 0, unpaidLeaveDeduction: 0, overtimePay: 0,
+        allowances, manualDeductions: 0, grossPay: 2200 + allowances, netPay: 2200 + allowances,
+        version: 1, generatedAt: "2025-10-01T00:00:00Z", ...values
+      };
+    };
     let slips = [makeSlip("existing", { employeeEpf: 100, employerEpf: 200, statutoryReference: "Synthetic original assessment", netPay: 2100 }), makeSlip("locked", { status: "Published", ...Object.fromEntries(statutoryKeys.map(key => [key, 0])), statutoryReference: "Synthetic complete assessment" })];
     const original = structuredClone(slips[0]);
     let role = "BossAdmin";
@@ -151,7 +300,7 @@ for (const width of widths.filter(value => [360, 768, 1440].includes(value))) {
     const pageErrors = [];
     page.on("pageerror", error => pageErrors.push(error.message));
     await context.addInitScript(() => {
-      for (const role of ["BossAdmin", "Finance", "Sales"]) localStorage.setItem(`ysheng:module-guide:v2:${encodeURIComponent(`flow-test:${role}`)}:${encodeURIComponent("/hr-salary")}`, "seen");
+      for (const user of ["flow-test:BossAdmin", "flow-test:Finance", "locked:Sales"]) localStorage.setItem(`ysheng:module-guide:v2:${encodeURIComponent(user)}:${encodeURIComponent("/hr-salary")}`, "seen");
     });
     // Every API request is fulfilled locally; no mutation can reach a server.
     await context.route("**/api/**", async route => {
@@ -159,17 +308,18 @@ for (const width of widths.filter(value => [360, 768, 1440].includes(value))) {
       const path = new URL(request.url()).pathname;
       const respond = (body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
       if (request.method() === "GET") {
-        if (path === "/api/auth/me") return respond({ isAuthenticated: true, id: "flow-test", name: "Synthetic Reviewer", roles: [role] });
+        if (path === "/api/auth/me") return respond({ isAuthenticated: true, id: role === "Sales" ? "locked" : "flow-test", name: role === "Sales" ? "Synthetic locked" : "Synthetic Reviewer", roles: [role] });
         if (path === "/api/hr/staff") return respond(staff);
         if (path === "/api/hr/pay-periods") return respond([period]);
-        if (path === "/api/hr/payslips") return respond(slips);
+        if (path === "/api/hr/payslips") return respond(role === "Sales" ? slips.filter(slip => slip.staffUserId === "locked" && slip.status === "Published") : slips);
         if (path === "/api/hr/payroll-profiles") return respond(staff.map(item => ({ id: `profile-${item.id}`, staffUserId: item.id, employmentType: "Monthly", monthlyBaseSalary: 2200, hourlyRate: 0, overtimeHours: 0, overtimeRate: 0, allowances: 0, manualDeductions: 0 })));
         if (path === `/api/hr/pay-periods/${period.id}/preview`) {
           previewRequests++;
           return respond(staff.map(item => {
             const existingPayslip = slips.find(slip => slip.staffUserId === item.id) ?? null;
             const locked = existingPayslip?.status === "Published";
-            return { staffUserId: item.id, staffName: item.displayName, existingPayslip, draft: locked ? null : makeSlip(item.id, { version: (existingPayslip?.version ?? 0) + 1 }), action: locked ? null : existingPayslip ? "Recalculate" : "Prepare", blockingReason: locked ? "Published payslip is locked." : null, previewToken: locked ? null : `reviewed-${item.id}` };
+            const token = item.id === "existing" ? `reviewed-existing-${existingPreviewRevision}` : `reviewed-${item.id}`;
+            return { staffUserId: item.id, staffName: item.displayName, existingPayslip, draft: locked ? null : makeSlip(item.id, { version: (existingPayslip?.version ?? 0) + 1 }), action: locked ? null : existingPayslip ? "Recalculate" : "Prepare", blockingReason: locked ? "Published payslip is locked." : null, previewToken: locked ? null : token };
           }));
         }
         if (path === "/api/hr/dashboard") return respond({ checkedInToday: 0, checkedOutToday: 0, openSessionsToday: 0, pendingBusinessTripRequests: 0 });
@@ -180,7 +330,11 @@ for (const width of widths.filter(value => [360, 768, 1440].includes(value))) {
       }
       if (request.method() === "POST" && path.endsWith("/generate-payslips")) {
         const body = request.postDataJSON(); mutations.push(body);
-        if (staleNext) { staleNext = false; return respond({ message: "Payroll changed after preview. Refresh and review again." }, 409); }
+        if (staleNext) {
+          staleNext = false;
+          existingPreviewRevision++;
+          return respond({ message: "Payroll changed after preview. Refresh and review again." }, 409);
+        }
         const saved = body.selections.map(selection => makeSlip(selection.staffUserId, { version: (slips.find(slip => slip.staffUserId === selection.staffUserId)?.version ?? 0) + 1 }));
         for (const slip of saved) slips = [...slips.filter(item => item.id !== slip.id), slip];
         return respond(saved);
@@ -196,24 +350,13 @@ for (const width of widths.filter(value => [360, 768, 1440].includes(value))) {
       unexpectedMutations.push(`${request.method()} ${path}`);
       return respond({ message: "Unexpected synthetic mutation rejected." }, 422);
     });
-    const openPayroll = async () => {
-      await page.goto("/hr-salary");
-      if (width <= 767) {
-        await page.locator(".hrMobileSectionPicker .fullWidth").click();
-        await page.locator(".hrSectionOptions .ant-select-item-option").filter({ hasText: "Pay Slip" }).click();
-      } else {
-        const tab = page.getByRole("tab", { name: /Pay Slip/ });
-        await tab.focus(); await tab.press("Enter");
-      }
-      await expect(page.getByRole("combobox", { name: "Selected pay month / 选择薪资月份" })).toBeVisible();
-    };
     const dialog = () => page.getByRole("dialog").filter({ visible: true }).last();
     const row = name => page.locator(width < 768 ? ".mobileRecordCard" : ".ant-table-row").filter({ hasText: name }).filter({ visible: true }).first();
     const capture = async name => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
       await page.screenshot({ path: testInfo.outputPath(`${name}-${width}.png`), animations: "disabled" });
     };
-    await openPayroll();
+    await openPayrollTab(page, width);
     await row("Synthetic existing").scrollIntoViewIfNeeded();
     await capture("payroll-list");
     await page.getByRole("button", { name: "Prepare new payslips / 准备新薪资单", exact: true }).click();
@@ -248,20 +391,28 @@ for (const width of widths.filter(value => [360, 768, 1440].includes(value))) {
     await capture("payroll-recalculate");
     staleNext = true;
     await dialog().getByRole("button", { name: /Confirm recalculation/ }).click();
-    await expect(page.getByText(/Payroll changed after preview.*Review a fresh preview/)).toBeVisible();
+    await expect(dialog().getByText(/Payroll changed after preview/)).toBeVisible();
+    const grossComparison = dialog().getByText(/^Current \/ 当前: RM 2,200\.00$/).locator("..")
+      .filter({ hasText: /Proposed \/ 建议: RM 2,300\.00/ });
+    await expect(grossComparison).toBeVisible();
     expect(mutations).toHaveLength(2);
-    expect(mutations[1]).toEqual({ selections: [{ staffUserId: "existing", action: "Recalculate", previewToken: "reviewed-existing" }] });
+    expect(mutations[1]).toEqual({ selections: [{ staffUserId: "existing", action: "Recalculate", previewToken: "reviewed-existing-1" }] });
     expect(slips.find(slip => slip.id === original.id)).toEqual(original);
-    await row("Synthetic existing").getByRole("button", { name: "Recalculate / 重新计算", exact: true }).click();
+    const previewCountBeforeRetry = previewRequests;
     await dialog().getByRole("button", { name: /Confirm recalculation/ }).click();
     await expect.poll(() => mutations.length).toBe(3);
+    expect(previewRequests).toBeGreaterThan(previewCountBeforeRetry);
+    expect(mutations[2]).toEqual({ selections: [{ staffUserId: "existing", action: "Recalculate", previewToken: "reviewed-existing-2" }] });
+    expect(slips.find(slip => slip.id === original.id).statutoryReference).toBeUndefined();
+    expect(slips.find(slip => slip.id === original.id).netPay).toBe(2300);
     expect(slips.find(slip => slip.staffUserId === "new-a").netPay).toBe(1800);
     expect(slips.find(slip => slip.staffUserId === "new-b")).toBeUndefined();
     for (const nextRole of ["Finance", "Sales"]) {
       role = nextRole;
       const previewCount = previewRequests;
-      await openPayroll();
+      await openPayrollTab(page, width);
       await expect(page.getByRole("button", { name: "Prepare new payslips / 准备新薪资单", exact: true })).toHaveCount(0);
+      if (role === "Sales") await expect(row("Synthetic new-a")).toHaveCount(0);
       await row("Synthetic locked").getByRole("button", { name: "Details / 详情", exact: true }).click();
       await expect(page.locator(".businessDialog:visible").getByText("Published payslips are locked. / 已发布薪资单已锁定。", { exact: true })).toBeVisible();
       expect(previewRequests).toBe(previewCount);

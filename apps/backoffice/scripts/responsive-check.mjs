@@ -204,10 +204,13 @@ export async function runResponsiveWidth({ page, context, width, output, visualE
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   });
-  fixtures["/api/hr/boss-calendar"] = [
-    { staffUserId: "responsive-leave-a", staffName: "Synthetic Staff Alpha", date: browserToday, status: "Unavailable" },
-    { staffUserId: "responsive-leave-b", staffName: "Synthetic Staff Beta", date: browserToday, status: "Unavailable" }
-  ];
+  const malaysiaToday = await page.evaluate(() => new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kuala_Lumpur", year: "numeric", month: "2-digit", day: "2-digit"
+  }).format(new Date()));
+  fixtures["/api/hr/boss-calendar"] = ["Alpha", "Beta", "Gamma", "Alpha"].map(name => ({
+    staffUserId: "responsive-leave-" + name, staffName: "Synthetic Staff " + name,
+    date: malaysiaToday, status: "Unavailable"
+  }));
   fixtures["/api/operations-calendar"] = fixtures["/api/operations-calendar"].map(event => ({ ...event, startDate: browserToday, endDate: browserToday }));
   const attendancePeople = [
     { staffUserId: "responsive-test", staffDisplayName: "Layout Test With A Longer Staff Name", checkedIn: true, checkedOut: false, fullDayLeave: false, outstation: false, needsCheckInReview: false, firstCheckInAt: `${browserToday}T01:03:00Z`, verificationMethod: "OfficeQr" },
@@ -281,7 +284,17 @@ await context.route("**/api/**", async route => {
 page.setDefaultTimeout(15000);
 page.setDefaultNavigationTimeout(45000);
 page.on("pageerror", error => errors.push(error.message));
-page.on("console", message => { if (message.type() === "error") diagnostics.consoleErrors.push(message.text()); });
+const expectedHrErrors = new Map();
+page.on("console", message => {
+  if (message.type() !== "error") return;
+  const source = message.location().url;
+  const endpoint = source.startsWith("http") ? new URL(source).pathname : "";
+  if (expectedHrErrors.get(endpoint) === message.text()) {
+    expectedHrErrors.delete(endpoint);
+    return;
+  }
+  diagnostics.consoleErrors.push(message.text());
+});
 page.on("requestfailed", request => { if (request.failure()?.errorText !== "net::ERR_ABORTED") diagnostics.failedRequests.push({ url: request.url(), error: request.failure()?.errorText }); });
 async function inspect(name, width) {
   await page.evaluate(async () => {
@@ -419,7 +432,7 @@ async function activateSection(label) {
     await dropdown.waitFor({ state: "hidden" });
   } else {
     const escapedTabLabel = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const tab = page.getByRole("tab", { name: new RegExp(`${escapedTabLabel}$`) });
+    const tab = page.getByRole("tab", { name: new RegExp(`${escapedTabLabel}(?:\\s*\\d+)?$`) });
     await tab.focus();
     await tab.press("Enter");
   }
@@ -1066,12 +1079,43 @@ try {
           fixtures["/api/whatsapp/assistant/connection"] = { enabled: false, state: "Disabled", language: "ms" };
         }
         if (route === "hr-salary") {
+          const dashboard = page.locator(".hrAttendanceDashboard");
+          await expect(dashboard.getByRole("heading", { name: /Today’s workforce/ })).toBeVisible();
+          await expect(page.getByRole("tab", { name: /Attendance Dashboard/ })).toHaveCount(0);
+          await dashboard.getByRole("region", { name: /Day roster/ }).getByRole("button", { name: "Layout Test With A Longer Staff Name" }).click();
+          const staffDialog = page.getByRole("dialog", { name: "Layout Test With A Longer Staff Name" });
+          await expect(staffDialog).toContainText("Office QR");
+          await inspect("hr-attendance-staff-details", width);
+          if (visualEvidence) await staffDialog.screenshot({ path: `${output}/staff-punch-details-${width}.png` });
+          await page.keyboard.press("Escape");
+          await expect(staffDialog).toBeHidden();
+          await dashboard.getByRole("tab", { name: /By staff/ }).click();
+          await dashboard.getByRole("button", { name: /Synthetic Staff On Full-Day Leave.*days/ }).click();
+          await expect(page.getByRole("dialog")).toContainText("Full-day leave");
+          await page.keyboard.press("Escape");
+          await dashboard.getByRole("tab", { name: /Punch log/ }).click();
+          await dashboard.locator(".hrStaffNameAction:visible").first().click();
+          await expect(page.getByRole("dialog")).toContainText("Punch details");
+          await page.keyboard.press("Escape");
+          await dashboard.getByRole("tab", { name: /By date/ }).click();
+          if (visualEvidence) await dashboard.screenshot({ path: `${output}/attendance-overview-${width}.png` });
           if (width <= 767) {
             await page.locator(".hrMobileSectionPicker .fullWidth").click();
             await page.locator(".hrSectionOptions .ant-select-item-option").filter({ hasText: "Outstation / 外勤" }).click();
           } else {
             await page.getByRole("tab", { name: /Outstation \/ 外勤/ }).click();
           }
+          const requestTrip = page.getByRole("button", { name: "Request outstation / 申请外勤" });
+          await expect(page.locator("#hrBusinessTrip_location")).toHaveCount(0);
+          await requestTrip.click();
+          const tripDialog = page.getByRole("dialog", { name: "Request outstation / 申请外勤" });
+          await tripDialog.getByRole("button", { name: /Submit request/ }).click();
+          await expect(tripDialog.locator(".ant-form-item-explain-error").first()).toBeVisible();
+          await tripDialog.getByLabel("Location / 地点").fill("Synthetic site");
+          await tripDialog.getByLabel("Purpose / 目的").fill("Site inspection");
+          if (visualEvidence) await tripDialog.screenshot({ path: `${output}/outstation-dialog-${width}.png` });
+          await tripDialog.getByRole("button", { name: "Cancel / 取消" }).click();
+          await expect(tripDialog).toBeHidden();
           const rowSelector = ".mobileRecordCard, .ant-table-tbody > tr";
           const tripRow = location => page.locator(rowSelector).filter({ hasText: location }).filter({ visible: true });
           const cancel = tripRow("Future approved trip").getByRole("button", { name: "Cancel / 取消", exact: true });
@@ -1111,36 +1155,85 @@ try {
             await expect(page.getByText("No leave or outstation decisions / 暂无请假或外勤审批记录", { exact: true })).toBeVisible();
             await inspect("hr-staff-availability-empty", width);
           }
-          if ([360, 1440].includes(width)) {
-            await activateSection("Staff Calendar / 员工日历");
-            await page.getByText("Synthetic Staff Alpha", { exact: true }).filter({ visible: true }).waitFor();
-            const leaveCell = page.locator(".hrCalendarName").filter({ hasText: "Synthetic Staff Alpha" }).first().locator("xpath=ancestor::td");
-            await leaveCell.click();
-            const dayPanel = page.locator(".hrCalendarDayPanel").filter({ visible: true });
-            await expect(dayPanel).toContainText("Synthetic Staff Alpha");
-            await expect(dayPanel).toContainText("Synthetic Staff Beta");
-            await expect(dayPanel).not.toContainText("Unavailable");
-            await inspect("hr-calendar-selected-day", width);
-            const nextMonth = page.locator(".ant-picker-calendar-next-month-btn").filter({ visible: true });
-            if (await nextMonth.count()) {
-              await nextMonth.click();
-              await page.getByText("本月没有已批准的请假 / No approved leave this month", { exact: true }).waitFor();
-              await inspect("hr-calendar-empty-month", width);
-            }
-          }
+          await activateSection("Office Network / 办公室网络");
+          await page.getByRole("button", { name: "Add office network / 新增办公室网络" }).click();
+          const networkDialog = page.getByRole("dialog", { name: "Add office network / 新增办公室网络" });
+          await networkDialog.getByLabel("Office label / 办公室标签").fill("Synthetic workspace");
+          await networkDialog.getByLabel("CIDR range / 网段").fill("192.0.2.0/24");
+          expectedHrErrors.set("/api/hr/attendance-networks", "Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)");
+          await networkDialog.getByRole("button", { name: "Save / 保存" }).click();
+          await expect(networkDialog.getByRole("alert")).toBeVisible();
+          await expect(networkDialog.getByLabel("Office label / 办公室标签")).toHaveValue("SYNTHETIC WORKSPACE");
+          await page.route("**/api/hr/attendance-networks", async route => {
+            if (route.request().method() !== "POST") return route.fallback();
+            const newNetwork = { ...route.request().postDataJSON(), id: "synthetic-network" };
+            fixtures["/api/hr/attendance-networks"] = [newNetwork];
+            await route.fulfill({ status: 201, json: newNetwork });
+          }, { times: 1 });
+          await networkDialog.getByRole("button", { name: "Save / 保存" }).click();
+          await expect(networkDialog).toBeHidden();
+          await expect(page.getByText("SYNTHETIC WORKSPACE", { exact: true }).filter({ visible: true })).toBeVisible();
+
+          await activateSection("Staff Calendar / 员工日历");
+          const calendar = page.locator(".staffLeaveCalendar");
+          const leaveCell = calendar.locator(`[data-leave-date="${malaysiaToday}"]`);
+          await expect(leaveCell).toHaveAccessibleName(/3 on approved leave/);
+          await leaveCell.click();
+          const agenda = calendar.getByRole("region", { name: "Selected day leave / 当日请假" });
+          await expect(agenda.getByRole("listitem")).toHaveCount(3);
+          await expect(agenda).toContainText("Synthetic Staff Gamma");
+          if (visualEvidence) await calendar.screenshot({ path: `${output}/approved-leave-${width}.png` });
+          await inspect("hr-calendar-selected-day", width);
+          expectedHrErrors.set("/api/hr/boss-calendar", "Failed to load resource: the server responded with a status of 503 (Service Unavailable)");
+          await page.route("**/api/hr/boss-calendar?*", route => route.fulfill({ status: 503, json: { message: "Synthetic calendar unavailable" } }), { times: 1 });
+          await calendar.getByRole("button", { name: "Next month" }).click();
+          await expect(calendar.getByText(/Approved leave could not be loaded/)).toBeVisible();
+          await expect(agenda.getByRole("listitem")).toHaveCount(0);
+          await calendar.getByRole("button", { name: /Retry/ }).click();
+          await expect(calendar.getByText(/本月没有已批准的请假/)).toBeVisible();
+          await calendar.getByRole("button", { name: "Today / 今天" }).click();
+          await expect(agenda.getByRole("listitem")).toHaveCount(3);
+
+          await activateSection("Leave / MC");
+          const requestLeave = page.getByRole("button", { name: /Request leave/ });
+          await requestLeave.click();
+          const leaveDialog = page.getByRole("dialog", { name: /Request leave/ });
+          await expect(leaveDialog.getByLabel(/Start Date/)).toHaveValue(malaysiaToday);
+          await expect(leaveDialog.getByLabel(/End Date/)).toHaveValue(malaysiaToday);
+          await expect(leaveDialog.getByText("AM / 上午", { exact: true })).toBeVisible();
+          await expect(leaveDialog.getByText("PM / 下午", { exact: true })).toBeVisible();
+          await leaveDialog.getByLabel(/Reason/).fill("Unsaved draft");
+          await leaveDialog.getByRole("button", { name: /Cancel/ }).click();
+          await requestLeave.click();
+          await expect(leaveDialog.getByLabel(/Reason/)).toHaveValue("");
+          await leaveDialog.getByRole("button", { name: /Cancel/ }).click();
+          await page.getByRole("button", { name: /Add supplemental holiday/ }).click();
+          const holiday = page.getByRole("dialog", { name: /Add Johor holiday/ });
+          await expect(holiday.getByLabel(/Source title/)).toHaveValue("Johor official public holiday notice");
+          await holiday.getByRole("button", { name: /Cancel/ }).click();
+
+          await activateSection("Pay Slip / 薪资单");
+          await page.getByText("Payroll setup / 薪资设置", { exact: true }).click();
+          await page.getByRole("button", { name: /Create pay period/ }).click();
+          const period = page.getByRole("dialog", { name: /Create pay period/ });
+          await expect(period.getByLabel("Start / 开始")).toHaveValue(malaysiaToday.slice(0, 7) + "-01");
+          await period.getByRole("button", { name: /Cancel/ }).click();
         }
         if (route === "loans" && width <= 720) {
           const status = page.locator(".pageFilterMobileOnly .ant-select").first();
           if (!(await status.innerText()).includes("All loan statuses")) throw new Error("Loan status default must be visible.");
         }
         if (route === "customer-360") {
-          const customerSearch = page.getByRole("combobox", { name: "Customer profile", exact: true });
-          await customerSearch.fill(fixtures["/api/customers"][0].phone);
-          await page.locator(".customerProfileDropdown:visible .customerProfileOptionName").first().waitFor();
-          if (!(await page.locator(".customerProfileDropdown:visible").innerText()).includes(fixtures["/api/customers"][0].phone)) throw new Error("Customer phone must be displayed and searchable.");
+          const customer = fixtures["/api/customers"][0];
+          const customerSearch = page.getByRole("searchbox", { name: "Search customers by name or phone" });
+          await customerSearch.fill(customer.phone);
+          const openProfile = page.getByRole("button", { name: `View profile for ${customer.name}` });
+          await expect(openProfile).toBeVisible();
           await inspect("customer-phone-search", width);
-          await customerSearch.fill("");
-          await page.keyboard.press("Escape");
+          await openProfile.click();
+          await expect(page.getByRole("combobox", { name: "Customer profile", exact: true })).toBeVisible();
+          await page.getByRole("button", { name: /Back to customer list/ }).click();
+          await expect(customerSearch).toBeVisible();
         }
         if (route === "leads") {
           await page.locator(".salesLeadViewSwitch .ant-radio-button-wrapper").filter({ hasText: "Cars I’m Handling" }).click();

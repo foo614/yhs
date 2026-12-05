@@ -199,17 +199,14 @@ function actionTargetSpecificity(target: string) {
 export function sidebarActionBadges(reminders: DashboardReminder[], priorityActions: PriorityActionItem[], today = todayIsoDate()) {
   return dashboardPriorityEntries(reminders, priorityActions, today).reduce<Record<string, { count: number; urgent: boolean; target: string }>>((badges, entry) => {
     const path = entry.target.split("?", 1)[0];
-    const target = path === "/finance" ? "/finance" : entry.target;
+    const opensModuleList = path === "/finance" || path === "/loans";
+    const target = opensModuleList ? path : entry.target;
     const current = badges[path] ?? { count: 0, urgent: false, target };
 
     badges[path] = {
       count: current.count + 1,
       urgent: current.urgent || entry.dueDate <= today,
-      target: path === "/finance"
-        ? "/finance"
-        : current.urgent
-          ? current.target
-          : entry.target
+      target: current.urgent ? current.target : target
     };
 
     return badges;

@@ -221,6 +221,67 @@ public sealed class HrLeaveApprovalPostgresTests
         }
     }
 
+    [HrPostgresFact]
+    public async Task Calendar_projects_overlapping_approved_leave_once_per_employee_and_date()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var admin = factory.CreateClient();
+        using var staff = factory.CreateClient();
+        using var otherStaff = factory.CreateClient();
+        var staffId = await LoginAsync(admin, staff);
+        var otherStaffId = await CreateStaffAsync(admin, otherStaff, "second-calendar-worker@example.test");
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var leave = new HrLeaveRequest
+        {
+            StaffUserId = staffId, Status = HrLeaveStatus.Approved, Type = HrLeaveType.MedicalLeave,
+            StartDate = new(2026, 12, 7), EndDate = new(2026, 12, 11), Days = 5,
+            Reason = "Synthetic private leave reason"
+        };
+        db.HrLeaveRequests.AddRange(
+            leave,
+            leave with { Id = Guid.NewGuid(), StartDate = new(2026, 12, 8), EndDate = new(2026, 12, 8) },
+            leave with { Id = Guid.NewGuid(), StartDate = new(2026, 12, 11), EndDate = new(2026, 12, 13) },
+            leave with { Id = Guid.NewGuid(), StartDate = new(2026, 12, 15), EndDate = new(2026, 12, 15) },
+            leave with { Id = Guid.NewGuid(), StaffUserId = otherStaffId, StartDate = new(2026, 12, 10), EndDate = new(2026, 12, 10) },
+            leave with { Id = Guid.NewGuid(), Status = HrLeaveStatus.Pending, StartDate = new(2026, 12, 14), EndDate = new(2026, 12, 14) });
+        db.HrBusinessTrips.Add(new HrBusinessTrip
+        {
+            StaffUserId = staffId, Status = HrBusinessTripStatus.Approved,
+            StartDate = new(2026, 12, 10), EndDate = new(2026, 12, 10)
+        });
+        await db.SaveChangesAsync();
+
+        const string range = "?from=2026-12-08&to=2026-12-15";
+        using var operations = await staff.GetFromJsonAsync<JsonDocument>("/api/operations-calendar" + range);
+        var events = operations!.RootElement.EnumerateArray()
+            .Where(item => item.GetProperty("kind").GetString() == "Busy")
+            .ToArray();
+        var leaves = events.Where(item => item.GetProperty("availabilityKind").GetString() == "Leave").ToArray();
+        var dateRanges = leaves.Select(item => (item.GetProperty("startDate").GetString(), item.GetProperty("endDate").GetString()));
+        Assert.Equal([("2026-12-08", "2026-12-13"), ("2026-12-10", "2026-12-10"), ("2026-12-15", "2026-12-15")], dateRanges);
+        Assert.All(leaves, item =>
+        {
+            Assert.Equal("Synthetic leave worker", item.GetProperty("title").GetString());
+            Assert.Equal(JsonValueKind.Null, item.GetProperty("description").ValueKind);
+            Assert.False(item.TryGetProperty("reason", out _));
+            Assert.False(item.TryGetProperty("staffUserId", out _));
+        });
+        Assert.Single(events, item => item.GetProperty("availabilityKind").GetString() == "BusinessTrip");
+
+        using var bossCalendar = await admin.GetFromJsonAsync<JsonDocument>("/api/hr/boss-calendar" + range);
+        var days = bossCalendar!.RootElement.EnumerateArray()
+            .Select(item => (Staff: item.GetProperty("staffUserId").GetString(), Date: item.GetProperty("date").GetString()))
+            .ToArray();
+        Assert.Equal(8, days.Length);
+        Assert.Equal(8, days.Distinct().Count());
+        Assert.Contains((staffId, "2026-12-08"), days);
+        Assert.Contains((staffId, "2026-12-10"), days);
+        Assert.Contains((otherStaffId, "2026-12-10"), days);
+        Assert.DoesNotContain(days, day => day.Date == "2026-12-14");
+        Assert.Equal(6, await db.HrLeaveRequests.CountAsync());
+    }
+
     private static async Task<HrFactory> CreateFactoryAsync()
     {
         var config = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("WHATSAPP_TEST_POSTGRES")) { Pooling = false };

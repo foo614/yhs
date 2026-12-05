@@ -1,0 +1,328 @@
+.staffLeaveCalendar {
+  --leave-border: #dce6e1;
+  --leave-ink: #183c32;
+  --leave-muted: #4d6b62;
+  --leave-accent: #0d6b57;
+  --leave-surface: #f3f8f5;
+  container: staff-leave / inline-size;
+  min-width: 0;
+  padding: 12px;
+  color: var(--leave-ink);
+  background: #fff;
+  border: 1px solid var(--leave-border);
+  border-radius: 8px;
+}
+
+.staffLeaveCalendarHeader,
+.staffLeaveCalendarControls,
+.staffLeaveCalendarBody {
+  min-width: 0;
+}
+
+.staffLeaveCalendarHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  margin-bottom: 16px;
+}
+
+.staffLeaveCalendarHeader h2,
+.staffLeaveAgenda h3 {
+  margin: 0;
+  color: var(--leave-ink);
+  line-height: 1.35;
+}
+
+.staffLeaveCalendarHeader h2 {
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.staffLeaveCalendarHeader p,
+.staffLeaveAgendaHeader p {
+  margin: 4px 0 0;
+  color: var(--leave-muted);
+  font-size: 13px;
+}
+
+.staffLeaveCalendarControls,
+.staffLeaveMonthControls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.staffLeaveCalendarControls {
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.staffLeaveMonthControls .ant-btn,
+.staffLeaveCalendarControls > .ant-btn {
+  min-height: 44px;
+  padding-inline: 8px;
+}
+
+.staffLeaveMonthControls .ant-btn {
+  min-width: 40px;
+}
+
+.staffLeaveMonthControls .ant-picker {
+  width: 112px;
+  min-height: 44px;
+}
+
+.staffLeaveCalendarNotice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+
+.staffLeaveCalendarNotice:not(.ant-alert) {
+  padding: 8px 12px;
+  color: var(--leave-muted);
+  background: var(--leave-surface);
+  border-radius: 6px;
+}
+
+.staffLeaveCalendarNotice.ant-alert {
+  flex-wrap: wrap;
+  align-items: start;
+}
+
+.staffLeaveCalendarNotice .ant-alert-content {
+  min-width: min(150px, 66%);
+}
+
+.staffLeaveCalendarNotice .ant-btn {
+  min-height: 44px;
+}
+
+.staffLeaveCalendarBody {
+  display: grid;
+  gap: 16px;
+}
+
+.staffLeaveMonth,
+.staffLeaveAgenda {
+  min-width: 0;
+}
+
+.staffLeaveWeekdays,
+.staffLeaveMonthGrid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.staffLeaveWeekdays {
+  color: var(--leave-muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.staffLeaveWeekdays span {
+  padding-block: 7px;
+}
+
+.staffLeaveMonthGrid {
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid var(--leave-border);
+  border-radius: 6px;
+  background: var(--leave-border);
+}
+
+.staffLeaveOutsideMonth {
+  background: #f4f6f5;
+}
+
+.staffLeaveDate {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  min-height: 56px;
+  padding: 4px 2px;
+  color: var(--leave-ink);
+  background: #fff;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.staffLeaveDate:nth-child(7n + 6),
+.staffLeaveDate:nth-child(7n + 7) {
+  background: #f9fbfa;
+}
+
+.staffLeaveDate:hover {
+  background: var(--leave-surface);
+}
+
+.staffLeaveDate[aria-pressed="true"] {
+  background: #e8f4ee;
+  box-shadow: inset 0 0 0 2px var(--leave-accent);
+}
+
+.staffLeaveDate:focus-visible {
+  outline: 2px solid var(--leave-ink);
+  outline-offset: -4px;
+}
+
+.staffLeaveDateNumber {
+  display: grid;
+  place-items: center;
+  min-width: 23px;
+  min-height: 23px;
+  font-size: 13px;
+  line-height: 1;
+  font-weight: 600;
+}
+
+.staffLeaveDate[aria-current="date"] .staffLeaveDateNumber {
+  color: #fff;
+  border-radius: 50%;
+  background: var(--leave-accent);
+}
+
+.staffLeaveDateCount,
+.staffLeaveMonthLegend span {
+  display: inline-grid;
+  place-items: center;
+  color: #005543;
+  background: #d5eee4;
+  border-radius: 10px;
+}
+
+.staffLeaveDateCount {
+  min-width: 19px;
+  padding-inline: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 17px;
+}
+
+.staffLeaveDateNames {
+  display: none;
+}
+
+.staffLeaveMonthLegend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 0;
+  color: var(--leave-muted);
+  font-size: 12px;
+}
+
+.staffLeaveMonthLegend span {
+  width: 10px;
+  height: 10px;
+  border: 1px solid #96c8b7;
+}
+
+.staffLeaveAgenda {
+  padding: 13px;
+  background: var(--leave-surface);
+  border: 1px solid var(--leave-border);
+  border-radius: 6px;
+}
+
+.staffLeaveAgendaHeader {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.staffLeaveAgendaHeader > .anticon {
+  padding: 7px;
+  color: var(--leave-accent);
+  background: #fff;
+  border: 1px solid var(--leave-border);
+  border-radius: 6px;
+}
+
+.staffLeaveAgenda h3 {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.staffLeaveAgendaNames {
+  display: grid;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.staffLeaveAgendaNames li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 9px 0;
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--leave-border);
+}
+
+.staffLeaveAgendaNames .anticon {
+  flex: none;
+  color: var(--leave-accent);
+}
+
+.staffLeaveAgendaEmpty {
+  margin: 12px 0 0;
+  color: var(--leave-muted);
+}
+
+@container staff-leave (min-width: 580px) {
+  .staffLeaveDate {
+    align-items: flex-start;
+    position: relative;
+    min-height: 96px;
+    padding: 6px;
+  }
+
+  .staffLeaveDateCount {
+    position: absolute;
+    top: 8px;
+    right: 6px;
+  }
+
+  .staffLeaveDateNames {
+    display: grid;
+    gap: 2px;
+    width: 100%;
+    text-align: left;
+  }
+
+  .staffLeaveDateNames > span {
+    overflow: hidden;
+    padding: 1px 4px;
+    color: #005543;
+    background: #daf0e7;
+    border-radius: 3px;
+    font-size: 11px;
+    line-height: 15px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .staffLeaveDateNames > .staffLeaveMore {
+    color: var(--leave-muted);
+    background: none;
+  }
+}
+
+@container staff-leave (min-width: 860px) {
+  .staffLeaveCalendarBody {
+    grid-template-columns: minmax(0, 1fr) minmax(225px, 26%);
+    align-items: start;
+    gap: 20px;
+  }
+}
