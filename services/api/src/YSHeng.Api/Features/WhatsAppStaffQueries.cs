@@ -13,6 +13,7 @@ public static class WhatsAppStaffQueries
     public static WhatsAppStaffIntent? Parse(string text)
     {
         text = text.Trim();
+        if (WhatsAppStaffDisbursementCommands.IsCommand(text)) return new("usage", WhatsAppStaffDisbursementCommands.Name);
         if (text.Equals("create-vehicle", StringComparison.OrdinalIgnoreCase)) return new("create-vehicle");
         if (text.StartsWith("create-vehicle\n", StringComparison.OrdinalIgnoreCase) || text.StartsWith("create-vehicle\r\n", StringComparison.OrdinalIgnoreCase))
             return WhatsAppVehicleIntake.TryParse(text[14..].Trim(), out _) ? new("create-vehicle", text[14..].Trim()) : new("create-vehicle");
@@ -77,7 +78,7 @@ public static class WhatsAppStaffQueries
             "settlement" => roles.Contains("BossAdmin"),
             "profit" or "dashboard" => roles.Contains("BossAdmin"),
             "price" or "create-vehicle" or "intake-file" => roles.Contains("BossAdmin"),
-            "settlement-update" or "insurance-pay" or "insurance-evidence" => roles.Contains("BossAdmin"),
+            "settlement-update" or "insurance-pay" or "insurance-evidence" or WhatsAppStaffDisbursementCommands.Name => roles.Contains("BossAdmin"),
             "due" => roles.Contains("BossAdmin") || roles.Contains("Sales"),
             "service" => WhatsAppStaffCommandHelp.Services.Any(item => item.Name == intent.Argument &&
                 Permitted(new(item.Name), roles)),

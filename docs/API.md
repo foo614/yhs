@@ -39,7 +39,7 @@ A null count means Meta has not returned a numeric lifetime play value. A failed
 | `POST` | `/api/whatsapp/assistant/connection` | BackOffice + current account/roles | Confirm phone and consent for English staff WhatsApp; issue a ten-minute single-use `link <code>`. Optional `manualLink: true` requests manual verification only when the English invitation template is unavailable and `manualLinkAvailable` is true in connection status. Manual setup returns `invitationState: NotRequested`, queues no invitation, and requires the configured business display number. Same-number inbound verification remains mandatory; staff roles and passwords do not change. |
 | `POST` | `/api/whatsapp/assistant/disconnect` | BackOffice + current account/roles | Confirm disconnect for self or, for BossAdmin, selected staff. Revoke binding/pending challenge and suppress queued queries. |
 | `GET` | `/api/whatsapp/assistant/webhook` | Separate verified callback token | Staff assistant challenge, independently disabled by default. |
-| `POST` | `/api/whatsapp/assistant/webhook` | Raw-body HMAC + configured WABA/sender + verified staff | One-time linking, read-only queries, staff STOP and correlated statuses. Customer consent remains separate. |
+| `POST` | `/api/whatsapp/assistant/webhook` | Raw-body HMAC + configured WABA/sender + verified staff | One-time linking, staff queries and commands, staff STOP and correlated statuses. Customer consent remains separate. |
 | `GET` | `/api/whatsapp/staff/connections` | BackOffice + BossAdmin | No-store batch connection summaries for Staff Users: `staffUserId`, authoritative `state`, optional masked number and `verifiedAt`. Rechecks current database admin access; contains no full number, verification command/hash, credential or message content. Expired challenges are Disconnected; a stale binding is RelinkRequired. |
 | `GET` | `/api/whatsapp/staff/policies` | BackOffice + BossAdmin | List disabled-by-default staff categories, Singapore local schedule minute, lead days, threshold and separate sender/template/category readiness. `senderIssues` contains fixed, secret-free configuration reasons; `templateReadiness` gives `language`, `ready`, and `issues` for each required English template. These are local configuration checks, not live Meta validation. |
 | `PUT` | `/api/whatsapp/staff/policies/{category}` | BackOffice + BossAdmin | Audit a validated category setting change. Body: `enabled`, `localMinuteOfDay`, `leadDays`, `thresholdPercent`; recipient role rules are server-owned. |
@@ -99,6 +99,15 @@ Finance commands require a verified, active staff connection and current databas
 Bare `profit`/`dashboard` defaults to month-to-date; `pastmonth` or `past month` selects the previous calendar month. Dates use Malaysia UTC+08; the reply echoes the resolved period. Current-month queries end today. Invalid/reversed ranges, future periods and custom ranges over 366 days are rejected. A historical period does not create historical outstanding-balance snapshots. Sold-vehicle margin uses recorded costs and can change when those costs change; it does not measure cash received.
 
 Only reconciled collections reduce balances. Pending and reversed collections, receipts, and cash handovers are not counted again as separate cash. A loan approval is not a bank disbursement; a reversal is not proof of a refund. Replies omit customer identity, bank references, private record IDs, notes and documents. No financial writes, approvals or exports are supported.
+
+Boss Admin can record money received from a financing bank in one private WhatsApp message. From the number linked in **My WhatsApp**, attach the bank slip as a PDF or photo. Use the exact sales invoice number, amount received in RM, bank transaction reference and payment date in the caption.
+
+```text
+disburse YSH-INV-2026-000123 | 12500.00 | BANK-REF-123 | 2026-12-06
+```
+
+Send the message once the money is in the company account. The command links the proof, reconciles the collection and issues the official receipt together. The reply gives the receipt number, amount received and outstanding invoice balance. Resending the same slip and details returns the existing receipt. To correct a posting, Boss Admin opens **Finance → Sales Invoices & Collections**, selects the collection and uses **Reverse** with a reason. This voids the receipt and restores the balance.
+
 
 Ambiguous plate-level finance records return review guidance. Dashboard balances identify validated V2 receivables and seller settlement records; if legacy, mismatched or ambiguous records are excluded, replies label the amounts as partial subtotals with review counts rather than complete balances. Internal offsets never imply a seller cash transfer.
 

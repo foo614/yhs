@@ -597,9 +597,79 @@ public sealed class WhatsAppPostgresTests
                 Assert.Equal(new[] { "AttendanceSummary", "LeaveApproval", "OutstandingDigest" }, daily.Select(row => row.MessageKind).Order().ToArray());
                 Assert.All(daily, row => { Assert.Equal("Accepted", row.State); Assert.Equal(1, row.Attempts); Assert.False(string.IsNullOrWhiteSpace(row.SubmittedBody)); });
             }
+            await VerifyWhatsAppDisbursementAsync(factory, admin, sales, anonymous, submitted, bossId);
             await VerifyCollectionAgeingApplicationAsync(factory, admin, sales, anonymous);
         }
         finally { foreach (var value in previous) Environment.SetEnvironmentVariable(value.Key, value.Value); }
+    }
+
+    private static async Task VerifyWhatsAppDisbursementAsync(StaffApplicationFactory factory, HttpClient admin,
+        HttpClient sales, HttpClient anonymous, ConcurrentQueue<string> replies, string bossId)
+    {
+        const string invoiceNumber = "YSH-INV-2026-990001";
+        var day = AutoCountDateRules.SingaporeAccountingDate(DateTime.UtcNow);
+        var customer = new Customer { Name = "Synthetic disbursement buyer" };
+        var vehicle = new Vehicle { PlateNumber = "WD100", Make = "Synthetic", Model = "Finance", CustomerId = customer.Id };
+        var payment = new PaymentRecord { FinanceWorkflowVersion = 2, InvoiceNumber = invoiceNumber,
+            VehicleId = vehicle.Id, CustomerId = customer.Id, NettPrice = 1_000m, SalesPrice = 1_000m, CalculatedNettPrice = 1_000m };
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.Customers.Add(customer);
+        db.Vehicles.Add(vehicle);
+        db.PaymentRecords.Add(payment);
+        db.FinanceInvoices.Add(FinanceInvoiceFactory.Create(payment, vehicle, customer, invoiceNumber, bossId, DateTime.UtcNow));
+        await db.SaveChangesAsync();
+        var caption = $"disburse {invoiceNumber} | 100.00 | BANK-001 | {day:yyyy-MM-dd}";
+
+        async Task SubmitAsync(string messageId)
+        {
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new {
+                @object = "whatsapp_business_account", entry = new[] { new {
+                    id = "456", changes = new[] { new {
+                        field = "messages", value = new { metadata = new { phone_number_id = "123" },
+                            messages = new[] { new { id = messageId, from = "60177777777", type = "document",
+                                timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(),
+                                document = new { id = "7341", caption, mime_type = "application/pdf" } } } }
+                    } }
+                } }
+            });
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/api/whatsapp/assistant/webhook") { Content = new ByteArrayContent(payload) };
+            request.Headers.Add("X-Hub-Signature-256", "sha256=" + Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(new string('s', 32)), payload)).ToLowerInvariant());
+            Assert.Equal(HttpStatusCode.OK, (await anonymous.SendAsync(request)).StatusCode);
+        }
+
+        async Task WaitForReplyAsync(string contains)
+        {
+            for (var retry = 0; retry < 200 && !replies.Any(text => text.Contains(contains, StringComparison.Ordinal)); retry++)
+                await Task.Delay(100);
+            Assert.Contains(replies, text => text.Contains(contains, StringComparison.Ordinal));
+        }
+
+        await SubmitAsync("synthetic-bank-transfer");
+        await WaitForReplyAsync("Outstanding balance: RM 900.00");
+        var collection = await db.CollectionTransactions.AsNoTracking().SingleAsync(row => row.PaymentRecordId == payment.Id);
+        var receipt = await db.OfficialReceipts.AsNoTracking().SingleAsync(row => row.CollectionTransactionId == collection.Id);
+        Assert.Equal(CollectionStatus.Reconciled, collection.Status);
+        Assert.Equal(FinancingStatus.Disbursed, collection.FinancingStatus);
+        Assert.Equal(bossId, collection.ReconciledBy);
+        Assert.Equal(100m, receipt.Amount);
+        Assert.Contains(replies, text => text.Contains(receipt.ReceiptNumber) && text.Contains("RM 100.00"));
+        Assert.True(await db.DocumentBlobs.AnyAsync(row => row.Id == receipt.EvidenceDocumentId && row.CollectionTransactionId == collection.Id && row.PaymentRecordId == payment.Id));
+        Assert.True(await db.AuditLogs.AnyAsync(row => row.Action == "finance.collectionDisbursedByWhatsApp" && row.EntityId == collection.Id && row.Actor == bossId));
+        Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync($"/api/collection-transactions/{collection.Id}/official-receipt/content")).StatusCode);
+        await SubmitAsync("synthetic-bank-transfer");
+        await SubmitAsync("synthetic-bank-transfer-forwarded");
+        await WaitForReplyAsync("already posted");
+        Assert.Equal(1, await db.OfficialReceipts.CountAsync(row => row.PaymentRecordId == payment.Id));
+
+        var reversalPath = $"/api/collection-transactions/{collection.Id}/reverse";
+        var reason = new { reason = "Synthetic bank correction" };
+        Assert.Equal(HttpStatusCode.Forbidden, (await sales.PostAsJsonAsync(reversalPath, reason)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await admin.PostAsJsonAsync(reversalPath, reason)).StatusCode);
+        await SubmitAsync("synthetic-bank-transfer-after-reversal");
+        await WaitForReplyAsync("bank reference was reversed");
+        Assert.True((await db.OfficialReceipts.AsNoTracking().SingleAsync(row => row.Id == receipt.Id)).IsVoided);
+        Assert.Equal(1_000m, FinanceV2Rules.Balance(payment, await db.CollectionTransactions.AsNoTracking().Where(row => row.PaymentRecordId == payment.Id).ToListAsync()));
     }
 
     private static async Task VerifyCalendarTaskNonSeedStartupAsync(string connectionString)
@@ -1167,6 +1237,8 @@ public sealed class WhatsAppPostgresTests
             {
                 services.RemoveAll<WhatsAppStaffSender>();
                 services.AddSingleton(new WhatsAppStaffSender(new HttpClient(new SyntheticTransport(submitted))));
+                services.RemoveAll<WhatsAppMediaClient>();
+                services.AddSingleton(new WhatsAppMediaClient(new SyntheticTransport(submitted)));
                 services.RemoveAll<WhatsAppTemplateSender>();
                 services.AddSingleton(new WhatsAppTemplateSender(new HttpClient(new SyntheticTransport(submitted))));
             });
@@ -1177,6 +1249,17 @@ public sealed class WhatsAppPostgresTests
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (request.Method == HttpMethod.Get)
+            {
+                var proof = SimplePdf.Create("Synthetic bank receipt", ["Test transfer"]);
+                if (request.RequestUri!.Host == "graph.facebook.com" && request.RequestUri.AbsolutePath.EndsWith("/7341"))
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new {
+                        id = "7341", url = "https://lookaside.fbsbx.com/whatsapp_business/attachments/7341",
+                        mime_type = "application/pdf", file_size = proof.Length, sha256 = Convert.ToBase64String(SHA256.HashData(proof))
+                    }) };
+                Assert.Equal("https://lookaside.fbsbx.com/whatsapp_business/attachments/7341", request.RequestUri.AbsoluteUri);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(proof) };
+            }
             using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
             Assert.Equal("60177777777", json.RootElement.GetProperty("to").GetString());
             var kind = json.RootElement.GetProperty("type").GetString();
