@@ -1,6 +1,8 @@
 import { Form, InputNumber, Select } from "antd";
 import { customerSelectLabel, type Customer, type DebtRecoveryCase, type PaymentRecord, type VehicleLookup } from "../../api";
+import { isDebtRecoveryReceivable } from "../../finance";
 import { formatMoney, formatMoneyInput, parseMoneyInput } from "../../money";
+import { fieldTooltip } from "../shared/FieldHelp";
 
 export function DebtReceivableFields({ vehicles, customers, payments, debts, current }: {
   vehicles: VehicleLookup[];
@@ -14,9 +16,7 @@ export function DebtReceivableFields({ vehicles, customers, payments, debts, cur
   const customerId = Form.useWatch("customerId", form);
   const paymentId = Form.useWatch("paymentRecordId", form);
   const linked = payments.find(item => item.id === paymentId);
-  const options = payments.filter(item => item.financeWorkflowVersion === 2 && item.invoice
-    && item.vehicleId === vehicleId && item.customerId === customerId
-    && item.invoice.vehicleId === vehicleId && item.invoice.customerId === customerId
+  const options = payments.filter(item => isDebtRecoveryReceivable(item, { vehicleId, customerId })
     && !debts.some(debt => debt.id !== current?.id && debt.paymentRecordId === item.id))
     .map(item => ({ value: item.id, label: `${item.invoice!.invoiceNumber} · ${formatMoney(item.balanceAmount ?? item.nettPrice)}` }));
   if (current?.paymentRecordId && paymentId === current.paymentRecordId && !options.some(option => option.value === paymentId)) {
@@ -30,7 +30,7 @@ export function DebtReceivableFields({ vehicles, customers, payments, debts, cur
       <Select disabled={Boolean(paymentId)} showSearch optionFilterProp="label" options={customers.map(item => ({ value: item.id, label: customerSelectLabel(item) }))} />
     </Form.Item>
     <Form.Item name="paymentRecordId" label="Sales invoice / 销售发票"
-      extra="Select the invoice to use its posted repayments and outstanding balance. / 选择发票后，按已入账收款计算还款与欠款。">
+      tooltip={fieldTooltip("Link the matching issued sales invoice and save the case to add payments. / 关联已开具的销售发票并保存案件后，即可添加收款。", "Debt payment guidance")}>
       <Select allowClear showSearch optionFilterProp="label" placeholder="Select matching invoice / 选择对应发票"
         options={options} onChange={id => {
           const payment = payments.find(item => item.id === id);
