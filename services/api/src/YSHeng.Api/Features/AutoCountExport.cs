@@ -400,6 +400,13 @@ public static partial class AutoCountExcel
     private static IReadOnlyList<SupplierExportLine> SupplierLines(AutoCountExportInput input, SupplierInvoice invoice, RepairReceipt? receipt)
     {
         var items = receipt is null ? [] : (input.RepairReceiptItems ?? []).Where(item => item.RepairReceiptId == receipt.Id).OrderBy(item => item.SortOrder).ThenBy(item => item.Id).ToList();
+        if (invoice.SourceRepairReceiptId.HasValue)
+        {
+            var amount = items.Count == 0 ? invoice.Amount : items.Sum(item => item.Amount);
+            var plate = input.Vehicles.FirstOrDefault(vehicle => vehicle.Id == invoice.VehicleId)?.PlateNumber ?? invoice.PlateNumberOnInvoice ?? "";
+            return [new(invoice.Id, "", $"REFURBISHMENT COST-{plate}", "1", "UNIT", Money(amount), amount,
+                "One allocation from the supplier receipt. Reviewed receipt details are available in RepairReceiptReview.")];
+        }
         if (items.Count == 0)
         {
             return [new(invoice.Id, "", $"REFURBISHMENT COST - {invoice.PlateNumberOnInvoice ?? input.Vehicles.FirstOrDefault(vehicle => vehicle.Id == invoice.VehicleId)?.PlateNumber ?? ""}", "1", "UNIT", Money(invoice.Amount), invoice.Amount,
@@ -439,7 +446,7 @@ public static partial class AutoCountExcel
         var suppliers = (input.Suppliers ?? []).ToDictionary(supplier => supplier.Id);
         var rows = new List<IReadOnlyList<string>>
         {
-            new[] { "SourceId", "SourceType", "InvoiceNumber", "InvoiceDate", "SupplierInvoiceNumber", "SupplierInvoiceDate", "DiscountVoucherReference", "SupplierDONumber", "CarPlate", "SBI", "SellerType", "SupplierId", "OwnerId", "CreditorCode", "CreditorName", "Address", "Phone", "TinNumber", "IdentityNumber", "Amount", "LineTotal", "Difference", "AccountingStatus", "ReviewStatus", RemarkHeader, "CreditTerm", "TaxDate", "AutoCountInvoiceNumber", "AutoCountKeyed", "CurrentRevision", "CurrentSupplierName", "CurrentSupplierAddress", "CurrentSupplierPhone", "CurrentSupplierTinNumber", "CurrentSupplierRegistrationNumber" }
+            new[] { "SourceId", "SourceType", "InvoiceNumber", "InvoiceDate", "SupplierInvoiceNumber", "SupplierInvoiceDate", "DiscountVoucherReference", "SupplierDONumber", "CarPlate", "SBI", "SellerType", "SupplierId", "OwnerId", "CreditorCode", "CreditorName", "Address", "Phone", "TinNumber", "IdentityNumber", "Amount", "LineTotal", "Difference", "AccountingStatus", "ReviewStatus", RemarkHeader, "CreditTerm", "TaxDate", "AutoCountInvoiceNumber", "AutoCountKeyed", "CurrentRevision", "CurrentSupplierName", "CurrentSupplierAddress", "CurrentSupplierPhone", "CurrentSupplierTinNumber", "CurrentSupplierRegistrationNumber", "SourceReceiptNumber" }
         };
         foreach (var invoice in input.PurchaseInvoices)
         {
@@ -462,7 +469,7 @@ public static partial class AutoCountExcel
                 plate, sbi, sellerType.ToString(), supplier?.Id.ToString() ?? "", ownerSource ? invoice.OwnerId?.ToString() ?? "" : "",
                 supplier?.AutoCountCreditorCode ?? "", sellerName, ownerSource ? snapshot?.SellerAddress ?? "" : supplier?.Address ?? "", ownerSource ? snapshot?.SellerPhone ?? "" : supplier?.Phone ?? "", ownerSource ? snapshot?.SellerTinNumber ?? "" : supplier?.TinNumber ?? "", sellerIdentity ?? "",
                 Money(invoice.Amount), Money(lineTotal), Money(invoice.Amount - lineTotal), invoice.AccountingStatus.ToString(), lineTotal == invoice.Amount ? "ReviewRequired" : "TotalsMismatch", remark, "", "", invoice.AutoCountInvoiceNumber ?? "", invoice.AutoCountKeyed ? "Yes" : "No", ownerSource ? invoice.CurrentRevisionNumber.ToString(CultureInfo.InvariantCulture) : "",
-                supplier?.CompanyName ?? "", supplier?.Address ?? "", supplier?.Phone ?? "", supplier?.TinNumber ?? "", supplier?.RegistrationNumber ?? ""
+                supplier?.CompanyName ?? "", supplier?.Address ?? "", supplier?.Phone ?? "", supplier?.TinNumber ?? "", supplier?.RegistrationNumber ?? "", ""
             });
         }
         foreach (var invoice in input.SupplierInvoices)
@@ -476,7 +483,7 @@ public static partial class AutoCountExcel
                 invoice.Id.ToString(), "SupplierInvoice", invoice.InvoiceNumber, Date(invoice.InvoiceDate), invoice.InvoiceNumber, Date(invoice.InvoiceDate), "", "", PlateFor(vehicles, invoice.VehicleId),
                 string.Join(" | ", ["SBI", PlateFor(vehicles, invoice.VehicleId), invoice.SupplierName, supplier?.RegistrationNumber ?? ""]), PurchaseInvoiceSellerType.Company.ToString(), invoice.SupplierId?.ToString() ?? "", "", supplier?.AutoCountCreditorCode ?? "", invoice.SupplierName, "", "", "", "",
                 Money(invoice.Amount), Money(lineTotal), Money(invoice.Amount - lineTotal), "ReviewRequired", lineTotal == invoice.Amount ? "ReviewRequired" : "TotalsMismatch", remark, "", "", "", "No", "",
-                supplier?.CompanyName ?? "", supplier?.Address ?? "", supplier?.Phone ?? "", supplier?.TinNumber ?? "", supplier?.RegistrationNumber ?? ""
+                supplier?.CompanyName ?? "", supplier?.Address ?? "", supplier?.Phone ?? "", supplier?.TinNumber ?? "", supplier?.RegistrationNumber ?? "", invoice.OriginalInvoiceNumber ?? ""
             });
         }
         return rows;
@@ -487,11 +494,11 @@ public static partial class AutoCountExcel
         var repairs = input.Repairs.ToDictionary(repair => repair.Id);
         var receiptGroups = (input.RepairReceipts ?? [])
             .Where(receipt => repairs.ContainsKey(receipt.RepairJobId) && !string.IsNullOrWhiteSpace(receipt.SupplierName) && !string.IsNullOrWhiteSpace(receipt.InvoiceNumber))
-            .GroupBy(receipt => (repairs[receipt.RepairJobId].VehicleId, Normalize(receipt.SupplierName), Normalize(receipt.InvoiceNumber)))
+            .GroupBy(receipt => (repairs[receipt.RepairJobId].VehicleId, Normalize(receipt.SupplierName), Normalize(receipt.InvoiceNumber), receipt.SourceRepairReceiptId))
             .ToDictionary(group => group.Key, group => group.ToList());
         var invoiceGroups = input.SupplierInvoices
             .Where(invoice => !string.IsNullOrWhiteSpace(invoice.SupplierName) && !string.IsNullOrWhiteSpace(invoice.InvoiceNumber))
-            .GroupBy(invoice => (invoice.VehicleId, Normalize(invoice.SupplierName), Normalize(invoice.InvoiceNumber)));
+            .GroupBy(invoice => (invoice.VehicleId, Normalize(invoice.SupplierName), Normalize(invoice.InvoiceNumber), invoice.SourceRepairReceiptId));
         return invoiceGroups
             .Where(group => group.Count() == 1 && receiptGroups.TryGetValue(group.Key, out var receipts) && receipts.Count == 1)
             .ToDictionary(group => group.Single().Id, group => receiptGroups[group.Key].Single());

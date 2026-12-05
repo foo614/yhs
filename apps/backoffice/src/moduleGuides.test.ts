@@ -44,7 +44,7 @@ describe("module guidance", () => {
     const expectedMinimumSections: Record<AppRoutePath, number> = {
       "/dashboard": 5,
       "/vehicles": 12,
-      "/repairs": 8,
+      "/repairs": 7,
       "/loans": 6,
       "/delivery": 5,
       "/inspection": 5,

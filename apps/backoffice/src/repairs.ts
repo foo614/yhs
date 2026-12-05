@@ -140,7 +140,7 @@ export function supplierInvoiceAgingStatus(invoice: SupplierInvoice, today = tod
   return dateDistanceInDays(today, invoice.dueDate) <= 7 ? "DueSoon" : "Unmatched";
 }
 
-function normalizeReference(value?: string) {
+export function normalizeReference(value?: string) {
   return value?.trim().toLowerCase() ?? "";
 }
 
@@ -162,8 +162,23 @@ function normalizeCompactSearchValue(value: string) {
   return value.replace(/[^a-z0-9]/gi, "").toLowerCase();
 }
 
-function normalizePlate(value: string) {
+export function normalizePlate(value: string) {
   return value.replace(/[^a-z0-9]/gi, "").toUpperCase();
+}
+
+export function repairReceiptCents(amount: number | null | undefined) {
+  return typeof amount === "number" && Number.isFinite(amount) && amount > 0 && hasAtMostTwoDecimalPlaces(amount)
+    ? Math.round(amount * 100)
+    : 0;
+}
+
+export function repairReceiptPlateError(plate: string, vehicleId: string | undefined, vehicles: VehicleLookup[]) {
+  if (!plate.trim()) return undefined;
+  const match = receiptVehicleMatchFromOcr(vehicles, vehicleId, plate);
+  if (!match || match.kind === "notFound") return `Confirm the printed plate “${plate}”. It does not match a unique vehicle. / 请确认收据车牌。`;
+  return vehicleId && match.kind === "different"
+    ? `Printed plate belongs to ${match.vehicle.plateNumber}. Select that car or correct the plate. / 请选择对应车辆或更正车牌。`
+    : undefined;
 }
 
 function todayIsoDate() {
@@ -174,4 +189,58 @@ function dateDistanceInDays(from: string, to: string) {
   const fromDate = new Date(`${from}T00:00:00Z`);
   const toDate = new Date(`${to}T00:00:00Z`);
   return Math.round((toDate.getTime() - fromDate.getTime()) / 86_400_000);
+}
+
+export type SupplierOcrMatchInput = Pick<Supplier, "companyName"> & Partial<Pick<Supplier, "registrationNumber" | "tinNumber" | "address" | "phone" | "contactPerson">>;
+
+export function supplierMasterMatchFromOcr(suppliers: Supplier[], source: SupplierOcrMatchInput | string | undefined): Supplier | undefined {
+  const receiptSupplier = typeof source === "string" ? { companyName: source } : source;
+  if (!receiptSupplier) return undefined;
+
+  const identifiers = [
+    [receiptSupplier.tinNumber, (supplier: Supplier) => supplier.tinNumber],
+    [receiptSupplier.registrationNumber, (supplier: Supplier) => supplier.registrationNumber],
+    [receiptSupplier.phone, (supplier: Supplier) => supplier.phone]
+  ] as const;
+  const identityMatches = suppliers.filter((supplier) => identifiers.some(([value, supplierValue]) => {
+    const normalizedValue = normalizeSupplierIdentifier(value);
+    return Boolean(normalizedValue) && normalizedValue === normalizeSupplierIdentifier(supplierValue(supplier));
+  }));
+  if (identityMatches.length > 1) return undefined;
+
+  const normalizedName = normalizeSupplierIdentifier(receiptSupplier.companyName);
+  const nameMatches = normalizedName ? suppliers.filter((supplier) => normalizeSupplierIdentifier(supplier.companyName) === normalizedName) : [];
+  const match = identityMatches[0] ?? (nameMatches.length === 1 ? nameMatches[0] : undefined);
+  if (!match || (nameMatches.length && !nameMatches.some((supplier) => supplier.id === match.id))) return undefined;
+
+  const conflictingTaxIdentifiers = [
+    [receiptSupplier.registrationNumber, match.registrationNumber],
+    [receiptSupplier.tinNumber, match.tinNumber]
+  ].some(([printed, recorded]) => {
+    const printedValue = normalizeSupplierIdentifier(printed);
+    const recordedValue = normalizeSupplierIdentifier(recorded);
+    return printedValue && recordedValue && printedValue !== recordedValue;
+  });
+  return conflictingTaxIdentifiers ? undefined : match;
+}
+
+function normalizeSupplierIdentifier(value?: string) {
+  return value?.toLocaleLowerCase().replace(/[^a-z0-9]/gi, "") ?? "";
+}
+
+export type ReceiptVehicleMatch =
+  | { kind: "matched"; vehicle: VehicleLookup }
+  | { kind: "different"; vehicle: VehicleLookup }
+  | { kind: "notFound"; plate: string };
+
+export function receiptVehicleMatchFromOcr(vehicles: VehicleLookup[], selectedVehicleId: string | undefined, receiptPlate: string | undefined): ReceiptVehicleMatch | undefined {
+  const plate = receiptPlate?.trim();
+  const normalizedPlate = normalizePlate(plate ?? "");
+  if (!plate || !normalizedPlate) return undefined;
+
+  const matches = vehicles.filter((vehicle) => normalizePlate(vehicle.plateNumber) === normalizedPlate);
+  if (matches.length !== 1) return { kind: "notFound", plate };
+  return matches[0].id === selectedVehicleId
+    ? { kind: "matched", vehicle: matches[0] }
+    : { kind: "different", vehicle: matches[0] };
 }

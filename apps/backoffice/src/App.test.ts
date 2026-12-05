@@ -558,6 +558,14 @@ describe("supplier and refurbishment search records", () => {
       phone: "016-7334699",
       tinNumber: "C1234567890"
     })).toBeUndefined();
+    expect(supplierMasterMatchFromOcr(suppliers, {
+      companyName: "LK Tint",
+      tinNumber: "C1234567890"
+    })).toBeUndefined();
+    expect(supplierMasterMatchFromOcr(suppliers, {
+      companyName: "LK Accessories",
+      tinNumber: "C0000000000"
+    })).toBeUndefined();
   });
 
   it("shows whether a receipt plate matches the selected car without changing the uploaded document link", () => {

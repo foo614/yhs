@@ -419,6 +419,7 @@ export type SupplierInvoice = {
   vehicleId: string;
   supplierId?: string;
   supplierName: string;
+  sourceRepairReceiptId?: string | null;
   invoiceNumber: string;
   plateNumberOnInvoice?: string;
   invoiceDate?: string;
@@ -1204,6 +1205,7 @@ export type RepairReceipt = {
   repairJobId: string;
   documentId: string;
   supplierName?: string;
+  sourceRepairReceiptId?: string | null;
   invoiceNumber?: string;
   totalAmount?: number;
   createdAt: string;
@@ -1266,6 +1268,27 @@ export type CreateRepairWithReceiptResponse = {
   invoice: SupplierInvoice;
   receipt: RepairReceipt;
   items: RepairReceiptItem[];
+};
+
+export type RepairReceiptBatchInput = {
+  supplierId: string;
+  receipts: {
+    invoiceNumber: string;
+    invoiceDate: string;
+    dueDate?: string;
+    totalAmount: number;
+    allocations: {
+      vehicleId: string;
+      plateNumberOnInvoice?: string;
+      amount: number;
+      whatToDo?: string;
+      items?: RepairReceiptItemInput[];
+    }[];
+  }[];
+};
+
+export type RepairReceiptBatchResponse = {
+  receipts: { allocations: CreateRepairWithReceiptResponse[] }[];
 };
 
 export type VehicleCatalogModel = {
@@ -3128,6 +3151,31 @@ export async function createRepairWithReceipt(requestBody: CreateRepairWithRecei
     method: "POST",
     body: JSON.stringify(requestBody)
   });
+}
+
+export async function createRepairReceiptBatch(batch: RepairReceiptBatchInput, files: File[]): Promise<RepairReceiptBatchResponse> {
+  const formData = new FormData();
+  formData.append("batch", JSON.stringify(batch));
+  files.forEach((file) => formData.append("files", file));
+  const response = await fetch(`${apiBaseUrl}/api/repairs/receipt-batch`, {
+    method: "POST",
+    credentials: "include",
+    body: formData
+  });
+  if (!response.ok) {
+    throw new Error(await responseErrorMessage(response, `Unable to save repair receipts (${response.status})`));
+  }
+  return parseOptionalJson<RepairReceiptBatchResponse>(response);
+}
+
+export function extractRepairReceipt(file: File, onProgress?: UploadProgressHandler) {
+  return uploadFileWithProgress<OcrReviewedResult & { warnings?: string[] }>("/api/repairs/receipt-batch/ocr", file, onProgress);
+}
+
+export async function isRepairReceiptReferenceAvailable(supplierId: string, invoiceNumber: string, allocationCount: number) {
+  const query = new URLSearchParams({ supplierId, invoiceNumber, allocationCount: String(allocationCount) });
+  const result = await request<{ available: boolean }>(`/api/repairs/receipt-batch/availability?${query}`);
+  return result.available;
 }
 
 export async function approveRepair(repairId: string, notes?: string, expectedCost?: number): Promise<RepairJob> {

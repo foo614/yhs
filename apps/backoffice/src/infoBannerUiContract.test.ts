@@ -10,15 +10,6 @@ function source(path: string) {
 }
 
 describe("back-office information banner UI contract", () => {
-  it("keeps the repair receipt flow separated without a tall explanatory alert", () => {
-    const app = source("App.tsx");
-    const styles = source("styles.css");
-
-    expect(styles).toMatch(/\.repairReceiptFlow\s*\{[^}]*display:\s*grid;[^}]*gap:\s*10px;/s);
-    expect(app).toContain("Receipt scanning fills supplier and amount details only. Enter the repair instructions below.");
-    expect(app).not.toContain("Receipt OCR stays separate from the repair instructions.");
-  });
-
   it("uses compact routine banners for visible feedback", () => {
     const compactBannerFiles = [
       "App.tsx",

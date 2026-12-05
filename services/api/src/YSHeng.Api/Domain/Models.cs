@@ -274,6 +274,7 @@ public sealed record DocumentBlob
     public Guid? CustomerId { get; init; }
     public Guid? OwnerId { get; init; }
     public Guid? RepairJobId { get; init; }
+    public Guid? OriginalRepairDocumentId { get; init; }
     public Guid? BankSettlementId { get; init; }
     public Guid? PaymentRecordId { get; init; }
     public Guid? CollectionTransactionId { get; init; }
@@ -479,11 +480,22 @@ public sealed record PurchaseInvoiceRevisionLine
     public string? DiscountVoucherReference { get; init; }
 }
 public sealed record RepairJob { public Guid Id { get; init; } = Guid.NewGuid(); public Guid VehicleId { get; init; } public string RepairPart { get; init; } = ""; public string WhatToDo { get; init; } = ""; public decimal Cost { get; init; } public bool ChecklistDone { get; init; } public string? AssignedTo { get; init; } public DateOnly? StartedOn { get; init; } public DateOnly? ExpectedCompletionDate { get; init; } public RepairApprovalStatus ApprovalStatus { get; init; } = RepairApprovalStatus.Approved; public string? ApprovalNotes { get; init; } public string? ApprovedBy { get; init; } public DateTime? ApprovedAt { get; init; } public DateTime CreatedAt { get; init; } = DateTime.UtcNow; }
-public sealed record RepairReceipt { public Guid Id { get; init; } = Guid.NewGuid(); public Guid RepairJobId { get; init; } public Guid DocumentId { get; init; } public string? SupplierName { get; init; } public string? InvoiceNumber { get; init; } public decimal? TotalAmount { get; init; } public DateTime CreatedAt { get; init; } = DateTime.UtcNow; }
+public sealed record RepairReceipt { public Guid Id { get; init; } = Guid.NewGuid(); public Guid RepairJobId { get; init; } public Guid DocumentId { get; init; } public Guid? SourceRepairReceiptId { get; init; } public string? SupplierName { get; init; } public string? InvoiceNumber { get; init; } public decimal? TotalAmount { get; init; } public DateTime CreatedAt { get; init; } = DateTime.UtcNow; }
 public sealed record RepairReceiptItem { public Guid Id { get; init; } = Guid.NewGuid(); public Guid RepairReceiptId { get; init; } public string Description { get; init; } = ""; public string? RepairPart { get; init; } public string? Quantity { get; init; } public string? Unit { get; init; } public decimal? UnitPrice { get; init; } public decimal Amount { get; init; } public int SortOrder { get; init; } }
 public sealed record ConfirmRepairReceiptRequest(Guid DocumentId, string? SupplierName, string? InvoiceNumber, decimal? TotalAmount, IReadOnlyList<ConfirmRepairReceiptItemRequest> Items);
 public sealed record ConfirmRepairReceiptItemRequest(string Description, string? RepairPart, decimal Amount, int SortOrder, string? Quantity = null, string? Unit = null, decimal? UnitPrice = null);
-public sealed record SupplierInvoice { public Guid Id { get; init; } = Guid.NewGuid(); public Guid VehicleId { get; init; } public Guid? SupplierId { get; init; } public string SupplierName { get; init; } = ""; public string InvoiceNumber { get; init; } = ""; public string? PlateNumberOnInvoice { get; init; } public DateOnly? InvoiceDate { get; init; } public decimal Amount { get; init; } public DateOnly? DueDate { get; init; } public DateOnly? PaidAt { get; init; } public DateTime CreatedAt { get; init; } = DateTime.UtcNow; }
+public sealed record SupplierInvoice { public Guid Id { get; init; } = Guid.NewGuid(); public Guid VehicleId { get; init; } public Guid? SupplierId { get; init; } public string SupplierName { get; init; } = ""; public string InvoiceNumber { get; init; } = ""; public Guid? SourceRepairReceiptId { get; init; } public string? OriginalInvoiceNumber { get; init; } public string? PlateNumberOnInvoice { get; init; } public DateOnly? InvoiceDate { get; init; } public decimal Amount { get; init; } public DateOnly? DueDate { get; init; } public DateOnly? PaidAt { get; init; } public DateTime CreatedAt { get; init; } = DateTime.UtcNow; }
+public sealed record SourceRepairReceipt
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public Guid SupplierId { get; init; }
+    public Guid DocumentId { get; init; }
+    public string InvoiceNumber { get; init; } = "";
+    public string NormalizedInvoiceNumber { get; init; } = "";
+    public DateOnly InvoiceDate { get; init; }
+    public decimal TotalAmount { get; init; }
+    public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
+}
 public sealed record CreateRepairWithReceiptRequest(RepairJob Repair, SupplierInvoice Invoice, ConfirmRepairReceiptRequest Receipt);
 public sealed record CreateRepairWithReceiptResponse(RepairJob Repair, SupplierInvoice Invoice, RepairReceipt Receipt, IReadOnlyList<RepairReceiptItem> Items);
 
