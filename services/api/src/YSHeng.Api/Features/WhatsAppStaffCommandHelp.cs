@@ -65,6 +65,7 @@ public static class WhatsAppStaffCommandHelp
             lines.Add(bm ? "• Daftar kereta, muat naik VOC/IC dan sahkan → create-vehicle" : "• Create a vehicle with VOC/IC and confirmation → create-vehicle");
             lines.Add("Insurance evidence: forward a slip with caption INSURANCE <case-id> | <amount> | Cash/TNG/Transfer/Card | Cash/PBB | yyyy-mm-dd [| <invoice-no>]. Check actual funds, then use the preview confirmation command.");
             lines.Add("Existing pending receipt: insurance-pay <receipt-id> <amount>. Confirmation expires after five minutes.");
+            lines.Add(WhatsAppStaffDisbursementCommands.Usage(language));
             lines.Add(bm ? "💼 Harga stok" : "💼 Stock price");
             lines.Add(bm ? "• Pratonton dan kemas kini harga jualan → price ABC1234 50000" :
                 "• Preview and update asking price → price ABC1234 50000");
@@ -138,6 +139,8 @@ public static class WhatsAppStaffCommandHelp
         if (command == "settlement-update" && roles.Contains("BossAdmin"))
             return WhatsAppStaffQueries.Text(language, "Try: settlement-update ABC1234 | 50000 | 2027-01-31 | Maybank | 123456789. The first command previews; confirm with the id shown.",
                 "Cuba: settlement-update ABC1234 | 50000 | 2027-01-31 | Maybank | 123456789. Arahan pertama hanya pratonton; sahkan dengan id yang diberi.");
+        if (command == WhatsAppStaffDisbursementCommands.Name && roles.Contains("BossAdmin"))
+            return WhatsAppStaffDisbursementCommands.Usage(language);
         var example = command switch { "language" => "language en", "stop" => "stop", _ => "help" };
         return WhatsAppStaffQueries.Text(language,
             "Command not recognised or unavailable. Try: " + example + ".",

@@ -17,6 +17,70 @@ namespace YSHeng.Api.Tests;
 
 public sealed class WhatsAppStaffAssistantTests
 {
+    [Theory]
+    [InlineData("image", "DISBURSE INV-0003 | 1500.25 | EFT-A1 | 2026-12-06", "987", "disburse")]
+    [InlineData("document", "disburse INV-0003 | 1500 | EFT-A1 | 2026-12-06", "987", "disburse")]
+    [InlineData("text", "disburse INV-0003 | 1500 | EFT-A1 | 2026-12-06", "987", "usage")]
+    [InlineData("image", "disburse INV-0003 | 1500.251 | EFT-A1 | 2026-12-06", "987", "usage")]
+    [InlineData("image", "disburse INV-0003 | 1,50 | EFT-A1 | 2026-12-06", "987", "usage")]
+    [InlineData("image", "disburse INV-0003 | -1500 | EFT-A1 | 2026-12-06", "987", "usage")]
+    [InlineData("image", "disburse INV-0003 | 1500 | | 2026-12-06", "987", "usage")]
+    [InlineData("image", "disburse INV-0003 | 1500 | EFT-A1 | 2026-02-30", "987", "usage")]
+    [InlineData("image", "disburse INV-0003 | 1500 | EFT-A1 | 2026-12-06", "media/987", "usage")]
+    [InlineData("image", "disburse reverse INV-0003", "987", "usage")]
+    public void Disbursement_ingress_requires_supported_media_and_unambiguous_payment_details(
+        string type, string caption, string mediaId, string expectedIntent)
+    {
+        using var message = JsonDocument.Parse(JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["type"] = type,
+            [type] = new { id = mediaId, caption, body = caption }
+        }));
+        var intent = Assert.IsType<WhatsAppStaffIntent>(WhatsAppStaffWebhook.ParseMessage(message.RootElement));
+        Assert.Equal(expectedIntent, intent.Name);
+        if (expectedIntent == "usage")
+            Assert.Equal("disburse", intent.Argument);
+        else
+        {
+            Assert.EndsWith("|987", intent.Argument);
+            Assert.True(WhatsAppStaffQueries.Permitted(intent, ["BossAdmin"]));
+            Assert.False(WhatsAppStaffQueries.Permitted(intent, ["Sales", "Finance"]));
+        }
+    }
+
+    // A finance-only sender or a sender demoted after enqueue must never retrieve the private bank slip.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Disbursement_denies_non_boss_and_rechecks_role_before_media_download(bool demoteAfterEnqueue)
+    {
+        await using var fixture = await Fixture.Create();
+        var role = demoteAfterEnqueue ? "BossAdmin" : "Finance";
+        await fixture.AddStaff("poster", role);
+        Assert.True(await fixture.Verify(await fixture.Issue("poster")));
+        await fixture.DispatchAccepted();
+        using var message = JsonDocument.Parse("""
+            {"type":"image","image":{"id":"987","caption":"disburse INV-0003 | 1500.25 | EFT-A1 | 2026-12-06"}}
+            """);
+        var intent = Assert.IsType<WhatsAppStaffIntent>(WhatsAppStaffWebhook.ParseMessage(message.RootElement));
+        Assert.Equal(demoteAfterEnqueue, await WhatsAppStaffQueue.EnqueueAsync(fixture.Db, fixture.Options,
+            fixture.Options.TestRecipient, intent, "synthetic-disbursement", fixture.Now));
+        if (demoteAfterEnqueue)
+        {
+            await fixture.Db.UserRoles.Where(membership => membership.UserId == "poster").ExecuteDeleteAsync();
+            fixture.Db.UserRoles.Add(new IdentityUserRole<string> { UserId = "poster", RoleId = "Sales" });
+            await fixture.Db.SaveChangesAsync();
+        }
+        var handler = new IntakeMediaHandler("valid");
+        using var media = new WhatsAppMediaClient(handler);
+        await WhatsAppStaffQueue.DispatchOneRichAsync(fixture.Db, fixture.Options, (_, _, _) =>
+            Task.FromResult(new WhatsAppSendResult("Accepted", "synthetic-disbursement-reply")), fixture.Now, mediaClient: media);
+
+        Assert.Equal(0, handler.Calls);
+        Assert.Empty(await fixture.Db.CollectionTransactions.ToListAsync());
+        Assert.False(await fixture.Db.WhatsAppStaffRequests.AnyAsync(request => request.Intent == "disburse" && request.Argument != ""));
+    }
+
     [Fact]
     public void WhatsApp_vehicle_intake_requires_chassis_and_engine_numbers()
     {

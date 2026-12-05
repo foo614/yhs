@@ -47,7 +47,7 @@ public static class WhatsAppStaffWebhook
                     !Object(value, "metadata", out var metadata) || String(metadata, "phone_number_id") != options.PhoneNumberId) continue;
                 foreach (var message in Array(value, "messages"))
                 {
-                    if (String(message, "group_id") is not null) continue;
+                    if (String(message, "group_id") is not null || String(message, "recipient_type") == "group") continue;
                     var recipient = Recipient(String(message, "from"));
                     var id = String(message, "id");
                     if (recipient is null || !options.Allows(recipient) || id is not { Length: > 0 and <= 512 }) continue;
@@ -87,7 +87,7 @@ public static class WhatsAppStaffWebhook
         {
             var key = WhatsAppStaffBindings.Hash(options.PhoneNumberId + ":" + message.Recipient + ":" + message.MessageId);
             if (message.Intent.Name == "link") await WhatsAppStaffBindings.VerifyAsync(db, options, message.Recipient, message.Intent.Argument, key, now, ct);
-            else await WhatsAppStaffQueue.EnqueueAsync(db, options, message.Recipient, message.Intent, key, now, ct);
+            else await WhatsAppStaffQueue.EnqueueAsync(db, options, message.Recipient, message.Intent, key, now, ct, message.Timestamp);
         }
         var reconciled = true;
         foreach (var status in statuses.Take(50))
@@ -127,11 +127,14 @@ public static class WhatsAppStaffWebhook
         }
         if (String(message, "type") is "document" or "image" && Object(message, String(message, "type")!, out var media))
         {
-            var caption = (String(media, "caption") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var rawCaption = String(media, "caption") ?? "";
+            var disbursementCaption = rawCaption.Trim();
             var mediaId = String(media, "id") ?? "";
-            var insuranceCaption = String(media, "caption") ?? "";
-            if (insuranceCaption.StartsWith("INSURANCE ", StringComparison.OrdinalIgnoreCase) && insuranceCaption.Length <= 500 && !insuranceCaption.Any(char.IsControl) && WhatsAppMediaClient.ValidId(mediaId))
-                return new("insurance-evidence", insuranceCaption[10..] + "|" + mediaId);
+            if (WhatsAppStaffDisbursementCommands.IsCommand(disbursementCaption))
+                return WhatsAppStaffDisbursementCommands.ParseAttachment(disbursementCaption, mediaId);
+            var caption = rawCaption.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (rawCaption.StartsWith("INSURANCE ", StringComparison.OrdinalIgnoreCase) && rawCaption.Length <= 500 && !rawCaption.Any(char.IsControl) && WhatsAppMediaClient.ValidId(mediaId))
+                return new("insurance-evidence", rawCaption[10..] + "|" + mediaId);
             if (caption.Length == 2 && caption[0].ToUpperInvariant() is "VOC" or "IC" && Guid.TryParse(caption[1], out var draftId) && WhatsAppMediaClient.ValidId(mediaId))
                 return new("intake-file", $"{draftId:D}|{caption[0].ToUpperInvariant()}|{mediaId}");
             return new("usage");
