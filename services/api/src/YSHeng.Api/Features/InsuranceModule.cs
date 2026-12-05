@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using System.Globalization;
 using System.Security.Claims;
 using System.Security.Cryptography;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using YSHeng.Api.Data;
 using YSHeng.Api.Domain;
@@ -264,7 +265,7 @@ public static class InsuranceModule
         return null;
     }
     private static async Task<IResult> ReadPolicyAsync(Guid id, Guid attachmentId, AppDbContext db, HttpContext context,
-        IOcrExtractor extractor, AiUsageQuotaService quota, CancellationToken ct)
+        [FromServices] IOcrExtractor extractor, [FromServices] AiUsageQuotaService quota, CancellationToken ct)
     {
         var file = await db.InsuranceAttachments.AsNoTracking()
             .SingleOrDefaultAsync(item => item.CaseId == id && item.Id == attachmentId && item.Kind == "Policy", ct);

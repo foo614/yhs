@@ -87,7 +87,7 @@ public static class LoanDocumentOcr
 
             var nearbyText = Continuation(source, index, positioned.Length > 0);
             var grant = Grant.Match(nearbyText);
-            if (grant.Success && ParseMoney(grant.Groups["value"].Value) is { } approved && approved != "0")
+            if (grant.Success && ParseMoney(grant.Groups["value"].Value) is { } approved && approved != "0.00")
                 values["loanAmount"].Add(approved);
 
             var undertaking = Undertaking.Match(nearbyText);
@@ -270,7 +270,7 @@ public static class LoanDocumentOcr
             .Where(match => match.Success).Select(match => match.Groups["name"].Value.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (labels.Length > 0)
-            return labels.Length == 1 ? KnownLender(labels[0]) ?? labels[0] : null;
+            return labels.Length == 1 ? labels[0] : null;
 
         var firstPage = lines.FirstOrDefault()?.Page;
         var headerNames = lines.Where(line => line.Page == firstPage && (!hasLayout || line.Top <= .21))
@@ -335,7 +335,7 @@ public static class LoanDocumentOcr
         if (!decimal.TryParse(rawNumber, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var value)
             || value < 0 || value > 100_000_000m)
             return null;
-        return value.ToString("0.##", CultureInfo.InvariantCulture);
+        return value.ToString("0.00", CultureInfo.InvariantCulture);
     }
 
     private static string? ParseTenure(string text)
@@ -352,7 +352,7 @@ public static class LoanDocumentOcr
         if (!match.Success || !decimal.TryParse(match.Groups["number"].Value, CultureInfo.InvariantCulture, out var value)
             || value <= 0 || value > 40m)
             return null;
-        return value.ToString("0.####", CultureInfo.InvariantCulture);
+        return value.ToString("0.00##", CultureInfo.InvariantCulture);
     }
 
     private static string? ParseReference(string text) =>

@@ -29,10 +29,10 @@ public sealed class LoanDocumentOcrTests
 
         var fields = Parse(layout: layout);
         Assert.Equal("AEON Credit Service (M) Berhad", fields["loanBank"]);
-        Assert.Equal("49240", fields["loanAmount"]);
-        Assert.Equal("76140", fields["purchasePrice"]);
-        Assert.Equal("26900", fields["depositAmount"]);
-        Assert.Equal("655", fields["monthlyInstallment"]);
+        Assert.Equal("49240.00", fields["loanAmount"]);
+        Assert.Equal("76140.00", fields["purchasePrice"]);
+        Assert.Equal("26900.00", fields["depositAmount"]);
+        Assert.Equal("655.00", fields["monthlyInstallment"]);
         Assert.Equal("0.545", fields["rentalRate"]);
         Assert.Equal("72", fields["loanTenureMonths"]);
         Assert.Null(fields["interestRate"]);
@@ -53,8 +53,8 @@ public sealed class LoanDocumentOcrTests
 
         Assert.Null(fields["loanAmount"]);
         Assert.Null(fields["amount"]);
-        Assert.Equal("64225.8", fields["purchasePriceBalance"]);
-        Assert.Equal("73800", fields["purchasePrice"]);
+        Assert.Equal("64225.80", fields["purchasePriceBalance"]);
+        Assert.Equal("73800.00", fields["purchasePrice"]);
         Assert.Equal("84", fields["loanTenureMonths"]);
         Assert.Equal("1. Provide the original invoice.", fields["loanTerms"]);
     }
@@ -71,7 +71,7 @@ public sealed class LoanDocumentOcrTests
             """);
 
         Assert.Equal("Synthetic Lender", fields["loanBank"]);
-        Assert.Equal("48700", fields["loanAmount"]);
+        Assert.Equal("48700.00", fields["loanAmount"]);
         Assert.Null(fields["purchasePrice"]);
         Assert.Equal("14200.08", fields["depositAmount"]);
         Assert.Equal("6.17", fields["interestRate"]);
@@ -92,10 +92,10 @@ public sealed class LoanDocumentOcrTests
         ];
 
         var fields = Parse(layout: layout);
-        Assert.Equal("57258", fields["loanAmount"]);
+        Assert.Equal("57258.00", fields["loanAmount"]);
         Assert.Equal("6.25", fields["interestRate"]);
         Assert.Equal("90", fields["loanTenureMonths"]);
-        Assert.Equal("812", fields["monthlyInstallment"]);
+        Assert.Equal("812.00", fields["monthlyInstallment"]);
         Assert.Equal("795.25", fields["finalInstallment"]);
     }
 
