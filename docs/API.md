@@ -463,11 +463,16 @@ First-deploy assumptions: no pre-existing Finance V2 invoice can already have an
 | `POST` | `/api/broker-commissions/{id}/pay` | Finance or Boss Admin records payment after approval. A repeated payment action records a single payment transition. |
 | `PUT` | `/api/broker-commissions/{id}/metadata` | Finance or Boss Admin maintains the due date and CP58 flags separately from the claimed amount and approval or payment decision. |
 | `PUT` | `/api/broker-commissions/{id}` | Maintain existing legacy commission records. Historical rows retain their recorded paid state and have no inferred broker login or approval. |
-| `GET` / `POST` | `/api/debt-recoveries` | List/create debt recovery cases. |
-| `PUT` | `/api/debt-recoveries/{id}` | Update debt recovery case. |
+| `GET` / `POST` | `/api/debt-recoveries` | List or create debt recovery cases. An optional `paymentRecordId` links one case to its invoiced Finance V2 receivable and returns the calculated outstanding amount in `balanceAmount`. |
+| `PUT` | `/api/debt-recoveries/{id}` | Update the case. Omitting `paymentRecordId` keeps the existing link. To remove a mistaken link, send `?unlinkPaymentRecord=true`, omit `paymentRecordId`, and provide the reviewed manual balance. |
+| `GET` | `/api/debt-recoveries/monthly-reminders?month=YYYY-MM` | Return the Finance-only day-25 reminder agenda as `{ availability, reminders }`. |
 | `GET` / `POST` | `/api/payment-vouchers` | List/create payment vouchers. |
 | `PUT` | `/api/payment-vouchers/{id}` | Update payment voucher. |
 | `GET` | `/api/payment-vouchers/{id}/pdf` | Download the finance-controlled standard Payment Voucher PDF. Pending vouchers are marked draft; every download is audited. |
+
+The Finance policy grants these debt endpoints to Finance and BossAdmin. An explicit link is valid when the issued invoice and its Finance V2 receivable both identify the case's vehicle and customer, their amounts agree, and the receivable is unused by another case. The server calculates linked balances from the invoice and eligible reconciled collections. Editing the case leaves the invoice and its collections untouched.
+
+The monthly agenda is `Available` on the 25th in Malaysia. It returns an empty agenda with `NotYetAvailable` before that date or `Unavailable` after it. A reminder contains `debtRecoveryId`, `vehicleId`, `vehiclePlate`, `dueDate`, `monthlyRepaidAmount`, and `outstandingAmount`. It lists open cases with a positive outstanding amount. The monthly figure includes reconciled collections posted this Malaysia calendar month, using reconciliation time. Pending and reversed collections are excluded. A collection that remains reconciled still counts when its receipt is void. Existing manual cases report their recorded balance and `monthlyRepaidAmount: null` until a receivable is linked. Monthly snapshots are unavailable for past dates.
 
 Broker commission estimates use the vehicle's boss-set price and the broker grade saved on submission. Price thresholds are inclusive.
 
@@ -484,6 +489,7 @@ AutoCount workbook review:
 
 - SalesInvoices uses issued buyer/vehicle snapshots. PurchaseInvoices uses issued Owner snapshots where available; supplier contact fields without historical snapshots remain blank. CurrentSupplier fields are current master references only.
 - Purchases contains purchase/refurbishment lines. PurchaseInvoices contains reference totals, and RepairReceiptReview is reference-only. Never post header totals or receipt-review rows as additional invoices.
+- Debt recovery cases appear in Expenses for operational review. Linked cases show the current receivable balance, and sales invoices and collections retain their own source rows.
 - Repair receipt matching requires exactly one supplier invoice and one receipt for the same vehicle, normalized supplier name and invoice reference. Normalization follows repair whitespace/case rules. Linked supplier invoice totals must equal the operational repair cost before that cost is excluded from Expenses; partial or inconsistent totals remain ReviewOnly with a stated difference.
 - Difference is invoice Amount minus exported LineTotal. TotalsMismatch requires source review; the workbook does not invent a balancing entry for an approved nett-price variance.
 - Blank master/creditor/tax/DO fields require Finance review. Supplier delivery-order references are not persisted, and no invoice number is copied into that field. Editing the workbook does not update YS Heng.
@@ -620,9 +626,9 @@ Statutory EPF, SOCSO, EIS, and PCB calculations are excluded from this MVP.
 
 ## Dashboard, Audit, And Admin
 
-The portal labels sales as vehicle counts and calculated vehicle margin separately from cash received or accounting profit. Current balances and stock are independent of the analytics period. All-time monthly series show the latest six months and identify their displayed window; the enquiry total includes every case in the selected period. Summary, action queue and calendar report separate successful-update times and failures. Outstanding Collection opens the existing payment-balance and open-debt categories; their calculations and Finance authorization are unchanged.
+The portal labels sales as vehicle counts and calculated vehicle margin separately from cash received or accounting profit. Current balances and stock are independent of the analytics period. All-time monthly series show the latest six months and identify their displayed window; the enquiry total includes every case in the selected period. Summary, action queue and calendar report separate successful-update times and failures. Outstanding Collection opens the existing payment-balance and open-debt categories.
 
-Collection ageing preserves the headline formula: legacy non-Reconciled payment NettPrice, V2 balance after reconciled collections (pending/reversed collections do not reduce it), plus non-Closed debt BalanceAmount. Each nonzero source record is counted once. Receivables and debt cases have no obligation link and remain separate additive balances even when vehicle/customer match; this is not a claim of deduplicated legal obligations. There is no contractual collection due date on these sources, so all current balances are explicitly `UnknownDueDate`. Bank/debt follow-up dates, invoice dates and creation dates are never substituted. The five-bucket contract uses one Singapore business date; no date/schema or finance workflow changes are introduced. The Finance drill-down at `?tab=collection-ageing&collectionBucket=UnknownDueDate` reads matching current records, including legacy receivables hidden from the normal governed-invoice list. Errors remain explicit; no fallback zero balances are displayed.
+Collection ageing uses the same balances as the headline. It includes legacy non-reconciled payment NettPrice, V2 balances after reconciled collections, and open manual debt balances. When a case points to a V2 receivable already in the totals, the receivable contributes once. Manual debt cases remain separate even when they share a vehicle or customer. These sources have no contractual collection due date, so the five-bucket result reports their balances as `UnknownDueDate`. The Finance drill-down at `?tab=collection-ageing&collectionBucket=UnknownDueDate` includes legacy receivables.
 
 | Method | Path | Policy | Purpose |
 | --- | --- | --- | --- |

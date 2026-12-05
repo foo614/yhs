@@ -6,7 +6,9 @@ namespace YSHeng.Api.Features;
 
 public static class WhatsAppNotificationDispatcher
 {
-    public static bool Supported(WhatsAppOutbox item) => item.Audience == "Enrollment"
+    public static bool Supported(WhatsAppOutbox item) => item.Audience == WhatsAppDebtRecoveryGroup.Audience
+        ? WhatsAppDebtRecoveryGroup.Supports(item)
+        : item.Audience == "Enrollment"
         ? item.EventKind == WhatsAppStaffInvitation.EventKind && item.TemplateVersion == WhatsAppStaffInvitation.TemplateKey &&
           item.MessageKind == "StaffInvitation" && item.StaffBindingId is null && item.StaffUserId is not null &&
           item.TemplateReference == WhatsAppStaffInvitation.ReferenceFor(item.Language)
@@ -71,11 +73,14 @@ public static class WhatsAppNotificationDispatcher
             var deliveryReady = V2Ready(WhatsAppReminderV2.Delivery);
             var leaveReady = V2Ready(WhatsAppReminderV2.Leave);
             var attendanceReady = V2Ready(WhatsAppReminderV2.Attendance);
+            var groupReady = options.DebtRecoveryGroupReady;
             candidate = await db.WhatsAppOutbox.AsNoTracking().Where(row => row.EventKind != "test" && row.ProviderMessageId == null &&
                 ((row.Audience == "Customer" && options.Ready) || (row.Audience == "Staff" && options.StaffReady) ||
-                 (row.Audience == "Enrollment" && options.InvitationReady)) &&
+                 (row.Audience == "Enrollment" && options.InvitationReady) ||
+                 (row.Audience == WhatsAppDebtRecoveryGroup.Audience && groupReady)) &&
                 (row.State == "HeldForApproval" || row.State == "Queued" || row.State == "RetryScheduled") && row.TemplateReference != "" && row.NextAttemptAt <= now &&
-                ((row.Audience == "Customer" && row.Language == "ms" && ms.Contains(row.TemplateVersion)) ||
+                ((row.Audience == WhatsAppDebtRecoveryGroup.Audience && row.TemplateVersion == WhatsAppDebtRecoveryGroup.TemplateKey) ||
+                 (row.Audience == "Customer" && row.Language == "ms" && ms.Contains(row.TemplateVersion)) ||
                  ((row.Audience != "Customer" || row.Language == "en_US") && en.Contains(row.TemplateVersion)) ||
                  (row.Audience == "Staff" && row.EventKind == "staff.notification" && row.TemplateVersion == "staff_notice_v1" &&
                   ((row.MessageKind == "OutstandingDigest" && row.RequiredStaffRole == "BossAdmin" && dueReady) ||
@@ -93,6 +98,8 @@ public static class WhatsAppNotificationDispatcher
                 (candidate.Audience == "Customer" && (!Guid.TryParseExact(candidate.BusinessReference, "D", out _) ||
                 !await db.WhatsAppConsents.AnyAsync(row => row.Recipient == candidate.Recipient && row.OptedIn && row.Language == candidate.Language, ct) ||
                 !await ReceiptEligibleAsync(db, candidate, ct))) ||
+                (candidate.Audience == WhatsAppDebtRecoveryGroup.Audience &&
+                    !WhatsAppDebtRecoveryGroup.Matches(options.DebtRecoveryGroup, candidate)) ||
                 (candidate.Audience == "Staff" && await StaffEligibleAsync(db, candidate, options, assistant, now, ct,
                     currentStaffFacts, refreshStaff) is null) ||
                 (candidate.Audience == "Enrollment" && (assistant is null ||
@@ -142,6 +149,10 @@ public static class WhatsAppNotificationDispatcher
         var refreshed = candidate.Audience == "Staff" ? await StaffEligibleAsync(db, candidate, options, assistant, now, ct,
             currentStaffFacts, refreshStaff, lockBinding: true) : null;
         var staffEligible = refreshed is not null;
+        var refreshedGroup = candidate.Audience == WhatsAppDebtRecoveryGroup.Audience
+            ? await WhatsAppDebtRecoveryGroup.RefreshAsync(db, options, candidate, now, ct)
+            : null;
+        if (refreshedGroup is not null) candidate = refreshedGroup;
         if (refreshed is not null) candidate = refreshed;
         if (refreshed is not null && refreshStaff is not null && !WhatsAppLeaveSubmission.IsSubmission(candidate))
             candidate = await WhatsAppReminderV2.SelectAsync(db, options, candidate, now, ct);
@@ -153,7 +164,7 @@ public static class WhatsAppNotificationDispatcher
         var invitationEligible = candidate.Audience == "Enrollment" && assistant is not null &&
             await WhatsAppStaffInvitation.EligibleAsync(db, candidate, assistant, options, now, ct, lockChallenge: true);
         var owned = await db.WhatsAppOutbox.AnyAsync(row => row.Id == candidate.Id && row.Attempts == attempt && row.State == "Sending", ct);
-        var eligible = (consented || staffEligible || invitationEligible) && owned && candidate.ExpiresAt > now &&
+        var eligible = (consented || staffEligible || invitationEligible || refreshedGroup is not null) && owned && candidate.ExpiresAt > now &&
             options.TemplateFor(candidate) is not null &&
             (candidate.Audience != "Customer" || await ReceiptEligibleAsync(db, candidate, ct, lockReceipt: true));
         WhatsAppSendResult result;
@@ -263,6 +274,7 @@ public sealed class WhatsAppNotificationWorker(IServiceScopeFactory scopes, What
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var nextGroupScanAt = 0L;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
@@ -270,9 +282,18 @@ public sealed class WhatsAppNotificationWorker(IServiceScopeFactory scopes, What
             {
                 await using var scope = scopes.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 await WhatsAppNotificationDispatcher.DispatchOneAsync(db, options,
-                    (dispatchOptions, row, token) => WhatsAppInsurance.SendAsync(db, sender, dispatchOptions, row, token), DateTimeOffset.UtcNow.ToUnixTimeSeconds(), stoppingToken,
+                    (dispatchOptions, row, token) => row.Audience == WhatsAppDebtRecoveryGroup.Audience &&
+                        row.ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                            ? Task.FromResult(new WhatsAppSendResult("Suppressed"))
+                            : WhatsAppInsurance.SendAsync(db, sender, dispatchOptions, row, token), now, stoppingToken,
                     assistant, refreshStaff: WhatsAppStaffNotifications.RefreshAsync);
+                if (options.DebtRecoveryGroupConfigured && now >= nextGroupScanAt)
+                {
+                    await WhatsAppDebtRecoveryGroup.EnqueueAsync(db, options, now, stoppingToken);
+                    nextGroupScanAt = now + 60;
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception)

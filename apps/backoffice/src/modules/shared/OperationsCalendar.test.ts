@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { eventsOnDate, hasScheduledDeliveryTime, operationsCalendarCellKinds, operationsCalendarEventDetail, operationsCalendarVehicleLabel, SelectedDayEvents, shouldOpenCalendarDayDrawer } from "./OperationsCalendar";
+import { DebtReminderAgenda } from "./DebtReminderAgenda";
 import type { OperationsCalendarEvent } from "../../api";
 
 describe("shared operations calendar", () => {
@@ -10,6 +11,16 @@ describe("shared operations calendar", () => {
     { id: "busy", kind: "Busy", title: "Staff", startDate: "2026-09-05", endDate: "2026-09-07", time: null, status: null }
   ];
   it("includes deliveries and availability on the selected day", () => { expect(eventsOnDate(events, "2026-09-06")).toEqual(events); });
+  it("shows a partial payment and its remaining balance together, and distinguishes unknown payments from zero", () => {
+    const base = { debtRecoveryId: "case-1", vehicleId: "car-1", vehiclePlate: "TEST 1", dueDate: "2026-12-25", outstandingAmount: 900 };
+    const render = (monthlyRepaidAmount: number | null) => renderToStaticMarkup(createElement(DebtReminderAgenda, {
+      data: { availability: "Available", reminders: [{ ...base, monthlyRepaidAmount }] }
+    }));
+    expect(render(100)).toContain("RM 100.00");
+    expect(render(100)).toContain("RM 900.00");
+    expect(render(0)).toContain("RM 0.00");
+    expect(render(null)).not.toContain("RM 0.00");
+  });
   it("includes both boundaries of multi-day availability", () => { expect(eventsOnDate(events, "2026-09-05")).toEqual([events[1]]); expect(eventsOnDate(events, "2026-09-07")).toEqual([events[1]]); });
   it("does not show events outside their dates", () => { expect(eventsOnDate(events, "2026-09-08")).toEqual([]); });
   it("shows delivery status while preserving privacy for busy availability", () => {

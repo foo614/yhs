@@ -44,6 +44,14 @@ services:
       WhatsApp__SendingEnabled: "false"
       WhatsApp__StaffCaptureEnabled: ${WHATSAPP_STAFF_CAPTURE_ENABLED:-false}
       WhatsApp__StaffSendingEnabled: ${WHATSAPP_STAFF_SENDING_ENABLED:-false}
+      WhatsApp__DebtRecoveryGroup__Enabled: ${WHATSAPP_DEBT_RECOVERY_GROUP_ENABLED:-false}
+      WhatsApp__DebtRecoveryGroup__Id: ${WHATSAPP_DEBT_RECOVERY_GROUP_ID:-}
+      WhatsApp__DebtRecoveryGroup__Template__Key: staff_debt_recovery_monthly_v1
+      WhatsApp__DebtRecoveryGroup__Template__Name: staff_debt_recovery_monthly_v1
+      WhatsApp__DebtRecoveryGroup__Template__Language: en_US
+      WhatsApp__DebtRecoveryGroup__Template__BodyText: "Internal repayment follow-up for vehicle {{1}} ({{2}}). Paid this month: {{3}}. Remaining balance: {{4}}. Review the case in YS Heng Hub."
+      WhatsApp__DebtRecoveryGroup__Template__Approved: ${WHATSAPP_DEBT_RECOVERY_GROUP_TEMPLATE_APPROVED:-false}
+      WhatsApp__DebtRecoveryGroup__Template__ApprovalEvidence: ${WHATSAPP_DEBT_RECOVERY_GROUP_TEMPLATE_APPROVAL_EVIDENCE:-}
       WhatsApp__InvitationEnabled: ${WHATSAPP_INVITATION_ENABLED:-false}
       WhatsApp__WebhookEnabled: ${WHATSAPP_WEBHOOK_ENABLED:-false}
       WhatsApp__SenderApproved: ${WHATSAPP_SENDER_APPROVED:-false}
