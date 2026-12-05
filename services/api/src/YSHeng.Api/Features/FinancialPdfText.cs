@@ -8,6 +8,8 @@ namespace YSHeng.Api.Features;
 
 public static class FinancialPdfText
 {
+    private const int NativePageLimit = 120;
+
     // Bank letters and policy schedules contain separate label/value columns. Preserve
     // both physical rows and the location of each cell for the document-specific reader.
     public static GoogleDocumentAiRecognition? Read(DocumentBlob document, CancellationToken ct = default)
@@ -17,9 +19,14 @@ public static class FinancialPdfText
         try
         {
             using var pdf = PdfDocument.Open(document.Content);
+            var pageLimit = Math.Min(pdf.NumberOfPages, NativePageLimit);
+            var isPolicy = document.Category == FileCategory.Policy;
+            if (!isPolicy && pdf.NumberOfPages > pageLimit) return null;
             var text = new StringBuilder();
             var lines = new List<GoogleDocumentAiLayoutLine>();
-            for (var number = 1; number <= Math.Min(pdf.NumberOfPages, 120); number++)
+            var omittedPages = new List<int>();
+            var warnings = new List<string>();
+            for (var number = 1; number <= pageLimit; number++)
             {
                 ct.ThrowIfCancellationRequested();
                 var page = pdf.GetPage(number);
@@ -48,7 +55,15 @@ public static class FinancialPdfText
                         word.Top < cell.Bottom && word.Bottom > cell.Top)) words.Add(cell);
                 }
                 words.Sort((a, b) => a.Bottom.CompareTo(b.Bottom));
+                // An image or outlined text on a later page may be the schedule.
+                // A page number alone is not a reliable native text layer.
                 if (number == 1 && words.Count < 12) return null;
+                if (words.Count < 12 && (page.NumberOfImages > 0 || page.Paths.Any(path => path.IsFilled || path.IsStroked)))
+                {
+                    if (!isPolicy) return null;
+                    omittedPages.Add(number);
+                    continue;
+                }
                 for (int i = 0; i < words.Count;)
                 {
                     var first = words[i];
@@ -70,7 +85,11 @@ public static class FinancialPdfText
                 }
                 if (text.Length > 1500000) return null;
             }
-            return text.Length < 80 ? null : new GoogleDocumentAiRecognition(text.ToString(), 1m, [], [], lines);
+            if (omittedPages.Count > 0)
+                warnings.Add($"Native policy text is incomplete. Check the original PDF pages {string.Join(", ", omittedPages)} before applying these fields.");
+            if (pdf.NumberOfPages > pageLimit)
+                warnings.Add($"Native policy reading stopped after {pageLimit} pages. Check the remaining pages in the original PDF before applying these fields.");
+            return text.Length < 80 ? null : new GoogleDocumentAiRecognition(text.ToString(), 1m, [], warnings, lines);
         }
         catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
         {
