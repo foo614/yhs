@@ -543,7 +543,7 @@ All HR endpoints require authenticated back-office access. Staff can access thei
 | `POST` | `/api/hr/attendance/check-in` | Create or update today's check-in for the current staff user. |
 | `POST` | `/api/hr/attendance/check-out` | Create or update today's check-out for the current staff user. |
 | `GET` | `/api/hr/dashboard?from=YYYY-MM-DD&to=YYYY-MM-DD` | Role-scoped Malaysia-day attendance analytics (maximum 93 days): unique checked-in people, approved full-day leave, approved outstation duty, due schedules needing check-in review, and privacy-safe person detail. Missing schedules are not treated as absence. |
-| `GET` | `/api/hr/availability-calendar` | Role-scoped approved leave and outstation availability; other staff details are reduced to busy status. |
+| `GET` | `/api/hr/availability-calendar` | Returns approved leave and outstation dates. With `requestDecisions=true`, returns the actual decision and omits private details. HR/Admin can also see rejected requests, and employees can see their own rejections. |
 | `GET` | `/api/hr/reminder-policies` | Read attendance reminder switches and lead-hour settings. |
 | `PUT` | `/api/hr/reminder-policies/{type}` | HR/Admin update an attendance reminder policy. |
 | `GET` | `/api/hr/reminders` | Role-scoped active reminders for pending approvals, upcoming outstation duty, and missing check-out. |
@@ -557,8 +557,8 @@ All HR endpoints require authenticated back-office access. Staff can access thei
 | `PUT` | `/api/hr/business-trips/{id}/decision` | HR/Admin approve or reject a pending business trip request. Approved trips do not consume leave balance. |
 | `POST` | `/api/hr/business-trips/{id}/cancel` | Staff cancel their own pending/approved request, or HR/Admin cancel any request, while the request end date is today or later in Malaysia. Ended, rejected, and already cancelled requests return structured validation errors. |
 | `GET` | `/api/hr/leave-requests` | List leave and MC requests scoped to the current staff user, or all staff for HR/Admin. |
-| `POST` | `/api/hr/leave-requests` | Submit a leave request. |
-| `PUT` | `/api/hr/leave-requests/{id}/decision` | HR/Admin approve or reject a leave request. A staff member cannot approve their own request. |
+| `POST` | `/api/hr/leave-requests` | Submit a leave request. Preview and submission return HTTP 409 when the same employee already has pending or approved leave or MC for an overlapping date and session. Separate AM and PM requests are allowed. |
+| `PUT` | `/api/hr/leave-requests/{id}/decision` | HR/Admin approve or reject a leave request. A staff member cannot approve their own request. Approval returns HTTP 409 if another approved request already covers the session. |
 | `PUT` | `/api/hr/leave-requests/{id}/cancel` | Staff cancel their own pending leave request; HR/Admin can cancel any pending staff leave request. |
 | `POST` | `/api/hr/leave-requests/{id}/mc` | Upload a medical certificate document for the leave request, max 10 MB. |
 | `GET` | `/api/hr/leave-requests/{id}/mc/content` | Download the medical certificate for the owner or HR/Admin. |

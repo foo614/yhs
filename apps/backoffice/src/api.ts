@@ -1507,14 +1507,15 @@ export type HrAttendanceDashboardDay = {
 };
 
 export type HrAvailabilityCalendarItem = {
+  requestId: string;
   staffUserId: string;
   staffDisplayName: string;
   startDate: string;
   endDate: string;
   kind: "Leave" | "Outstation";
-  status: "Busy";
-  location?: string;
-  purpose?: string;
+  status: "Approved" | "Rejected";
+  startSession?: "AM" | "PM" | null;
+  endSession?: "AM" | "PM" | null;
 };
 
 export type HrAttendanceReminderType = "PendingApproval" | "UpcomingOutstation" | "MissingCheckOut" | "ManualCorrectionPending" | "ManualCorrectionDecision";
@@ -2584,7 +2585,7 @@ export async function getHrAttendanceDashboard(from?: string, to?: string): Prom
 }
 
 export async function getHrAvailabilityCalendar(): Promise<HrAvailabilityCalendarItem[]> {
-  return getWithNetworkFallback("/api/hr/availability-calendar", []);
+  return getWithNetworkFallback("/api/hr/availability-calendar?requestDecisions=true", []);
 }
 
 export type OperationsCalendarEvent = {

@@ -76,7 +76,10 @@ public sealed record HrAvailabilityCalendarItem(
     string Kind,
     string Status,
     string? Location,
-    string? Purpose);
+    string? Purpose,
+    Guid RequestId,
+    string? StartSession = null,
+    string? EndSession = null);
 public sealed record HrAttendanceReminderPolicyRequest(bool IsEnabled, int LeadHours);
 public sealed record HrAttendanceReminderItem(HrAttendanceReminderType Type, string StaffUserId, string Message, DateOnly DueDate);
 public sealed record HrAttendanceNotificationItem(Guid Id, HrAttendanceReminderType Type, Guid? AttendanceCorrectionId, string Message, DateTime CreatedAt, DateTime? ReadAt);
