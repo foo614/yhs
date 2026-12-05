@@ -15,6 +15,16 @@ http://localhost:5000
 | `GET` | `/health` | Public | Lightweight service health. |
 | `GET` | `/health/ready` | Public | Readiness check including PostgreSQL connectivity. |
 
+## Facebook Reel analytics
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| GET | /api/dashboard/facebook-reels | BackOffice + BossAdmin | Lifetime play totals sorted by vehicle model, Reel coverage, and per-Reel sync state. |
+| GET | /api/facebook-reels/mapping-options | BackOffice + Sales or BossAdmin | Configuration presence and active make/model options. |
+| POST | /api/facebook-reels/mappings | BackOffice + Sales or BossAdmin | Map an official Page Reel once. Send reel (numeric ID or direct HTTPS Facebook Reel link) and modelId (vehicle catalogue UUID). |
+
+A null count means Meta has not returned a numeric lifetime play value. A failed refresh retains the last successful count and records its failure status. Model totals sum available counts and show how many mapped Reels contributed.
+
 ## WhatsApp notifications
 
 | Method | Path | Auth | Purpose |

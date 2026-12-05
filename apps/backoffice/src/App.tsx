@@ -6,6 +6,7 @@ import { RepairReviewPanel } from "./modules/repairs/RepairReviewPanel";
 import { LoanBankComparison } from "./modules/loans/LoanBankComparison";
 import { formatDisplayDate, formatDisplayDateTime } from "./dateDisplay";
 import { forwardRef, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { FacebookReelAnalyticsPanel, FacebookReelMappingAction } from "./modules/dashboard/FacebookReelAnalyticsPanel";
 import { DashboardUpdatesPanel } from "./modules/dashboard/DashboardUpdatesPanel";
 import { OperationsCalendar } from "./modules/shared/OperationsCalendar";
 import { CollectionAgeingPanel } from "./modules/dashboard/CollectionAgeingPanel";
@@ -1359,6 +1360,7 @@ export default function App() {
           <div ref={moduleContentRef}>
           {pathname === "/dashboard" && <div className="dashboardOperational">
             <DashboardUpdatesPanel roles={currentRoles} onNavigate={navigateTo} />
+            {currentRoles.includes("Sales") && !currentRoles.includes("BossAdmin") && <FacebookReelMappingAction />}
             {currentRoles.includes("BossAdmin") ? <DashboardPage dashboard={dashboard} dashboardLoadError={dashboardLoadError} reminders={reminders} priorityActions={priorityActions} reminderLoadError={reminderLoadError} vehicles={vehicles} staffUsers={staffUsers} lastCheckedAt={dashboardLastCheckedAt} refreshing={dashboardRefreshing} actionsLastCheckedAt={actionsLastCheckedAt} actionsRefreshing={actionsRefreshing} onRefreshActions={refreshDashboardActions} analyticsPeriod={dashboardPeriod} analyticsRangePreset={dashboardRangePreset} onRefresh={() => refreshDashboard()} onAnalyticsPeriodChange={changeDashboardPeriod} onNavigate={navigateTo} onOpenDelivery={currentRoles.includes("BossAdmin") || currentRoles.includes("Delivery") ? (deliveryId) => navigateTo(`/delivery?deliveryId=${encodeURIComponent(deliveryId)}`) : undefined} /> : <OperationsCalendar compact canViewDebt={currentRoles.includes("Finance")} onOpenDelivery={currentRoles.includes("Delivery") ? (id) => navigateTo(`/delivery?deliveryId=${encodeURIComponent(id)}`) : undefined} />}
           </div>}
           {pathname === "/vehicles" && (
@@ -2661,6 +2663,7 @@ export function DashboardPage({
       {dashboard && <section id="dashboard-analysis" className="dashboardAnalysis" aria-labelledby="dashboard-analysis-title">
         <div className="dashboardAnalysisHeading"><h2 id="dashboard-analysis-title" className="dashboardSectionTitle">Business analysis / 经营分析</h2><DashboardAnalyticsControls period={analyticsPeriod} preset={analyticsRangePreset} disabled={refreshing} onChange={(preset, period) => void onAnalyticsPeriodChange(preset, period)} /></div>
         <div className="dashboardAnalysisGrid">
+          <FacebookReelAnalyticsPanel />
           <ProCard title="Monthly vehicle margin / 月度车辆毛利" className="dashboardAnalysisCard dashboardMarginCard" extra={<Button onClick={() => onNavigate(dashboardMetricTarget("sold", analyticsPeriod))}>Open sold vehicles</Button>}>
             <Typography.Paragraph type="secondary">Sold margin by sale month. Displayed months: {profitTrendPeriodLabel}.</Typography.Paragraph><strong className="dashboardChartTotal">{formatCompactMoney(monthlyProfitTrend.reduce((sum, item) => sum + item.soldProfit, 0))} sold margin in displayed months</strong>
             <DashboardMarginTrend items={monthlyProfitTrend} kind="sold" />

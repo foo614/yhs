@@ -4551,3 +4551,37 @@ export function sendInsuranceDocuments(id: string, snapshot: { caseVersion: numb
 export function renewInsuranceCase(id: string, version: number) { return request<InsuranceCaseView>(`/api/insurance/${encodeURIComponent(id)}/renew`, { method: "POST", body: JSON.stringify({ version, confirmed: true }) }); }
 
 export const saveHrPayrollDayReview = (periodId: string, staffUserId: string, input: { creditedDays: number; notes: string }) => request(`/api/hr/pay-periods/${periodId}/day-reviews/${encodeURIComponent(staffUserId)}`, { method: "PUT", body: JSON.stringify(input) });
+
+export type FacebookReelDetails = {
+  videoId: string;
+  lifetimePlays: number | null;
+  lastSuccessAt: string | null;
+  lastAttemptAt: string | null;
+  syncStatus: string;
+};
+
+export type FacebookReelModel = {
+  id: string;
+  make: string;
+  model: string;
+  reelCount: number;
+  reportedCount: number;
+  lifetimePlays: number | null;
+  reels: FacebookReelDetails[];
+};
+
+export function getFacebookReelAnalytics() {
+  return request<{ configured: boolean; models: FacebookReelModel[] }>("/api/dashboard/facebook-reels");
+}
+
+export function getFacebookReelMappingOptions() {
+  return request<{ configured: boolean; models: Pick<VehicleCatalogModel, "id" | "make" | "model">[] }>("/api/facebook-reels/mapping-options");
+}
+
+export function mapFacebookReel(input: { reel: string; modelId: string }) {
+  return request<{ message: string }>("/api/facebook-reels/mappings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}

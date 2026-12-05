@@ -262,3 +262,15 @@ docker compose -f infra\docker-compose.yml build
 docker compose -f infra\docker-compose.yml up -d
 .\infra\smoke-test.ps1
 ```
+
+## Facebook Reel analytics
+
+Set the official numeric Facebook Page ID in FACEBOOK_REELS_PAGE_ID and the dedicated Page access token in FACEBOOK_REELS_PAGE_ACCESS_TOKEN inside PRODUCTION_ENV_FILE. The production Compose override passes them to the API for verifying staff mappings and to the worker for refreshing counts. Credentials are separate from the WhatsApp integration.
+
+Use a Page token issued by an account with the Page ANALYZE task and the required Meta app permissions, including read_insights and pages_manage_engagement. Verify the token with read-only Graph requests on the server. Use Authorization: Bearer with the token loaded from the environment. Keep credentials and full provider responses out of logs and chat.
+
+1. Call GET /v27.0/{page-id}/video_reels on graph.facebook.com. Confirm the expected published Reel ID is present, paging when necessary.
+2. Call GET /v27.0/{reel-id}/video_insights?metric=fb_reels_total_plays&period=lifetime on the same host. Confirm Meta returns a numeric value for the metric. OAuth or permission errors indicate the credential is unsuitable. An empty metric is unavailable.
+3. Map the Reel once from Dashboard as Sales or BossAdmin, then verify the corresponding BossAdmin ranking and Reel detail after the worker runs. The worker checks for due rows every five minutes and targets a six-hour refresh per Reel. Meta defines lifetime plays to include replays.
+
+[Meta Reel publishing and listing](https://developers.facebook.com/documentation/video-api/guides/reels-publishing) and [Meta Video Insights](https://developers.facebook.com/docs/graph-api/reference/video/video_insights/) describe the provider contract.
