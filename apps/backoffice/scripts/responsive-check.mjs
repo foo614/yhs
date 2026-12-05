@@ -109,6 +109,11 @@ fixtures["/api/hr/business-trips"] = [
 ].map(trip => ({ staffUserId: "responsive-test", purpose: "Synthetic customer visit", isUrgentException: false, requestedAt: "2026-09-20T00:00:00Z", ...trip }));
 fixtures["/api/hr/attendance"] = [{ id: "test-attendance", staffUserId: "responsive-test", attendanceDate: "2026-09-01", checkInAt: "2026-09-01T01:00:00Z", status: "Present", verificationMethod: "OfficeQr" }];
 fixtures["/api/hr/leave-requests"] = [{ id: "test-leave", staffUserId: "responsive-test", type: "AnnualLeave", status: "Pending", startDate: "2026-09-01", endDate: "2026-09-02", days: 2, createdAt: "2026-09-01T00:00:00Z" }];
+fixtures["/api/hr/availability-calendar?requestDecisions=true"] = [
+  { requestId: "availability-approved-am", staffUserId: "responsive-test", staffDisplayName: "Synthetic Staff Alpha", kind: "Leave", status: "Approved", startDate: "2026-09-01", endDate: "2026-09-01", startSession: "AM", endSession: "AM" },
+  { requestId: "availability-rejected-pm", staffUserId: "responsive-test", staffDisplayName: "Synthetic Staff Alpha", kind: "Leave", status: "Rejected", startDate: "2026-09-01", endDate: "2026-09-01", startSession: "PM", endSession: "PM" },
+  { requestId: "availability-rejected-outstation", staffUserId: "responsive-test", staffDisplayName: "Synthetic Staff Alpha", kind: "Outstation", status: "Rejected", startDate: "2026-09-02", endDate: "2026-09-03" }
+];
 fixtures["/api/hr/leave-requests/preview"] = { staffUserId: "responsive-test", days: 1, scheduledDates: [], holidayDates: [] };
 fixtures["/api/hr/leave-policies"] = [{ id: "test-policy", role: "Sales", annualLeaveDays: 14, medicalLeaveDays: 14 }];
 fixtures["/api/hr/leave-balances"] = [{ id: "test-balance", staffUserId: "responsive-test", annualLeaveDays: 14, medicalLeaveDays: 14 }];
@@ -220,7 +225,8 @@ const catalogMutations = [];
 // Requests never reach a real API. Only explicitly selected synthetic flows accept mutations.
 await context.route("**/api/**", async route => {
   const request = route.request();
-  const path = new URL(request.url()).pathname;
+  const url = new URL(request.url());
+  const path = url.pathname === "/api/hr/availability-calendar" ? url.pathname + url.search : url.pathname;
   if (path === "/api/hr/leave-requests/preview" && request.method() === "POST") {
     const body = request.postDataJSON() ?? {};
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ...fixtures[path], staffUserId: body.staffUserId ?? "responsive-test" }) });
@@ -952,6 +958,30 @@ try {
           await confirmation.getByRole("button", { name: "Keep / 保留", exact: true }).click();
           await confirmation.waitFor({ state: "hidden" });
           if (visualEvidence) await page.locator(".ant-pro-card").filter({ has: page.getByText("Business Trip / Outstation Duty / 出差外勤", { exact: true }) }).first().screenshot({ path: `${output}/hr-trips-${width}.png` });
+          await activateSection("Staff Availability / 员工忙碌安排");
+          const availabilityRow = dates => page.locator(rowSelector).filter({ hasText: dates }).filter({ visible: true });
+          await expect(availabilityRow("2026-09-01 (AM)")).toContainText("Approved / 已批准");
+          await expect(availabilityRow("2026-09-01 (PM)")).toContainText("Rejected / 已拒绝");
+          await expect(availabilityRow("2026-09-02 to 2026-09-03")).toContainText("Rejected / 已拒绝");
+          await expect(page.getByRole("columnheader", { name: "Details / 详情", exact: true })).toHaveCount(0);
+          await inspect("hr-staff-availability", width);
+          for (const row of [availabilityRow("2026-09-01 (AM)"), availabilityRow("2026-09-01 (PM)")]) {
+            const statusFits = await row.locator(".ant-tag").evaluate(tag => {
+              const container = tag.closest("td, .mobileRecordCard").getBoundingClientRect();
+              const bounds = tag.getBoundingClientRect();
+              return bounds.right <= container.right + 1 && bounds.right <= window.innerWidth;
+            });
+            if (!statusFits) throw new Error("The availability decision tag is clipped.");
+          }
+          if (width === 390) {
+            const pattern = "**/api/hr/availability-calendar?requestDecisions=true";
+            await page.route(pattern, route => route.fulfill({ json: [] }), { times: 1 });
+            await page.reload({ waitUntil: "domcontentloaded" });
+            await page.locator(".hrMobileSectionPicker .fullWidth").waitFor();
+            await activateSection("Staff Availability / 员工忙碌安排");
+            await expect(page.getByText("No leave or outstation decisions / 暂无请假或外勤审批记录", { exact: true })).toBeVisible();
+            await inspect("hr-staff-availability-empty", width);
+          }
           if ([360, 1440].includes(width)) {
             await activateSection("Staff Calendar / 员工日历");
             await page.getByText("Synthetic Staff Alpha", { exact: true }).filter({ visible: true }).waitFor();
