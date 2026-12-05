@@ -1144,6 +1144,10 @@ export type DebtRecoveryCase = {
 export type PaymentVoucher = {
   id: string;
   vehicleId: string;
+  paysVehicleSeller?: boolean | null;
+  sellerClassificationReason?: string | null;
+  sellerClassifiedAt?: string | null;
+  sellerClassifiedBy?: string | null;
   payeeName: string;
   amount: number;
   purpose: string;
@@ -3669,6 +3673,13 @@ export async function updatePaymentVoucher(voucher: PaymentVoucher): Promise<Pay
 
 export async function approvePaymentVoucher(voucherId: string): Promise<PaymentVoucher> {
   return request<PaymentVoucher>(`/api/payment-vouchers/${voucherId}/approve`, { method: "POST" });
+}
+
+export function classifyVoucherSellerPayment(voucherId: string, input: { paysVehicleSeller: boolean; reason: string }): Promise<PaymentVoucher> {
+  return request<PaymentVoucher>(`/api/payment-vouchers/${encodeURIComponent(voucherId)}/classify-seller-payment`, {
+    method: "POST",
+    body: JSON.stringify(input)
+  });
 }
 
 export async function markPaymentVoucherPaid(voucherId: string, paymentEvidenceReference: string): Promise<PaymentVoucher> {

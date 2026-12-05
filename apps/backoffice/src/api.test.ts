@@ -40,6 +40,7 @@ import {
   createOwner,
   createPayment,
   createPaymentVoucher,
+  classifyVoucherSellerPayment,
   createPurchaseInvoice,
   createPurchaseInvoiceRevision,
   createRepair,
@@ -779,6 +780,19 @@ describe("backoffice api client", () => {
     };
     await createCollection("payment-v2", credit);
     expect(fetchMock).toHaveBeenLastCalledWith("http://localhost:5000/api/payments/payment-v2/collections", expect.objectContaining({ method: "POST", credentials: "include", body: JSON.stringify(credit) }));
+  });
+
+  it("posts a historical voucher classification without resubmitting the approved financial fields", async () => {
+    const input = { paysVehicleSeller: false, reason: "Transport invoice confirms this was a towing expense." };
+    const voucher = { id: "voucher-1", status: "Paid", paysVehicleSeller: false, sellerClassificationReason: input.reason };
+    const fetchMock = mockFetch(voucher);
+
+    await expect(classifyVoucherSellerPayment(voucher.id, input)).resolves.toEqual(voucher);
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:5000/api/payment-vouchers/voucher-1/classify-seller-payment", expect.objectContaining({
+      method: "POST",
+      credentials: "include",
+      body: JSON.stringify(input)
+    }));
   });
 
   it("builds the protected collection official receipt URL", () => {

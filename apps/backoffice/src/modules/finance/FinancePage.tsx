@@ -455,6 +455,7 @@ export function FinancePage({
   onUpdatePaymentVoucher,
   onApprovePaymentVoucher,
   onMarkPaymentVoucherPaid,
+  onClassifyVoucherSellerPayment,
   onExportPayments,
   onExportAutoCount,
   onUploadDocument,
@@ -517,6 +518,7 @@ export function FinancePage({
   onCreatePaymentVoucher: (voucher: PaymentVoucher) => void;
   onUpdatePaymentVoucher: (voucher: PaymentVoucher) => void;
   onApprovePaymentVoucher: (voucherId: string) => Promise<void>;
+  onClassifyVoucherSellerPayment: (voucherId: string, input: { paysVehicleSeller: boolean; reason: string }) => Promise<void>;
   onMarkPaymentVoucherPaid: (voucherId: string, evidenceReference: string) => Promise<void>;
   onExportPayments: () => Promise<string>;
   onExportAutoCount: (from?: string, to?: string) => Promise<Blob>;
@@ -645,6 +647,10 @@ export function FinancePage({
     paymentForDebtRecovery(collectionDebt, paymentsById)?.id !== selectedCollectionPayment.id ||
     !canAddDebtRecoveryPayment(collectionDebt, selectedCollectionPayment) || registerBlocked("debtRecoveries")));
   const selectedEditPaymentVoucher = paymentVouchers.find((voucher) => voucher.id === editPaymentVoucherId) ?? paymentVouchers[0];
+  const [classifyVoucherId, setClassifyVoucherId] = useState<string>();
+  const selectedClassifyVoucher = classifyVoucherId ? paymentVouchers.find((voucher) => voucher.id === classifyVoucherId) : undefined;
+  const canClassifyVoucher = (voucher: PaymentVoucher) => canApproveManagementReview && Boolean(voucher.vehicleId) &&
+    voucher.paysVehicleSeller == null && (voucher.status === "Approved" || voucher.status === "Paid");
   const selectedPurchaseInvoiceDetails = purchaseInvoices.find((invoice) => invoice.id === purchaseInvoiceDetailsId);
   const dashboardToday = singaporeTodayIsoDate();
   const dashboardFocusActive = Boolean(dashboardFocus.vehicleId || dashboardFocus.attention);
@@ -1465,6 +1471,7 @@ export function FinancePage({
       {renderVoucherDocument(voucher)}
       {voucher.status === "Pending" && <Button size="small" disabled={registerBlocked("paymentVouchers")} onClick={() => confirmApproveVoucher(voucher)}>Approve</Button>}
       {voucher.status === "Approved" && <Button size="small" disabled={registerBlocked("paymentVouchers")} onClick={() => confirmMarkVoucherPaid(voucher)}>Mark paid</Button>}
+      {canClassifyVoucher(voucher) && <Button size="small" disabled={registerBlocked("paymentVouchers")} onClick={() => setClassifyVoucherId(voucher.id)}>Classify payment / 分类付款</Button>}
     </Space>
   );
 
@@ -2908,6 +2915,7 @@ export function FinancePage({
               bankChargeAmount: Number(values.bankChargeAmount ?? 0),
               bankChargeAccountCode: values.bankChargeAccountCode?.trim() || undefined,
               accountingAccountCode: values.accountingAccountCode,
+              paysVehicleSeller: values.paysVehicleSeller ?? null,
               notes: values.notes
             };
             const blockReason = paymentVoucherCreateBlockReason(voucher, vehicles);
@@ -2918,6 +2926,7 @@ export function FinancePage({
             void runLegacyMutation("paymentVouchers", "voucher-create", () => onCreatePaymentVoucher(voucher), () => setFinanceCreateOpen(null));
           }} initialValues={{ vehicleId: vehicles[0]?.id, purpose: "Outstation Pickup Allowance", status: "Pending", issuedDate: today(), paymentMethod: "BankTransfer", bankChargeAmount: 0 }}>
             <Form.Item name="vehicleId" label="Car Plate / 车牌" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.plateNumber }))} /></Form.Item>
+            <VoucherSellerField />
             <Form.Item name="payeeName" label="Payee / 收款人" rules={[{ required: true }]}><Input placeholder="Driver / staff name" /></Form.Item>
             <Form.Item name="amount" label="Amount / 金额" rules={[{ required: true }]}><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
             <Form.Item name="purpose" label="Purpose / 用途" rules={[{ required: true }]}><Input placeholder="Outstation Pickup Allowance" /></Form.Item>
@@ -2946,7 +2955,7 @@ export function FinancePage({
           {selectedEditPaymentVoucher && <section className="financeDetailDocuments" aria-label="Payment voucher PDF">{renderVoucherDocument(selectedEditPaymentVoucher)}</section>}
           <Form
             id="financePaymentVoucherEdit" name="financePaymentVoucherEdit"
-            key={selectedEditPaymentVoucher?.id ?? "payment-voucher-edit"}
+            key={`${selectedEditPaymentVoucher?.id ?? "payment-voucher-edit"}:${selectedEditPaymentVoucher?.paysVehicleSeller ?? "unclassified"}`}
             layout="vertical"
             className="drawerForm"
             initialValues={selectedEditPaymentVoucher}
@@ -2966,6 +2975,7 @@ export function FinancePage({
                 bankChargeAmount: Number(values.bankChargeAmount ?? 0),
                 bankChargeAccountCode: values.bankChargeAccountCode?.trim() || undefined,
                 accountingAccountCode: values.accountingAccountCode,
+                paysVehicleSeller: values.paysVehicleSeller ?? null,
                 notes: values.notes?.trim() || undefined
               };
               const blockReason = paymentVoucherCreateBlockReason(voucher, vehicles);
@@ -2973,11 +2983,31 @@ export function FinancePage({
                 message.warning(blockReason);
                 return;
               }
-              void runLegacyMutation("paymentVouchers", `voucher-${voucher.id}`, () => onUpdatePaymentVoucher(voucher), () => setFinanceEditorOpen(null));
+              const save = () => runLegacyMutation("paymentVouchers", `voucher-${voucher.id}`, () => onUpdatePaymentVoucher(voucher), () => setFinanceEditorOpen(null));
+              if (selectedEditPaymentVoucher?.paysVehicleSeller !== false && voucher.paysVehicleSeller === false) {
+                Modal.confirm({
+                  centered: true,
+                  title: "Classify as a separate expense? / 确认为其他费用？",
+                  content: "This voucher will no longer reserve part of the seller’s trade-in balance. / 这张凭证将不再占用卖家的置换余额。",
+                  okText: "Save / 保存",
+                  onOk: save
+                });
+              } else {
+                void save();
+              }
             }}
           >
             <Form.Item name="id" label="Selected Voucher"><Select options={paymentVouchers.map((voucher) => ({ value: voucher.id, label: `${plateFor(vehicles, voucher.vehicleId)} / ${voucher.payeeName} / ${formatMoney(voucher.amount)}` }))} onChange={selectPaymentVoucher} /></Form.Item>
             <Form.Item name="vehicleId" label="Car Plate / 车牌" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.plateNumber }))} /></Form.Item>
+            <VoucherSellerField
+              disabled={selectedEditPaymentVoucher?.status !== "Pending"}
+              allowClear={selectedEditPaymentVoucher?.paysVehicleSeller == null}
+            />
+            {selectedEditPaymentVoucher?.sellerClassificationReason && <Descriptions size="small" column={1}>
+              <Descriptions.Item label="Classification reason / 分类原因">{selectedEditPaymentVoucher.sellerClassificationReason}</Descriptions.Item>
+              {selectedEditPaymentVoucher.sellerClassifiedAt &&
+                <Descriptions.Item label="Classified at / 分类时间">{financeHistoryDateTime(selectedEditPaymentVoucher.sellerClassifiedAt)}</Descriptions.Item>}
+            </Descriptions>}
             <Form.Item name="payeeName" label="Payee / 收款人" rules={[{ required: true }]}><Input placeholder="Driver / staff name" /></Form.Item>
             <Form.Item name="amount" label="Amount / 金额" rules={[{ required: true }]}><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
             <Form.Item name="purpose" label="Purpose / 用途" rules={[{ required: true }]}><Input placeholder="Outstation Pickup Allowance" /></Form.Item>
@@ -2993,6 +3023,48 @@ export function FinancePage({
             <Form.Item name="notes" label="Notes / 备注"><Input placeholder="Booking slip / salary voucher reference" /></Form.Item>
 
           </Form>
+      </BusinessDialog>
+      <BusinessDialog
+        title="Classify voucher payment / 分类凭证付款"
+        width={dialogWidths.form}
+        open={Boolean(selectedClassifyVoucher)}
+        onClose={() => { if (!legacySaving) setClassifyVoucherId(undefined); }}
+        destroyOnClose
+        className="recordEditDrawer financeRecordDrawer"
+        footer={<div className="financeFormFooter"><Button
+          form="financeVoucherClassification"
+          type="primary"
+          htmlType="submit"
+          loading={legacySaving}
+          disabled={!selectedClassifyVoucher || !canClassifyVoucher(selectedClassifyVoucher) || registerBlocked("paymentVouchers")}
+        >Save classification / 保存分类</Button></div>}
+      >
+        {selectedClassifyVoucher && <Form<{ paysVehicleSeller?: boolean; reason: string }>
+          id="financeVoucherClassification"
+          name="financeVoucherClassification"
+          key={selectedClassifyVoucher.id}
+          layout="vertical"
+          className="drawerForm"
+          onFinish={(values) => {
+            if (!canClassifyVoucher(selectedClassifyVoucher) || typeof values.paysVehicleSeller !== "boolean") return;
+            const input = { paysVehicleSeller: values.paysVehicleSeller, reason: values.reason.trim() };
+            void runLegacyMutation(
+              "paymentVouchers", `voucher-classification-${selectedClassifyVoucher.id}`,
+              async () => {
+                await onClassifyVoucherSellerPayment(selectedClassifyVoucher.id, input);
+                void reloadPurchaseInvoices();
+              },
+              () => setClassifyVoucherId(undefined)
+            );
+          }}
+        >
+          <Typography.Paragraph>{plateFor(vehicles, selectedClassifyVoucher.vehicleId)} · {selectedClassifyVoucher.payeeName} · {formatMoney(selectedClassifyVoucher.amount)}</Typography.Paragraph>
+          <Typography.Paragraph type="secondary">This classification can be recorded once. Other vehicle expenses release the voucher amount for trade-in credit where the seller balance permits. / 该分类只能记录一次。若卖家仍有应付余额，其他车辆费用可释放此凭证占用的置换抵扣额度。</Typography.Paragraph>
+          <VoucherSellerField required allowClear={false} />
+          <Form.Item name="reason" label="Classification reason / 分类原因" rules={[{ required: true, whitespace: true, max: 500, message: "Enter a reason (1–500 characters). / 请输入分类原因（1–500 字）。" }]}>
+            <Input.TextArea rows={3} maxLength={500} />
+          </Form.Item>
+        </Form>}
       </BusinessDialog>
       {financeTab === "daily" && <ProCard
         id="daily-spend-list-card"
@@ -3113,6 +3185,22 @@ export function FinancePage({
         </>}
       </BusinessDialog>
     </Space>
+  );
+}
+
+function VoucherSellerField({ disabled = false, allowClear = true, required = false }: { disabled?: boolean; allowClear?: boolean; required?: boolean }) {
+  return (
+    <Form.Item name="paysVehicleSeller" label="Payment for / 付款用途分类"
+      rules={required ? [{ required: true, message: "Choose who this payment was for. / 请选择付款用途。" }] : undefined}
+      tooltip="An unclassified voucher reserves its amount when calculating available trade-in credit. / 未分类的凭证会占用可置换额度。"
+      getValueProps={(value?: boolean | null) => ({ value: value == null ? undefined : value ? "seller" : "expense" })}
+      normalize={(value?: string) => value == null ? null : value === "seller"}
+    >
+      <Select allowClear={allowClear && !disabled} disabled={disabled} placeholder="Unclassified / 未分类" options={[
+        { value: "seller", label: "Vehicle seller or nominee / 原车主或受托人" },
+        { value: "expense", label: "Other vehicle expense / 其他车辆费用" }
+      ]} />
+    </Form.Item>
   );
 }
 

@@ -243,6 +243,10 @@ public static class SeedData
     private static async Task EnsureTradeInCreditSchemaAsync(AppDbContext db)
     {
         await db.Database.ExecuteSqlRawAsync("""
+            ALTER TABLE "PaymentVouchers" ADD COLUMN IF NOT EXISTS "PaysVehicleSeller" boolean NULL;
+            ALTER TABLE "PaymentVouchers" ADD COLUMN IF NOT EXISTS "SellerClassificationReason" text NULL;
+            ALTER TABLE "PaymentVouchers" ADD COLUMN IF NOT EXISTS "SellerClassifiedBy" text NULL;
+            ALTER TABLE "PaymentVouchers" ADD COLUMN IF NOT EXISTS "SellerClassifiedAt" timestamp with time zone NULL;
             ALTER TABLE "CollectionTransactions" ADD COLUMN IF NOT EXISTS "TradeInVehicleId" uuid NULL;
             ALTER TABLE "CollectionTransactions" ADD COLUMN IF NOT EXISTS "TradeInPlateNumber" text NULL;
             ALTER TABLE "CollectionTransactions" ADD COLUMN IF NOT EXISTS "SalesAccountingBook" integer NULL;

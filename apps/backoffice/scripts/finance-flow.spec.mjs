@@ -490,3 +490,38 @@ for (const width of [320, 820, 1440]) {
     })]);
   });
 }
+
+test("Boss Admin can classify a historical paid voucher without changing its payment", async ({ page, context, baseURL }) => {
+  const data = financeFixtures();
+  const voucher = data["/api/payment-vouchers"][0];
+  voucher.status = "Paid";
+  voucher.paysVehicleSeller = null;
+  const writes = [];
+  await context.addInitScript(() => {
+    localStorage.setItem("ysheng:module-guide:v2:responsive-test%3ABossAdmin:%2Ffinance", "seen");
+  });
+  await context.route("**/api/**", async route => {
+    const req = route.request(), path = new URL(req.url()).pathname;
+    if (req.method() === "GET") return route.fulfill({ json: data[path] ?? [] });
+    if (req.method() !== "POST" || path !== `/api/payment-vouchers/${voucher.id}/classify-seller-payment`) return route.fulfill({ status: 405 });
+    const body = req.postDataJSON();
+    writes.push(body);
+    Object.assign(voucher, { paysVehicleSeller: body.paysVehicleSeller, sellerClassificationReason: body.reason });
+    return route.fulfill({ json: voucher });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${baseURL}/finance?tab=vouchers`);
+  const row = page.getByRole("row").filter({ hasText: voucher.payeeName });
+  const classify = row.getByRole("button", { name: "Classify payment / 分类付款" });
+  await classify.click();
+  const dialog = page.getByRole("dialog", { name: "Classify voucher payment / 分类凭证付款" });
+  await dialog.getByRole("combobox", { name: "Payment for / 付款用途分类" }).click();
+  await page.locator(".ant-select-item-option:visible").filter({ hasText: "Other vehicle expense / 其他车辆费用" }).click();
+  await dialog.getByRole("textbox", { name: "Classification reason / 分类原因" }).fill("Workshop receipt matched to a separate repair.");
+  await dialog.getByRole("button", { name: "Save classification / 保存分类" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(classify).toHaveCount(0);
+  await expect(row).toContainText("Paid");
+  await expect(row).toContainText("300.00");
+  expect(writes).toEqual([{ paysVehicleSeller: false, reason: "Workshop receipt matched to a separate repair." }]);
+});

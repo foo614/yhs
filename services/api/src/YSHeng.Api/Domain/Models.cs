@@ -830,6 +830,10 @@ public sealed record PaymentVoucher
     public string PayeeName { get; init; } = "";
     public decimal Amount { get; init; }
     public string Purpose { get; init; } = "";
+    public bool? PaysVehicleSeller { get; init; }
+    public string? SellerClassificationReason { get; init; }
+    public string? SellerClassifiedBy { get; init; }
+    public DateTime? SellerClassifiedAt { get; init; }
     public PaymentVoucherStatus Status { get; init; } = PaymentVoucherStatus.Pending;
     public DateOnly IssuedDate { get; init; }
     public DisbursementMethod PaymentMethod { get; init; } = DisbursementMethod.BankTransfer;
@@ -850,6 +854,7 @@ public sealed record PaymentVoucher
 }
 
 public sealed record MarkPaymentVoucherPaidRequest(string PaymentEvidenceReference);
+public sealed record ClassifyLegacyPaymentVoucherRequest(bool? PaysVehicleSeller, string? Reason);
 
 public sealed record CashHandover
 {

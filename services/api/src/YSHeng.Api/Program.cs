@@ -5049,7 +5049,10 @@ backOffice.MapPost("/payment-vouchers", async (PaymentVoucher voucher, AppDbCont
         ApprovedAt = null,
         PaidBy = null,
         PaidAt = null,
-        PaymentEvidenceReference = null
+        PaymentEvidenceReference = null,
+        SellerClassificationReason = null,
+        SellerClassifiedBy = null,
+        SellerClassifiedAt = null
     };
     var validation = FinanceRules.ValidatePaymentVoucher(voucher, await db.Vehicles.AsNoTracking().ToListAsync());
     if (!validation.IsValid) return Results.BadRequest(validation);
@@ -5075,6 +5078,10 @@ backOffice.MapPut("/payment-vouchers/{id:guid}", async (Guid id, PaymentVoucher 
     voucher = voucher with
     {
         Status = PaymentVoucherStatus.Pending,
+        PaysVehicleSeller = voucher.PaysVehicleSeller ?? existing.PaysVehicleSeller,
+        SellerClassificationReason = existing.SellerClassificationReason,
+        SellerClassifiedBy = existing.SellerClassifiedBy,
+        SellerClassifiedAt = existing.SellerClassifiedAt,
         CreatedBy = existing.CreatedBy,
         CreatedAt = existing.CreatedAt,
         ApprovedBy = null,
@@ -5089,6 +5096,8 @@ backOffice.MapPut("/payment-vouchers/{id:guid}", async (Guid id, PaymentVoucher 
         return Results.Conflict(new ApiError("This seller voucher exceeds the amount remaining after trade-in credits and other vouchers."));
     db.PaymentVouchers.Update(voucher);
     ApiAudit.Add(db, context.User, "paymentVoucher.updated", nameof(PaymentVoucher), voucher.Id);
+    if (voucher.PaysVehicleSeller != existing.PaysVehicleSeller)
+        ApiAudit.Add(db, context.User, "paymentVoucher.sellerClassificationUpdated", nameof(PaymentVoucher), voucher.Id);
     await db.SaveChangesAsync();
     await transaction.CommitAsync();
     return Results.Ok(voucher);
@@ -5131,6 +5140,34 @@ backOffice.MapPost("/payment-vouchers/{id:guid}/mark-paid", async (Guid id, Mark
     await transaction.CommitAsync();
     return Results.Ok(updated);
 }).RequireAuthorization("Finance");
+backOffice.MapPost("/payment-vouchers/{id:guid}/classify-seller-payment", async (Guid id, ClassifyLegacyPaymentVoucherRequest request, AppDbContext db, HttpContext context) =>
+{
+    var reason = request.Reason?.Trim();
+    if (request.PaysVehicleSeller is null || string.IsNullOrEmpty(reason) || reason.Length > 500)
+        return Results.BadRequest(new ApiError("Choose a seller-payment classification and enter a reason up to 500 characters."));
+    var vehicleId = await db.PaymentVouchers.AsNoTracking().Where(item => item.Id == id).Select(item => (Guid?)item.VehicleId).SingleOrDefaultAsync();
+    if (!vehicleId.HasValue) return Results.NotFound();
+    await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, [vehicleId.Value]);
+    var voucher = await db.PaymentVouchers.SingleOrDefaultAsync(item => item.Id == id);
+    if (voucher is null) return Results.NotFound();
+    if (voucher.VehicleId != vehicleId.Value || voucher.PaysVehicleSeller.HasValue ||
+        voucher.Status is not (PaymentVoucherStatus.Approved or PaymentVoucherStatus.Paid))
+        return Results.Conflict(new ApiError("Only unclassified approved or paid historical vouchers can be classified here."));
+    var classified = voucher with
+    {
+        PaysVehicleSeller = request.PaysVehicleSeller.Value,
+        SellerClassificationReason = reason,
+        SellerClassifiedBy = StaffIdentity.CurrentUserId(context),
+        SellerClassifiedAt = DateTime.UtcNow
+    };
+    if (!await TradeInCredits.VoucherFitsAsync(db, classified, id))
+        return Results.Conflict(new ApiError("The seller voucher exceeds the remaining payable after the existing trade-in credits. Review the payment and allocations before classifying."));
+    db.Entry(voucher).CurrentValues.SetValues(classified);
+    ApiAudit.Add(db, context.User, "paymentVoucher.legacySellerClassificationRecorded", nameof(PaymentVoucher), id);
+    await db.SaveChangesAsync();
+    await transaction.CommitAsync();
+    return Results.Ok(classified);
+}).RequireAuthorization("BossAdmin");
 backOffice.MapGet("/payment-vouchers/{id:guid}/pdf", async (Guid id, AppDbContext db, HttpContext context) =>
 {
     var voucher = await db.PaymentVouchers.FirstOrDefaultAsync(item => item.Id == id);

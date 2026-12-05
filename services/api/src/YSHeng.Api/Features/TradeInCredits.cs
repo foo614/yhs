@@ -133,16 +133,15 @@ internal static class TradeInCredits
         var payable = SellerPayable(vehicle, invoice, revision.PaymentReference, settlements);
         if (!payable.HasValue) return null;
 
-        // Vouchers do not have a seller ID. A voucher for this vehicle and its named seller
-        // may already reserve the payable, so include matching pending and paid vouchers.
-        var ownerName = await db.Owners.AsNoTracking().Where(item => item.Id == ownerId).Select(item => item.Name).SingleOrDefaultAsync();
-        if (ownerName is null) return null;
-        var vouchers = await db.PaymentVouchers.AsNoTracking().Where(item => item.VehicleId == vehicle.Id && item.Id != existingVoucherId)
-            .Select(item => new { item.PayeeName, item.Amount, item.Status }).ToListAsync();
-        var matchingVouchers = vouchers.Where(item => SellerNameMatches(item.PayeeName, revision.SellerName, ownerName)).ToList();
-        if (matchingVouchers.Any(item => item.Amount < 0)) return null;
-        var externallyPaid = matchingVouchers.Where(item => item.Status == PaymentVoucherStatus.Paid).Sum(item => item.Amount);
-        var voucherReserved = matchingVouchers.Where(item => item.Status is PaymentVoucherStatus.Pending or PaymentVoucherStatus.Approved).Sum(item => item.Amount);
+        // Only confirmed seller payouts reduce the open payable. Unclassified vouchers
+        // still reserve credit capacity until Finance confirms their purpose.
+        if (!await db.Owners.AsNoTracking().AnyAsync(item => item.Id == ownerId)) return null;
+        var vouchers = await db.PaymentVouchers.AsNoTracking().Where(item => item.VehicleId == vehicle.Id &&
+            item.Id != existingVoucherId && item.PaysVehicleSeller != false)
+            .Select(item => new { item.Amount, item.Status, item.PaysVehicleSeller }).ToListAsync();
+        if (vouchers.Any(item => item.Amount < 0 || !Enum.IsDefined(item.Status))) return null;
+        var externallyPaid = vouchers.Where(item => item.PaysVehicleSeller == true && item.Status == PaymentVoucherStatus.Paid).Sum(item => item.Amount);
+        var voucherReserved = vouchers.Sum(item => item.Amount) - externallyPaid;
         var posted = await db.TradeInAllocations.AsNoTracking()
             .Where(item => item.PurchaseInvoiceId == invoice.Id && item.ReversedAt == null).SumAsync(item => item.Amount);
         var pending = await db.CollectionTransactions.AsNoTracking().Where(item => item.TradeInVehicleId == vehicle.Id &&
@@ -175,13 +174,6 @@ internal static class TradeInCredits
         return decimal.Round(Math.Max(0, invoice.Amount - (bankDebt ?? 0)), 2, MidpointRounding.ToZero);
     }
 
-    public static bool SellerNameMatches(string payeeName, string invoiceSellerName, string currentSellerName)
-    {
-        static string Normalize(string value) => string.Concat(value.Where(char.IsLetterOrDigit)).ToUpperInvariant();
-        var payee = Normalize(payeeName);
-        return payee.Length > 0 && (payee == Normalize(invoiceSellerName) || payee == Normalize(currentSellerName));
-    }
-
     public static bool HasMatchingSalesInvoice(PaymentRecord payment, FinanceInvoice invoice) =>
         invoice.Amount == payment.NettPrice && !string.IsNullOrWhiteSpace(invoice.InvoiceNumber);
 
@@ -190,15 +182,8 @@ internal static class TradeInCredits
 
     public static async Task<bool> VoucherFitsAsync(AppDbContext db, PaymentVoucher voucher, Guid? existingVoucherId = null)
     {
-        if (!await HasActiveReservationsAsync(db, voucher.VehicleId)) return true;
+        if (voucher.PaysVehicleSeller == false || !await HasActiveReservationsAsync(db, voucher.VehicleId)) return true;
         var vehicle = await db.Vehicles.AsNoTracking().SingleAsync(item => item.Id == voucher.VehicleId);
-        var ownerName = await db.Owners.AsNoTracking().Where(item => item.Id == vehicle.OwnerId).Select(item => item.Name).SingleOrDefaultAsync();
-        var invoiceSeller = await db.PurchaseInvoices.AsNoTracking()
-            .Where(item => item.VehicleId == vehicle.Id && item.SourceType == PurchaseInvoiceSourceType.OwnerAcquisition)
-            .Join(db.PurchaseInvoiceRevisions.AsNoTracking(), item => new { Id = item.Id, Revision = item.CurrentRevisionNumber },
-                revision => new { Id = revision.PurchaseInvoiceId, Revision = revision.RevisionNumber }, (_, revision) => revision.SellerName)
-            .SingleOrDefaultAsync();
-        if (!SellerNameMatches(voucher.PayeeName, invoiceSeller ?? "", ownerName ?? "")) return true;
         var source = await FindSourceAsync(db, vehicle, existingVoucherId: existingVoucherId);
         return source is not null && voucher.Amount <= source.Available;
     }

@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -64,6 +65,7 @@ public sealed class TradeInCreditPostgresTests
         {
             PaymentRecordId = second.Payment.Id, Amount = 2_000m, Method = CollectionMethod.TradeInCredit, Status = CollectionStatus.Reconciled
         };
+        var unclassifiedPaidVoucher = new PaymentVoucher { VehicleId = previousCar.Id, PayeeName = "Synthetic Seller Nominee", Amount = 500m, Status = PaymentVoucherStatus.Paid };
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         db.AddRange(buyer, owner, previousCar, firstSale, secondSale, purchase, revision, first.Payment, first.Invoice, second.Payment, second.Invoice, historical,
@@ -71,11 +73,12 @@ public sealed class TradeInCreditPostgresTests
             {
                 VehicleId = previousCar.Id, OwnerId = owner.Id, Amount = 4_000m, BankDebtAmount = 4_000m, IsPaid = true, Direction = SettlementDirection.PayBank
             },
-            new PaymentVoucher { VehicleId = previousCar.Id, PayeeName = owner.Name, Amount = 500m, Status = PaymentVoucherStatus.Paid });
+            unclassifiedPaidVoucher);
         await db.SaveChangesAsync();
 
         var options = await OptionsAsync(finance, first.Payment.Id);
-        Assert.Equal(5_500m, options.GetProperty("sellerPayableAmount").GetDecimal());
+        Assert.Equal(6_000m, options.GetProperty("sellerPayableAmount").GetDecimal());
+        Assert.Equal(5_500m, options.GetProperty("availableAmount").GetDecimal());
         var request = new CreateCollectionRequest(3_500m, CollectionMethod.TradeInCredit, "ACT-TRADE-IN-1", null, null, null, Guid.NewGuid(),
             previousCar.Id, InspectionCompany.YSHengAuto, InspectionCompany.YSHengAutomotive);
         using var tooMuch = await finance.PostAsJsonAsync($"/api/payments/{first.Payment.Id}/collections", request with { Amount = 5_501m });
@@ -129,15 +132,31 @@ public sealed class TradeInCreditPostgresTests
         var allocation = Assert.Single(await db.TradeInAllocations.AsNoTracking().ToListAsync());
         Assert.Equal(InspectionCompany.YSHengAuto, allocation.SalesAccountingBook);
         Assert.Equal(InspectionCompany.YSHengAutomotive, allocation.PurchaseAccountingBook);
-        Assert.Equal(5_500m, allocation.SellerPayableBefore);
-        Assert.Equal(2_000m, allocation.SellerPayableAfter);
+        Assert.Equal(6_000m, allocation.SellerPayableBefore);
+        Assert.Equal(2_500m, allocation.SellerPayableAfter);
         Assert.Equal(purchase.Id, allocation.PurchaseInvoiceId);
-        Assert.Single(await db.OfficialReceipts.AsNoTracking().Where(item => item.CollectionTransactionId == collectionId).ToListAsync());
-        Assert.Equal(2_000m, (await OptionsAsync(finance, winner.Item1.Payment.Id)).GetProperty("sellerPayableAmount").GetDecimal());
+        var officialReceipt = Assert.Single(await db.OfficialReceipts.AsNoTracking().Where(item => item.CollectionTransactionId == collectionId).ToListAsync());
+        Assert.Equal(2_500m, (await OptionsAsync(finance, winner.Item1.Payment.Id)).GetProperty("sellerPayableAmount").GetDecimal());
         var reviewedInvoices = await admin.GetFromJsonAsync<JsonElement>("/api/purchase-invoices");
         var reviewedPurchase = reviewedInvoices.EnumerateArray().Single(item => item.GetProperty("id").GetGuid() == purchase.Id);
         Assert.Equal(3_500m, reviewedPurchase.GetProperty("tradeInOffsetTotal").GetDecimal());
-        Assert.Equal(2_000m, reviewedPurchase.GetProperty("remainingSellerPayable").GetDecimal());
+        Assert.Equal(2_500m, reviewedPurchase.GetProperty("remainingSellerPayable").GetDecimal());
+        using var unauthenticated = factory.CreateClient();
+        using var deniedExport = await unauthenticated.GetAsync("/api/payments/export-autocount");
+        Assert.Equal(HttpStatusCode.Unauthorized, deniedExport.StatusCode);
+        var postedRows = await ContraRowsAsync(finance);
+        Assert.Equal(4, postedRows.Count);
+        Assert.All(postedRows, row =>
+        {
+            Assert.Equal("Posting", row["Event"]);
+            Assert.Equal($"TC-{allocation.Id:N}", row["ContraReference"]);
+            Assert.Equal(winner.Item1.Invoice.InvoiceNumber, row["SalesInvoiceNumber"]);
+            Assert.Equal(purchase.InvoiceNumber, row["PurchaseInvoiceNumber"]);
+            Assert.Equal(officialReceipt.ReceiptNumber, row["CustomerReceipt"]);
+            Assert.Equal(previousCar.PlateNumber, row["TradeInPlate"]);
+        });
+        Assert.Contains(postedRows, row => row["AccountRole"] == "A/P - trade-in seller" && row["AccountingBook"] == "YS Heng Automotive" && row["Debit"] == "3500");
+        Assert.Contains(postedRows, row => row["AccountRole"] == "A/R - vehicle buyer" && row["AccountingBook"] == "YS Heng Auto" && row["Credit"] == "3500");
 
         using var denied = await finance.PostAsJsonAsync(collectionUrl + "/reverse", new { reason = "Trade-in cancelled" });
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
@@ -148,12 +167,23 @@ public sealed class TradeInCreditPostgresTests
             var aggregate = await reversed.Content.ReadFromJsonAsync<JsonElement>();
             Assert.Equal(historicalAmount, aggregate.GetProperty("collectedAmount").GetDecimal());
         }
-        Assert.Equal(5_500m, (await OptionsAsync(finance, winner.Item1.Payment.Id)).GetProperty("sellerPayableAmount").GetDecimal());
+        Assert.Equal(6_000m, (await OptionsAsync(finance, winner.Item1.Payment.Id)).GetProperty("sellerPayableAmount").GetDecimal());
         Assert.True((await db.OfficialReceipts.AsNoTracking().SingleAsync(item => item.CollectionTransactionId == collectionId)).IsVoided);
         Assert.NotNull((await db.TradeInAllocations.AsNoTracking().SingleAsync()).ReversedAt);
         Assert.Equal(1, await db.AuditLogs.CountAsync(item => item.EntityId == allocation.Id && item.Action == "finance.tradeInAllocationPosted"));
         Assert.Equal(1, await db.AuditLogs.CountAsync(item => item.EntityId == allocation.Id && item.Action == "finance.tradeInAllocationReversed"));
         Assert.Equal(CollectionStatus.Reconciled, (await db.CollectionTransactions.AsNoTracking().SingleAsync(item => item.Id == historical.Id)).Status);
+        var contraHistory = await ContraRowsAsync(finance);
+        Assert.Equal(8, contraHistory.Count);
+        var reversalRows = contraHistory.Where(row => row["Event"] == "Reversal").ToList();
+        Assert.Equal(4, reversalRows.Count);
+        Assert.All(reversalRows, row =>
+        {
+            Assert.Equal($"TC-{allocation.Id:N}", row["ContraReference"]);
+            Assert.Equal("Trade-in cancelled", row["ReversalReason"]);
+        });
+        Assert.Contains(reversalRows, row => row["AccountRole"] == "A/P - trade-in seller" && row["Credit"] == "3500");
+        Assert.Contains(reversalRows, row => row["AccountRole"] == "A/R - vehicle buyer" && row["Debit"] == "3500");
 
         var sameBook = request with
         {
@@ -167,6 +197,85 @@ public sealed class TradeInCreditPostgresTests
         Assert.Equal(HttpStatusCode.OK, discarded.StatusCode);
         Assert.Equal(5_500m, (await OptionsAsync(finance, first.Payment.Id)).GetProperty("availableAmount").GetDecimal());
         Assert.Equal(1, await db.TradeInAllocations.CountAsync());
+
+        var classifyPaidRoute = $"/api/payment-vouchers/{unclassifiedPaidVoucher.Id}/classify-seller-payment";
+        using var deniedClassification = await finance.PostAsJsonAsync(classifyPaidRoute, new { paysVehicleSeller = false, reason = "Separate historical fee" });
+        Assert.Equal(HttpStatusCode.Forbidden, deniedClassification.StatusCode);
+        using var reasonRequired = await admin.PostAsJsonAsync(classifyPaidRoute, new { paysVehicleSeller = false, reason = " " });
+        Assert.Equal(HttpStatusCode.BadRequest, reasonRequired.StatusCode);
+        using var releasePaid = await admin.PostAsJsonAsync(classifyPaidRoute, new { paysVehicleSeller = false, reason = "Separate historical fee" });
+        Assert.Equal(HttpStatusCode.OK, releasePaid.StatusCode);
+        using var repeatClassification = await admin.PostAsJsonAsync(classifyPaidRoute, new { paysVehicleSeller = true, reason = "Already classified" });
+        Assert.Equal(HttpStatusCode.Conflict, repeatClassification.StatusCode);
+        var classifiedPaid = await db.PaymentVouchers.AsNoTracking().SingleAsync(item => item.Id == unclassifiedPaidVoucher.Id);
+        Assert.False(classifiedPaid.PaysVehicleSeller);
+        Assert.Equal("Separate historical fee", classifiedPaid.SellerClassificationReason);
+        Assert.NotNull(classifiedPaid.SellerClassifiedAt);
+        Assert.Equal(unclassifiedPaidVoucher.Status, classifiedPaid.Status);
+        Assert.Equal(unclassifiedPaidVoucher.Amount, classifiedPaid.Amount);
+        Assert.Equal(1, await db.AuditLogs.CountAsync(item => item.EntityId == unclassifiedPaidVoucher.Id && item.Action == "paymentVoucher.legacySellerClassificationRecorded"));
+        Assert.Equal(6_000m, (await OptionsAsync(finance, first.Payment.Id)).GetProperty("availableAmount").GetDecimal());
+
+        var secondPreviousCar = previousCar with { Id = Guid.NewGuid(), PlateNumber = "TI1001", HasBankDebt = false };
+        var secondPurchase = purchase with { Id = Guid.NewGuid(), VehicleId = secondPreviousCar.Id, Amount = 6_000m, InvoiceNumber = "PI-TRADE-FULL" };
+        var nomineeVoucher = new PaymentVoucher
+        {
+            VehicleId = secondPreviousCar.Id, PayeeName = "Confirmed Seller Nominee", Amount = 500m, Status = PaymentVoucherStatus.Paid
+        };
+        var unclassifiedApprovedVoucher = new PaymentVoucher
+        {
+            VehicleId = secondPreviousCar.Id, PayeeName = "Separate Supplier", Amount = 250m, Status = PaymentVoucherStatus.Approved
+        };
+        db.AddRange(secondPreviousCar, secondPurchase, revision with
+        {
+            Id = Guid.NewGuid(), PurchaseInvoiceId = secondPurchase.Id, InvoiceNumber = secondPurchase.InvoiceNumber,
+            SourceVehicleId = secondPreviousCar.Id, Amount = secondPurchase.Amount
+        }, nomineeVoucher, unclassifiedApprovedVoucher);
+        await db.SaveChangesAsync();
+        using var confirmSeller = await admin.PostAsJsonAsync($"/api/payment-vouchers/{nomineeVoucher.Id}/classify-seller-payment",
+            new { paysVehicleSeller = true, reason = "Verified seller nominee" });
+        Assert.Equal(HttpStatusCode.OK, confirmSeller.StatusCode);
+        var fullCreditRequest = sameBook with
+        {
+            Amount = 5_500m, Reference = "ACT-TRADE-IN-FINAL", IdempotencyKey = Guid.NewGuid(), TradeInVehicleId = secondPreviousCar.Id
+        };
+        using var blockedByUnknownApproved = await finance.PostAsJsonAsync($"/api/payments/{first.Payment.Id}/collections", fullCreditRequest);
+        Assert.Equal(HttpStatusCode.BadRequest, blockedByUnknownApproved.StatusCode);
+        using var classifyApproved = await admin.PostAsJsonAsync($"/api/payment-vouchers/{unclassifiedApprovedVoucher.Id}/classify-seller-payment",
+            new { paysVehicleSeller = false, reason = "Separate supplier invoice" });
+        Assert.Equal(HttpStatusCode.OK, classifyApproved.StatusCode);
+        using var fullCredit = await finance.PostAsJsonAsync($"/api/payments/{first.Payment.Id}/collections", fullCreditRequest);
+        Assert.Equal(HttpStatusCode.Created, fullCredit.StatusCode);
+        var savedFullCredit = await fullCredit.Content.ReadFromJsonAsync<JsonElement>();
+        var fullCreditId = savedFullCredit.GetProperty("collections").EnumerateArray().Single(item => item.GetProperty("reference").GetString() == "ACT-TRADE-IN-FINAL").GetProperty("id").GetGuid();
+        db.DocumentBlobs.Add(new DocumentBlob
+        {
+            VehicleId = first.Payment.VehicleId, PaymentRecordId = first.Payment.Id, CollectionTransactionId = fullCreditId,
+            Category = FileCategory.PaymentInvoice, FileName = "synthetic-final-trade-in-invoice.pdf"
+        });
+        await db.SaveChangesAsync();
+        using var finalized = await finance.PostAsync($"/api/collection-transactions/{fullCreditId}/reconcile", null);
+        Assert.Equal(HttpStatusCode.OK, finalized.StatusCode);
+        var fullAllocation = await db.TradeInAllocations.AsNoTracking().SingleAsync(item => item.CollectionTransactionId == fullCreditId);
+        Assert.Equal(fullAllocation.SalesAccountingBook, fullAllocation.PurchaseAccountingBook);
+        Assert.Equal(0m, fullAllocation.SellerPayableAfter);
+        var repeatPayout = new PaymentVoucher
+        {
+            VehicleId = secondPreviousCar.Id, PayeeName = "Alternate Seller Nominee", Amount = 1m, PaysVehicleSeller = true,
+            Purpose = "Acquisition payment", IssuedDate = new DateOnly(2026, 12, 1), SourceAccountCode = "BANK", AccountingAccountCode = "AP"
+        };
+        using var rejectedPayout = await finance.PostAsJsonAsync("/api/payment-vouchers", repeatPayout);
+        Assert.Equal(HttpStatusCode.Conflict, rejectedPayout.StatusCode);
+        Assert.False(await db.PaymentVouchers.AnyAsync(item => item.Id == repeatPayout.Id));
+        var otherExpense = repeatPayout with { Id = Guid.NewGuid(), PaysVehicleSeller = false, Purpose = "Separate repair expense" };
+        using var createdExpense = await finance.PostAsJsonAsync("/api/payment-vouchers", otherExpense);
+        Assert.Equal(HttpStatusCode.Created, createdExpense.StatusCode);
+        using var approvedExpense = await admin.PostAsync($"/api/payment-vouchers/{otherExpense.Id}/approve", null);
+        Assert.Equal(HttpStatusCode.OK, approvedExpense.StatusCode);
+        using var relabelled = await finance.PutAsJsonAsync($"/api/payment-vouchers/{otherExpense.Id}", otherExpense with { PaysVehicleSeller = true });
+        Assert.Equal(HttpStatusCode.Conflict, relabelled.StatusCode);
+        using var paidExpense = await finance.PostAsJsonAsync($"/api/payment-vouchers/{otherExpense.Id}/mark-paid", new { paymentEvidenceReference = "REPAIR-TEST-TRANSFER" });
+        Assert.Equal(HttpStatusCode.OK, paidExpense.StatusCode);
     }
 
     [Fact]
@@ -191,6 +300,15 @@ public sealed class TradeInCreditPostgresTests
 
     private static async Task<JsonElement> OptionsAsync(HttpClient client, Guid paymentId) =>
         Assert.Single((await client.GetFromJsonAsync<JsonElement>($"/api/payments/{paymentId}/trade-in-options")).EnumerateArray());
+
+    private static async Task<IReadOnlyList<Dictionary<string, string>>> ContraRowsAsync(HttpClient client)
+    {
+        using var response = await client.GetAsync("/api/payments/export-autocount");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", response.Content.Headers.ContentType?.MediaType);
+        using var archive = new ZipArchive(new MemoryStream(await response.Content.ReadAsByteArrayAsync()));
+        return AutoCountExportTests.Rows(archive, "TradeInContra");
+    }
 
     private static (PaymentRecord Payment, FinanceInvoice Invoice) CreateReceivable(Vehicle vehicle, Customer buyer, decimal amount)
     {
