@@ -1,0 +1,16 @@
+name: Feature request
+description: Suggest an improvement to YS Heng.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Who is affected and what are they trying to do?
+      description: Describe the workflow using examples safe to share publicly.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What outcome would help?
+    validations:
+      required: true

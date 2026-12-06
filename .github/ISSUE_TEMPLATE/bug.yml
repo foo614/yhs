@@ -1,0 +1,19 @@
+name: Bug report
+description: Report unexpected behavior in YS Heng.
+body:
+  - type: markdown
+    attributes:
+      value: Use synthetic examples for this public report. Keep credentials and customer, staff, and financial records private.
+  - type: input
+    id: environment
+    attributes:
+      label: Affected page or component and environment
+      placeholder: Public catalogue, mobile browser, version if known
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Steps, actual behavior, and expected behavior
+    validations:
+      required: true
