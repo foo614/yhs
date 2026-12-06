@@ -128,7 +128,8 @@ public sealed record BackOfficeVehicleResponse(
     Guid? DealerTrailerFeeDocumentId = null,
     Guid? DealerParkingFeeDocumentId = null,
     Guid? DealerLateChargeDocumentId = null,
-    Guid? DealerDiscountDocumentId = null);
+    Guid? DealerDiscountDocumentId = null,
+    string? SaleKind = null);
 
 public static class BackOfficeVehicleResponses
 {
@@ -174,10 +175,12 @@ public static class BackOfficeVehicleResponses
             canViewPrivateFields ? vehicle.DealerTrailerFeeDocumentId : null,
             canViewPrivateFields ? vehicle.DealerParkingFeeDocumentId : null,
             canViewPrivateFields ? vehicle.DealerLateChargeDocumentId : null,
-            canViewPrivateFields ? vehicle.DealerDiscountDocumentId : null);
+            canViewPrivateFields ? vehicle.DealerDiscountDocumentId : null,
+            vehicle.CustomerId.HasValue && vehicle.SaleKindCustomerId == vehicle.CustomerId ? vehicle.SaleKind : null);
 }
 public sealed record RepairApprovalRequest(string? Notes, decimal? ExpectedCost = null);
-public sealed record BackOfficeVehicleLookupResponse(Guid Id, string PlateNumber, string Make, string Model, int Year, StockOwner StockOwner, VehicleStatus Status, Guid? CustomerId, decimal SellingPrice, decimal AdditionalCharges, string? SalesAgentUserId);
+public sealed record CashSaleRequest(Guid CustomerId);
+public sealed record BackOfficeVehicleLookupResponse(Guid Id, string PlateNumber, string Make, string Model, int Year, StockOwner StockOwner, VehicleStatus Status, Guid? CustomerId, decimal SellingPrice, decimal AdditionalCharges, string? SalesAgentUserId, string? SaleKind = null, bool? DeliveryEligible = null);
 public sealed record SettlementDraftResponse(Guid VehicleId, Guid? OwnerId, decimal PurchasePrice);
 public sealed record VehicleIntakeSettlementRequest(decimal BankDebtAmount, decimal? ExpectedPurchasePrice = null, DateOnly? Deadline = null, string? BankName = null, string? BankAccountNumber = null, bool HasDebt = true);
 public sealed record SettlementCreateRequest(Guid VehicleId, decimal BankDebtAmount, decimal? ExpectedPurchasePrice = null, DateOnly? Deadline = null);
@@ -796,7 +799,8 @@ public static class BackOfficeVehicleLookup
             vehicle.CustomerId,
             vehicle.SellingPrice,
             canViewPrivateFields ? vehicle.AdditionalCharges : 0m,
-            vehicle.SalesAgentUserId);
+            vehicle.SalesAgentUserId,
+            vehicle.CustomerId.HasValue && vehicle.SaleKindCustomerId == vehicle.CustomerId ? vehicle.SaleKind : null);
 }
 
 public static class FinanceSettlementDraft
@@ -4120,15 +4124,34 @@ public static class LoanDeliveryEligibilityRules
 {
     public static ValidationResult ValidateForCreate(Vehicle vehicle, IEnumerable<LoanApplication> loans)
     {
-        var matching = loans.Where(loan => loan.VehicleId == vehicle.Id && vehicle.CustomerId.HasValue && loan.CustomerId == vehicle.CustomerId).ToList();
-        if (matching.Count == 0 || matching.Any(loan => loan.Status == LoanStatus.Done)) return new ValidationResult([]);
-        if (matching.Any(loan => loan.Status is LoanStatus.Pending or LoanStatus.Submitted or LoanStatus.Approved))
-        {
-            return new ValidationResult([new ValidationError(
-                "delivery_loan_not_done",
-                "A financed buyer must have a completed loan before delivery can be created.")]);
-        }
-        return new ValidationResult([]);
+        var active = loans.Where(loan => loan.VehicleId == vehicle.Id && loan.Status is LoanStatus.Draft or LoanStatus.Pending or LoanStatus.Submitted or LoanStatus.Approved or LoanStatus.Done).ToList();
+        if (vehicle.CustomerId.HasValue && active.Count == 1 && active[0].CustomerId == vehicle.CustomerId && active[0].Status == LoanStatus.Done && !(vehicle.SaleKind == "Cash" && vehicle.SaleKindCustomerId == vehicle.CustomerId)) return new ValidationResult([]);
+        if (vehicle.CustomerId.HasValue && active.Count == 0 && vehicle.SaleKind == "Cash" && vehicle.SaleKindCustomerId == vehicle.CustomerId) return new ValidationResult([]);
+        return new ValidationResult([new ValidationError("delivery_sale_not_ready", "Complete the buyer's loan or register the confirmed buyer's cash sale before creating delivery.")]);
+    }
+}
+
+public static class SaleIdentificationRules
+{
+    public static (string? Kind, ValidationResult Validation) Identify(Vehicle vehicle, Guid customerId, IEnumerable<LoanApplication> loans, bool requireKnown)
+    {
+        var active = loans.Where(loan => loan.VehicleId == vehicle.Id && loan.Status is LoanStatus.Draft or LoanStatus.Pending or LoanStatus.Submitted or LoanStatus.Approved or LoanStatus.Done).ToList();
+        var cash = vehicle.SaleKind == "Cash" && vehicle.SaleKindCustomerId == customerId;
+        if (active.Count > 1 || active.Any(loan => loan.CustomerId != customerId) || (cash && active.Count > 0))
+            return (null, new ValidationResult([new ValidationError("sale_identity_ambiguous", "Resolve the existing loan or cash sale before continuing.")]));
+        if (cash) return ("Cash", new ValidationResult([]));
+        if (active.Count == 1) return ("Financed", new ValidationResult([]));
+        return requireKnown
+            ? (null, new ValidationResult([new ValidationError("sale_identity_required", "Register the confirmed buyer's cash sale or create the matching loan before preparing the invoice.")]))
+            : (null, new ValidationResult([]));
+    }
+
+    public static ValidationResult ValidateSigning(IEnumerable<LoanApplication> loans, Guid vehicleId, Guid customerId, DateOnly today)
+    {
+        var active = loans.Where(loan => loan.VehicleId == vehicleId && loan.CustomerId == customerId && loan.Status is LoanStatus.Draft or LoanStatus.Pending or LoanStatus.Submitted or LoanStatus.Approved or LoanStatus.Done).ToList();
+        return active.Count == 1 && active[0].AgreementSignedAt is { } date && date != default && date <= today
+            ? new ValidationResult([])
+            : new ValidationResult([new ValidationError("finance_loan_signature_required", "Record the agreement signing date on the matching loan before issuing the sales invoice.")]);
     }
 }
 

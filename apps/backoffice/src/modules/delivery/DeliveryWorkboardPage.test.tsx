@@ -187,7 +187,7 @@ describe("simple delivery workboard", () => {
       { id: "loan-fresh", vehicleId: "fresh", customerId: "customer-4", status: "Done" as const, louApproved: true, louDone: true }
     ];
 
-    expect(eligibleDeliveryVehicles(vehicles, deliveries, loans).map((vehicle) => vehicle.id)).toEqual(["cancelled", "fresh"]);
+    expect(eligibleDeliveryVehicles(vehicles, deliveries, loans).map((vehicle) => vehicle.id)).toEqual(["fresh"]);
   });
 
   it("excludes cars whose loan is not approved", () => {
@@ -195,6 +195,21 @@ describe("simple delivery workboard", () => {
     const loans = [{ id: "loan-pending", vehicleId: "pending", customerId: "customer-1", status: "Pending" as const, louApproved: false, louDone: false }];
 
     expect(eligibleDeliveryVehicles(vehicles, [], loans)).toEqual([]);
+  });
+
+  it("allows an explicitly registered cash buyer, but not an unclassified sale or a conflicting loan", () => {
+    const vehicle = { id: "cash", plateNumber: "AAA 1", make: "Toyota", model: "Vios", stockOwner: "YSHeng" as const, status: "Available" as const, customerId: "buyer", saleKind: "Cash" as const };
+    expect(eligibleDeliveryVehicles([vehicle], [], [])).toEqual([vehicle]);
+    expect(eligibleDeliveryVehicles([{ ...vehicle, saleKind: null }], [], [])).toEqual([]);
+    const conflicting = { id: "loan", vehicleId: "cash", customerId: "other", status: "Done" as const, louApproved: true, louDone: true };
+    expect(eligibleDeliveryVehicles([vehicle], [], [conflicting])).toEqual([]);
+  });
+
+  it("uses server eligibility when loan details are redacted for the delivery role", () => {
+    const vehicle = { id: "financed", plateNumber: "AAA 1", make: "Toyota", model: "Vios", stockOwner: "YSHeng" as const, status: "LoanProcessing" as const, customerId: "buyer", deliveryEligible: true };
+    const redactedLoan = { id: "loan", vehicleId: vehicle.id, customerId: "", status: "Done" as const, louApproved: true, louDone: true };
+    expect(eligibleDeliveryVehicles([vehicle], [], [redactedLoan])).toEqual([vehicle]);
+    expect(eligibleDeliveryVehicles([{ ...vehicle, deliveryEligible: false }], [], [redactedLoan])).toEqual([]);
   });
 
   it("opens an exact delivery deep link instead of another historical schedule for the same vehicle", () => {

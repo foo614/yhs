@@ -117,6 +117,8 @@ public static class VehicleIntake
         {
             RepairCost = null,
             HasBankDebt = null,
+            SaleKind = null,
+            SaleKindCustomerId = null,
             IntakeAt = request.Vehicle.IntakeAt ?? DateTime.UtcNow
         }));
         if (!context.User.IsInRole("BossAdmin"))

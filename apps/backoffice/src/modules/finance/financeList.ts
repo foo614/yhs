@@ -1,4 +1,5 @@
-import type { PaymentRecord, SalesBankStatus } from "../../api";
+import { singaporeTodayIsoDate } from "../../dashboard";
+import type { CollectionTransaction, PaymentRecord } from "../../api";
 export const FINANCE_LIST_PAGE_SIZE = 10;
 
 export function financeStatusLabel(status: string) {
@@ -68,8 +69,25 @@ export function financeEmptyText(totalRows: number, filteredRows: number, itemNa
       : `No ${itemName} yet.`;
 }
 
-export function settledInvoiceHidden(payment: Pick<PaymentRecord, "receivableStatus" | "balanceAmount">, bank: Pick<SalesBankStatus, "statusDate" | "status"> | undefined, today: string) {
-  if (payment.receivableStatus !== "Paid" || payment.balanceAmount !== 0 || !bank?.statusDate || (bank.status !== "Posted" && bank.status !== "Disbursed")) return false;
-  const cutoff = Date.parse(bank.statusDate + "T00:00:00Z") + 7 * 86400000;
-  return Date.parse(today + "T00:00:00Z") >= cutoff;
+type InvoiceAge = Pick<PaymentRecord, "receivableStatus" | "balanceAmount"> & {
+  collections?: readonly Pick<CollectionTransaction, "status" | "reconciledAt">[];
+};
+
+export function settledInvoiceHidden(payment: InvoiceAge, today: string) {
+  if (payment.receivableStatus !== "Paid" || payment.balanceAmount !== 0) return false;
+  const reconciled = payment.collections?.filter(row => row.status === "Reconciled");
+  if (!reconciled?.length) return false;
+  let lastReconciled = 0;
+  for (const row of reconciled) {
+    const time = Date.parse(row.reconciledAt ?? "");
+    if (!Number.isFinite(time)) return false;
+    lastReconciled = Math.max(lastReconciled, time);
+  }
+  const paidDate = singaporeTodayIsoDate(new Date(lastReconciled));
+  return Date.parse(today) >= Date.parse(paidDate) + 7 * 86400000;
+}
+
+export function canAddInvoicePayment(payment: PaymentRecord) {
+  return Boolean(payment.invoice && (payment.availableToAllocate ?? 0) > 0 &&
+    (payment.receivableStatus === "ReadyToCollect" || payment.receivableStatus === "PartiallyPaid"));
 }

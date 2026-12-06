@@ -16,7 +16,7 @@ public enum DeliveryStage { PlanDelivery, PrepareCar, ClearDocuments, Handover, 
 public enum PaymentStatus { Pending, Approved, Disbursed, Reconciled }
 public enum CollectionStatus { Pending, Reconciled, Reversed }
 public enum CollectionMethod { BookingDeposit, DownPayment, BankTransfer, BankDisbursement, Cheque, Card, TradeInCredit, Other, Cash }
-public enum BookingDepositStatus { Pending, Confirmed, Linked, Reversed }
+public enum BookingDepositStatus { Pending, Confirmed, Linked, Reversed, Cancelled }
 public enum FinancingStatus { NotApplicable, Pending, Approved, Disbursed }
 public enum ReceivableStatus { Draft, WaitingForApproval, ReadyToCollect, PartiallyPaid, Paid, AttentionNeeded }
 public enum PaymentVoucherStatus { Pending, Approved, Paid }
@@ -101,6 +101,8 @@ public sealed record Vehicle
     public decimal ContraRangePrice { get; init; }
     public string? UcdStatus { get; init; }
     public Guid? CustomerId { get; init; }
+    public string? SaleKind { get; init; }
+    public Guid? SaleKindCustomerId { get; init; }
     public Guid? OwnerId { get; init; }
     public decimal OutstationPickupAllowance { get; init; }
     public DateTime? OutstationPickupScheduledAt { get; init; }
@@ -677,6 +679,7 @@ public sealed record PaymentRecord
     public Guid Id { get; init; } = Guid.NewGuid();
     public Guid VehicleId { get; init; }
     public Guid? CustomerId { get; init; }
+    public string? SaleKind { get; init; }
     public decimal NettPrice { get; init; }
     public decimal CalculatedNettPrice { get; init; }
     public decimal NettPriceVariance { get; init; }
@@ -969,6 +972,12 @@ public sealed record BookingDeposit
     public string? ReversedBy { get; init; }
     public DateTime? ReversedAt { get; init; }
     public string? ReversalReason { get; init; }
+    public string? CancellationOutcome { get; init; }
+    public bool? CancellationAlreadyPosted { get; init; }
+    public string? CancellationReference { get; init; }
+    public string? CancellationReason { get; init; }
+    public string? CancellationRecordedBy { get; init; }
+    public DateTime? CancellationRecordedAt { get; init; }
 }
 
 public sealed record TradeInAllocation

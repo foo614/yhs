@@ -92,6 +92,7 @@ import { filterRefurbishmentRecords, hasAtMostTwoDecimalPlaces, isReceiptTotalIn
 import { filterStaffUsers, staffCreateBlockReason, staffPasswordResetBlockReason, staffUpdateBlockReason, staffWhatsAppStatusLabel, type StaffStatusFilter } from "./staff";
 import { dashboardActionWorkload, filterDashboardActions, type DashboardActionDueFilter, dashboardActionKey, dashboardAnalyticsPeriodForPreset, dashboardDrilldownFromRouteUrl, dashboardMetricTarget, dashboardPriorityEntries, dashboardReminderTarget, filterDashboardReminders, financeRiskTarget, reminderDueLabel, reminderDueTagColor, sidebarActionBadges, singaporeTodayIsoDate, type DashboardAnalyticsRangePreset, type DashboardDrilldown, type ReminderDueFilter } from "./dashboard";
 import { FinancePage, financeTabForUrl } from "./modules/finance/FinancePage";
+import { LoanBookingDepositLink } from "./modules/finance/BookingDeposits";
 import { Customer360Page } from "./modules/customers/Customer360Page";
 import { HrAttendanceNotifications } from "./modules/hr/HrAttendanceNotifications";
 import { HrSalaryPage as HrSalaryModulePage } from "./modules/hr/HrSalaryPage";
@@ -269,6 +270,7 @@ import {
   updateSupplier,
   updateSupplierInvoice,
   updateVehicle,
+  registerCashSale,
   createLoanBuyerIntake,
   uploadHrMedicalCertificate,
   uploadVehicleDocument,
@@ -1451,6 +1453,7 @@ export default function App() {
               paymentVouchers={paymentVouchers}
               canApproveVehicles={canApproveVehicles(currentRoles)}
               canPrepareSettlement={currentRoles.includes("BossAdmin")}
+              canLinkBookingDeposit={(vehicle) => currentRoles.includes("BossAdmin") || (currentRoles.includes("Sales") && vehicle.salesAgentUserId === currentUser?.id)}
               dashboardFocus={dashboardDrilldown.vehicleFocus}
               dashboardAnalyticsPeriod={dashboardDrilldown.analyticsPeriod}
               onClearDashboardFocus={() => navigateTo("/vehicles")}
@@ -1481,6 +1484,7 @@ export default function App() {
                 }
               }}
               onUpdate={(vehicle) => runUpdate(() => updateVehicle(vehicle), (record) => setVehicles((items) => replaceById(items, record)), "Vehicle updated")}
+              onRegisterCashSale={(vehicle) => runUpdate(() => registerCashSale(vehicle.id, vehicle.customerId!), (record) => setVehicles((items) => replaceById(items, record)), "Cash sale registered")}
               onStartLoan={handleStartVehicleLoan}
               onOpenCustomer={(customerId) => navigateTo(`/customer-360?customerId=${customerId}`)}
               onCreateCustomer={(customer) => runCreate(() => createCustomer(customer), (record) => setCustomers((items) => [record, ...items]), "Customer created")}
@@ -4461,7 +4465,7 @@ export function LoanPage({
         <Button onClick={onBackToList}>Back to Loan List</Button>
         {documentChecksError && <DocumentLoadFailureNotice message="Loan document checks could not be loaded" description={documentChecksError} onRetry={() => setDocumentReloadKey((value) => value + 1)} />}
         {documentChecksLoading && <Typography.Text type="secondary">Checking loan documents…</Typography.Text>}
-        <ProCard title={`Loan Details / 贷款详情 - ${plateFor(vehicles, selectedLoan.vehicleId)}`}>
+        <ProCard title={`Loan Details / 贷款详情 - ${plateFor(vehicles, selectedLoan.vehicleId)}`} extra={<LoanBookingDepositLink loanId={selectedLoan.id} />}>
           <Descriptions size="small" layout="vertical" column={{ xs: 1, sm: 2, xl: 3 }}>
             <Descriptions.Item label="Car Plate / 车牌">{plateFor(vehicles, selectedLoan.vehicleId)}</Descriptions.Item>
             <Descriptions.Item label="Customer / 客户">{contactFor(customers, selectedLoan.customerId)}</Descriptions.Item>

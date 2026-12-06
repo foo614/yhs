@@ -56,12 +56,13 @@ describe("finance list helpers", () => {
   });
 });
 
-it("limits the default aging rule to completed bank statuses", () => {
-  const paid = { receivableStatus: "Paid", balanceAmount: 0 } as const;
-  const posted = { status: "Posted", statusDate: "2026-12-01" } as const;
-  expect(settledInvoiceHidden(paid, posted, "2026-12-07")).toBe(false);
-  expect(settledInvoiceHidden(paid, posted, "2026-12-08")).toBe(true);
-  expect(settledInvoiceHidden(paid, { ...posted, status: "Pending" }, "2026-12-08")).toBe(false);
-  expect(settledInvoiceHidden(paid, { ...posted, status: null }, "2026-12-08")).toBe(false);
-  expect(settledInvoiceHidden({ ...paid, balanceAmount: 50 }, posted, "2026-12-08")).toBe(false);
+it("archives fully collected invoices seven Malaysia calendar days after their last effective reconciliation", () => {
+  const earlier = { status: "Reconciled", reconciledAt: "2026-12-01T01:00:00Z" } as const;
+  const final = { status: "Reconciled", reconciledAt: "2026-12-04T16:30:00Z" } as const;
+  const reversed = { status: "Reversed", reconciledAt: "2026-12-20T10:00:00Z" } as const;
+  const paid = { receivableStatus: "Paid", balanceAmount: 0, collections: [final, earlier, reversed] } as const;
+  expect(settledInvoiceHidden(paid, "2026-12-11")).toBe(false);
+  expect(settledInvoiceHidden(paid, "2026-12-12")).toBe(true);
+  expect(settledInvoiceHidden({ ...paid, balanceAmount: 100 }, "2026-12-12")).toBe(false);
+  expect(settledInvoiceHidden({ ...paid, collections: [{ status: "Reconciled" }] }, "2026-12-12")).toBe(false);
 });

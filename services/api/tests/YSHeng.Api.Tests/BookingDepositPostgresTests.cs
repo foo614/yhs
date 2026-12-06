@@ -43,17 +43,22 @@ public sealed class BookingDepositPostgresTests
         using var sales = factory.CreateClient();
         using var otherSales = factory.CreateClient();
         using var finance = factory.CreateClient();
+        using var loanHandler = factory.CreateClient();
+        using var otherLoan = factory.CreateClient();
         await LoginAsync(boss, BossEmail);
         await AddUserAsync(boss, sales, SalesEmail, "Sales");
         await AddUserAsync(boss, otherSales, "booking-other-sales@example.test", "Sales");
         await AddUserAsync(boss, finance, "booking-finance@example.test", "Finance");
+        await AddUserAsync(boss, loanHandler, "booking-loan@example.test", "Loan");
+        await AddUserAsync(boss, otherLoan, "booking-other-loan@example.test", "Loan");
 
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var salesId = await db.Users.Where(user => user.Email == SalesEmail).Select(user => user.Id).SingleAsync();
+        var loanUserId = await db.Users.Where(user => user.Email == "booking-loan@example.test").Select(user => user.Id).SingleAsync();
         var buyer = new Customer { Name = "Synthetic Booking Buyer", Phone = "0197776543" };
         var vehicle = new Vehicle { PlateNumber = "BK1101", CustomerId = buyer.Id, SalesAgentUserId = salesId, SellingPrice = 10_000m, BossConfirmed = true };
-        var loan = new LoanApplication { VehicleId = vehicle.Id, CustomerId = buyer.Id, Status = LoanStatus.Approved };
+        var loan = new LoanApplication { VehicleId = vehicle.Id, CustomerId = buyer.Id, Status = LoanStatus.Approved, TakenByUserId = loanUserId };
         db.AddRange(buyer, vehicle, loan, new DocumentBlob
         {
             VehicleId = vehicle.Id, CustomerId = buyer.Id, OwnershipType = DocumentOwnershipType.Seller, Category = FileCategory.IdentityCard
@@ -131,17 +136,17 @@ public sealed class BookingDepositPostgresTests
         var sale = new FinanceSaleRequest(vehicle.Id, 10_000m, 0m, 0m, 0m, null, null, salesId);
         using var unsignedSale = await finance.PostAsJsonAsync("/api/payments/finance-sale", sale);
         Assert.Equal(HttpStatusCode.BadRequest, unsignedSale.StatusCode);
-        Assert.Contains("booking_loan_signature_required", await unsignedSale.Content.ReadAsStringAsync());
+        Assert.Contains("finance_loan_signature_required", await unsignedSale.Content.ReadAsStringAsync());
         db.Entry(loan).Property(item => item.AgreementSignedAt).CurrentValue = today.AddDays(1);
         await db.SaveChangesAsync();
         using var futureSale = await finance.PostAsJsonAsync("/api/payments/finance-sale", sale);
-        Assert.Contains("booking_loan_signature_required", await futureSale.Content.ReadAsStringAsync());
+        Assert.Contains("finance_loan_signature_required", await futureSale.Content.ReadAsStringAsync());
         db.Entry(loan).Property(item => item.AgreementSignedAt).CurrentValue = today;
         var extraLoan = loan with { Id = Guid.NewGuid(), AgreementSignedAt = today };
         db.Add(extraLoan);
         await db.SaveChangesAsync();
         using var ambiguousSale = await finance.PostAsJsonAsync("/api/payments/finance-sale", sale);
-        Assert.Contains("booking_loan_ambiguous", await ambiguousSale.Content.ReadAsStringAsync());
+        Assert.Contains("sale_identity_ambiguous", await ambiguousSale.Content.ReadAsStringAsync());
         db.Entry(extraLoan).Property(item => item.Status).CurrentValue = LoanStatus.Rejected;
         await db.SaveChangesAsync();
         using var saleCreated = await finance.PostAsJsonAsync("/api/payments/finance-sale", sale);
@@ -154,14 +159,28 @@ public sealed class BookingDepositPostgresTests
         Assert.Equal(HttpStatusCode.Conflict, tooMuch.StatusCode);
         using var wrongBook = await finance.PostAsJsonAsync(bankUrl + "/link", new { paymentRecordId = paymentId, accountingBook = "YSHengAutomotive" });
         Assert.Equal(HttpStatusCode.Conflict, wrongBook.StatusCode);
+        var scopedUrl = $"/api/loan-booking-deposits/{loan.Id}";
+        using var deniedSales = await otherSales.GetAsync(scopedUrl);
+        Assert.Equal(HttpStatusCode.NotFound, deniedSales.StatusCode);
+        using var deniedLoan = await otherLoan.GetAsync(scopedUrl);
+        Assert.Equal(HttpStatusCode.NotFound, deniedLoan.StatusCode);
+        using var deniedFinance = await finance.GetAsync(scopedUrl);
+        Assert.Equal(HttpStatusCode.Forbidden, deniedFinance.StatusCode);
+        var options = await loanHandler.GetFromJsonAsync<JsonElement>(scopedUrl);
+        Assert.Equal(2, options.GetProperty("deposits").GetArrayLength());
+        Assert.Contains(options.GetProperty("invoices").EnumerateArray(), invoice => invoice.GetProperty("paymentRecordId").GetGuid() == paymentId);
         var link = new { paymentRecordId = paymentId, accountingBook = "YSHengAuto" };
+        using var deniedLink = await otherSales.PostAsJsonAsync($"{scopedUrl}/{bankId}/link", link);
+        Assert.Equal(HttpStatusCode.NotFound, deniedLink.StatusCode);
+        using var assignedLink = await loanHandler.PostAsJsonAsync($"{scopedUrl}/{bankId}/link", link);
+        Assert.Equal(bankReceiptId, (await ReadAsync(assignedLink, HttpStatusCode.OK)).GetProperty("officialReceiptId").GetGuid());
         var concurrentLinks = await Task.WhenAll(finance.PostAsJsonAsync(bankUrl + "/link", link), finance.PostAsJsonAsync(bankUrl + "/link", link));
         foreach (var response in concurrentLinks)
         {
             using (response)
                 Assert.Equal(bankReceiptId, (await ReadAsync(response, HttpStatusCode.OK)).GetProperty("officialReceiptId").GetGuid());
         }
-        using var cashLinked = await finance.PostAsJsonAsync(cashUrl + "/link", link);
+        using var cashLinked = await sales.PostAsJsonAsync($"{scopedUrl}/{cashId}/link", link);
         Assert.Equal(cashReceiptId, (await ReadAsync(cashLinked, HttpStatusCode.OK)).GetProperty("officialReceiptId").GetGuid());
         Assert.Equal(originalBankReceipt, await ReadReceiptAsync(sales, bankUrl, bank.GetProperty("officialReceiptNumber").GetString()!, "Bank transfer"));
         Assert.Equal(originalCashReceipt, await ReadReceiptAsync(sales, cashUrl, acceptedCash.GetProperty("officialReceiptNumber").GetString()!, "Cash"));
@@ -193,6 +212,60 @@ public sealed class BookingDepositPostgresTests
         Assert.Equal(9_750m, FinanceV2Rules.Balance(payment, posted));
         Assert.Equal(2, await db.OfficialReceipts.CountAsync(item => item.PaymentRecordId == paymentId));
         Assert.Equal(1, await db.AuditLogs.CountAsync(item => item.EntityId == bankId && item.Action == "bookingDeposit.reversed"));
+
+        var cancel = new { outcome = "Refunded", alreadyPosted = true, reference = "QA-REFUND-1", reason = "Customer cancelled" };
+        using var missingAccountingStatus = await boss.PostAsJsonAsync(cashUrl + "/cancel", new { outcome = "Refunded", reference = "QA-REFUND-1", reason = "Customer cancelled" });
+        Assert.Equal(HttpStatusCode.BadRequest, missingAccountingStatus.StatusCode);
+        using var unauthorisedCancel = await sales.PostAsJsonAsync(cashUrl + "/cancel", cancel);
+        Assert.Equal(HttpStatusCode.Forbidden, unauthorisedCancel.StatusCode);
+        using var cancelled = await boss.PostAsJsonAsync(cashUrl + "/cancel", cancel);
+        var cancellation = await ReadAsync(cancelled, HttpStatusCode.OK);
+        Assert.Equal("Cancelled", cancellation.GetProperty("status").GetString());
+        Assert.False(cancellation.GetProperty("officialReceiptVoided").GetBoolean());
+        Assert.Equal("Refunded", cancellation.GetProperty("cancellationOutcome").GetString());
+        using var cancelRetry = await boss.PostAsJsonAsync(cashUrl + "/cancel", cancel);
+        Assert.Equal(HttpStatusCode.OK, cancelRetry.StatusCode);
+        using var conflictingCancel = await boss.PostAsJsonAsync(cashUrl + "/cancel", new { outcome = "Forfeited", alreadyPosted = true, reference = "QA-REFUND-1", reason = "Customer cancelled" });
+        Assert.Equal(HttpStatusCode.Conflict, conflictingCancel.StatusCode);
+        using var cancellationReceipt = await sales.GetAsync(cashUrl + "/receipt/content");
+        Assert.Equal(HttpStatusCode.OK, cancellationReceipt.StatusCode);
+        using var cannotVoidCancellation = await boss.PostAsJsonAsync(cashUrl + "/reverse", reversal);
+        Assert.Equal(HttpStatusCode.Conflict, cannotVoidCancellation.StatusCode);
+        var afterCancellation = await db.CollectionTransactions.AsNoTracking().Where(item => item.PaymentRecordId == paymentId).ToListAsync();
+        Assert.Equal(0m, FinanceV2Rules.CollectedAmount(afterCancellation));
+        Assert.False((await db.OfficialReceipts.AsNoTracking().SingleAsync(item => item.Id == cashReceiptId)).IsVoided);
+        Assert.Equal(1, await db.AuditLogs.CountAsync(item => item.EntityId == cashId && item.Action == "bookingDeposit.cancellationRecorded"));
+
+        // A separate registered cash sale has no LoanApplication and is reachable only by its assigned broker.
+        var cashVehicle = vehicle with { Id = Guid.NewGuid(), PlateNumber = "CASH1102", SaleKind = "Cash", SaleKindCustomerId = buyer.Id };
+        var cashPayment = payment with { Id = Guid.NewGuid(), VehicleId = cashVehicle.Id, SaleKind = "Cash", NettPrice = 500m, CalculatedNettPrice = 500m, NettPriceVariance = 0m };
+        var originalInvoice = await db.FinanceInvoices.AsNoTracking().SingleAsync(item => item.PaymentRecordId == paymentId);
+        var cashInvoice = originalInvoice with { Id = Guid.NewGuid(), VehicleId = cashVehicle.Id, PaymentRecordId = cashPayment.Id, VehiclePlateNumber = cashVehicle.PlateNumber, InvoiceNumber = "QA-CASH-1102", Amount = 500m };
+        var originalDeposit = await db.BookingDeposits.AsNoTracking().SingleAsync(item => item.Id == bankId);
+        var standaloneDeposit = originalDeposit with { Id = Guid.NewGuid(), VehicleId = cashVehicle.Id, PlateNumber = cashVehicle.PlateNumber, Status = BookingDepositStatus.Confirmed, IdempotencyKey = Guid.NewGuid(), NormalizedReference = "QA-CASH-BOOKING-1102", Reference = "QA-CASH-BOOKING-1102", PaymentRecordId = null, FinanceInvoiceId = null, LinkedAt = null, LinkedBy = null, ReversedAt = null, ReversedBy = null, ReversalReason = null };
+        var standaloneReceipt = new OfficialReceipt { BookingDepositId = standaloneDeposit.Id, ReceiptNumber = "QA-CASH-RCPT-1102", Amount = standaloneDeposit.Amount, CreatedBy = salesId, Content = originalBankReceipt };
+        db.AddRange(cashVehicle, cashPayment, cashInvoice, standaloneDeposit, standaloneReceipt);
+        await db.SaveChangesAsync();
+        Assert.False(await db.LoanApplications.AnyAsync(item => item.VehicleId == cashVehicle.Id));
+        var cashScope = $"/api/vehicle-booking-deposits/{cashVehicle.Id}";
+        using var otherCashOptions = await otherSales.GetAsync(cashScope);
+        Assert.Equal(HttpStatusCode.NotFound, otherCashOptions.StatusCode);
+        using var otherCashLink = await otherSales.PostAsJsonAsync($"{cashScope}/{standaloneDeposit.Id}/link", new { paymentRecordId = cashPayment.Id, accountingBook = "YSHengAuto" });
+        Assert.Equal(HttpStatusCode.NotFound, otherCashLink.StatusCode);
+        var cashOptions = await sales.GetFromJsonAsync<JsonElement>(cashScope);
+        Assert.Single(cashOptions.GetProperty("deposits").EnumerateArray());
+        Assert.Single(cashOptions.GetProperty("invoices").EnumerateArray());
+        using var cashSaleLinked = await sales.PostAsJsonAsync($"{cashScope}/{standaloneDeposit.Id}/link", new { paymentRecordId = cashPayment.Id, accountingBook = "YSHengAuto" });
+        Assert.Equal(HttpStatusCode.OK, cashSaleLinked.StatusCode);
+        Assert.Equal(standaloneReceipt.Id, (await ReadAsync(cashSaleLinked, HttpStatusCode.OK)).GetProperty("officialReceiptId").GetGuid());
+        var cashCollections = await db.CollectionTransactions.AsNoTracking().Where(item => item.PaymentRecordId == cashPayment.Id).ToListAsync();
+        Assert.Equal(0m, FinanceV2Rules.Balance(cashPayment, cashCollections));
+        using var cashSaleCancelled = await boss.PostAsJsonAsync($"/api/booking-deposits/{standaloneDeposit.Id}/cancel", new { outcome = "Forfeited", alreadyPosted = false, reference = "QA-FORFEIT-1", reason = "Cancelled cash sale" });
+        Assert.Equal(HttpStatusCode.OK, cashSaleCancelled.StatusCode);
+        cashCollections = await db.CollectionTransactions.AsNoTracking().Where(item => item.PaymentRecordId == cashPayment.Id).ToListAsync();
+        Assert.Equal(500m, FinanceV2Rules.Balance(cashPayment, cashCollections));
+        var originalCollections = await db.CollectionTransactions.AsNoTracking().Where(item => item.PaymentRecordId == paymentId).ToListAsync();
+        Assert.Equal(0m, FinanceV2Rules.CollectedAmount(originalCollections));
     }
 
     private static async Task<HttpResponseMessage> RecordAsync(HttpClient client, Vehicle vehicle, Customer buyer, string method,

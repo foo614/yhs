@@ -1,6 +1,6 @@
 import { BookingDeposits } from "./BookingDeposits";
 import { getSalesBankStatuses, type SalesBankStatus } from "../../api";
-import { settledInvoiceHidden } from "./financeList";
+import { canAddInvoicePayment, settledInvoiceHidden } from "./financeList";
 import { BankInvoices } from "./BankInvoices";
 import { FieldHelp, fieldTooltip } from "../shared/FieldHelp";
 import { BusinessDialog } from "../shared/BusinessDialog";
@@ -1249,16 +1249,13 @@ export function FinancePage({
   };
 
   const v2PrimaryAction = (payment: PaymentRecord) => {
-    const available = payment.availableToAllocate ?? payment.balanceAmount ?? payment.nettPrice;
     if (payment.receivableStatus === "WaitingForApproval") {
       return canApproveFinanceAdjustment(payment, currentUser)
         ? <Button size="small" type="primary" loading={v2MutationKey === `approve-${payment.id}`} disabled={Boolean(paymentLoadError || paymentRefreshing)} onClick={() => approveAndIssueInvoice(payment)}>Approve & issue</Button>
         : null;
     }
     if (!payment.invoice) return <Button size="small" type="primary" loading={v2MutationKey === `invoice-${payment.id}`} disabled={Boolean(paymentLoadError || paymentRefreshing)} onClick={() => void runV2Mutation(`invoice-${payment.id}`, () => onIssueInvoice(payment.id)).catch(() => undefined)}>Issue invoice</Button>;
-    if (payment.collections?.some((collection) => collection.status === "Pending")) return null;
-    if (payment.receivableStatus === "Paid") return null;
-    if (available > 0 && payment.receivableStatus !== "AttentionNeeded") return <Button size="small" type="primary" disabled={Boolean(paymentLoadError || paymentRefreshing)} onClick={() => openAddPayment(payment)}>Add payment</Button>;
+    if (canAddInvoicePayment(payment)) return <Button size="small" type="primary" disabled={Boolean(paymentLoadError || paymentRefreshing)} onClick={() => openAddPayment(payment)}>Add payment</Button>;
     return null;
   };
 
@@ -1498,6 +1495,7 @@ export function FinancePage({
   );
 
   function bankInfo(payment: PaymentRecord) {
+    if (payment.saleKind === "Cash") return <Typography.Text>Cash sale / 现金成交</Typography.Text>;
     if (bankStatusLoading) return <Typography.Text type="secondary">Loading / 正在读取</Typography.Text>;
     if (bankStatusError) return <Typography.Text type="secondary">Unavailable / 暂时无法读取</Typography.Text>;
     const bank = bankStatuses.get(payment.id);
@@ -1529,7 +1527,7 @@ export function FinancePage({
     },
     {
       title: "Balance Due / 未收",
-      render: (_, row) => isFinanceV2(row) ? formatMoney(row.balanceAmount ?? row.nettPrice) : (
+      render: (_, row) => isFinanceV2(row) ? <Space direction="vertical" size={0}>{formatMoney(row.balanceAmount ?? row.nettPrice)}<CollectionAvailability payment={row} /></Space> : (
         <Space direction="vertical" size={0}>
           <Typography.Text>{row.receiptNumber || "No customer receipt"}</Typography.Text>
           <Typography.Text type="secondary">{row.invoiceNumber || "No sales invoice"}</Typography.Text>
@@ -1656,7 +1654,7 @@ export function FinancePage({
   const outstandingLegacyCount = legacyPayments.filter(payment => payment.status !== "Reconciled").length;
   const salesInvoicePayments = newestRecordsFirst(visibleSalesInvoicePayments(payments), record => record.createdAt);
   const recallSettled = Boolean(financeKeyword.trim() || String(financeFieldFilters.plate ?? "").trim() || financeStatus || dashboardFocus.vehicleId);
-  const visibleSales = recallSettled ? salesInvoicePayments : salesInvoicePayments.filter(payment => !settledInvoiceHidden(payment, bankStatuses.get(payment.id), dashboardToday));
+  const visibleSales = recallSettled ? salesInvoicePayments : salesInvoicePayments.filter(payment => !settledInvoiceHidden(payment, dashboardToday));
   const filteredPayments = filterFinanceRowsByFields(filterFinanceRows(visibleSales, financeKeyword, financeStatus, (payment) => [
     plateFor(vehicles, payment.vehicleId)
   ], (payment) => isFinanceV2(payment)
@@ -2139,6 +2137,7 @@ export function FinancePage({
                     <div><small>Bank &amp; loan / 银行与贷款</small>{bankInfo(payment)}</div>
                     <span><small>Collected / 已收</small><strong>{formatMoney(payment.collectedAmount ?? 0)}</strong></span>
                     <span><small>Balance Due / 未收</small><strong>{formatMoney(payment.balanceAmount ?? payment.nettPrice)}</strong></span>
+                    <CollectionAvailability payment={payment} />
                   </div>
                   <div className="mobileRecordFooter">
                     {renderV2Actions(payment)}
@@ -2381,7 +2380,7 @@ export function FinancePage({
             </Descriptions>
           </ProCard>}
           {selectedV2DetailsPayment.invoice && <Space direction="vertical" size={6}><Typography.Text type="secondary">{selectedV2DetailsPayment.invoice.invoiceNumber}</Typography.Text>{renderInvoiceActions(selectedV2DetailsPayment)}</Space>}
-          {selectedV2DetailsPayment.receivableStatus !== "Paid" && (selectedV2DetailsPayment.availableToAllocate ?? 0) > 0 && <Button block type="primary" disabled={Boolean(paymentLoadError || paymentRefreshing)} onClick={() => { setV2DetailsPaymentId(undefined); openAddPayment(selectedV2DetailsPayment); }}>Add payment</Button>}
+          {canAddInvoicePayment(selectedV2DetailsPayment) && <Button block type="primary" disabled={Boolean(paymentLoadError || paymentRefreshing)} onClick={() => { setV2DetailsPaymentId(undefined); openAddPayment(selectedV2DetailsPayment); }}>Add payment</Button>}
           {collectionHistory(selectedV2DetailsPayment)}
         </Space>}
       </BusinessDialog>
@@ -3250,6 +3249,16 @@ function VoucherSellerField({ disabled = false, allowClear = true, required = fa
   );
 }
 
+function CollectionAvailability({ payment }: { payment: PaymentRecord }) {
+  const pending = (payment.collections ?? []).reduce((total, row) => row.status === "Pending" ? total + row.amount : total, 0);
+  if (!pending && !payment.unlinkedDepositAmount) return null;
+  return <Space direction="vertical" size={0}>
+    {pending > 0 && <Typography.Text type="secondary">Pending reconciliation / 待核销 {formatMoney(pending)}</Typography.Text>}
+    {!!payment.unlinkedDepositAmount && <Typography.Text type="secondary">Reserved deposit / 未关联订金 {formatMoney(payment.unlinkedDepositAmount)}</Typography.Text>}
+    <Typography.Text>Available to collect / 可再收 {formatMoney(payment.availableToAllocate ?? 0)}</Typography.Text>
+  </Space>;
+}
+
 export function FinanceV2BalanceSummary({ payment, vehicles, customers }: { payment: PaymentRecord; vehicles: VehicleLookup[]; customers: Customer[] }) {
   return (
     <section className="financeV2BalanceSummary">
@@ -3265,6 +3274,7 @@ export function FinanceV2BalanceSummary({ payment, vehicles, customers }: { paym
         <span><small>Collected</small><strong>{formatMoney(payment.collectedAmount ?? 0)}</strong></span>
         <span><small>Balance due</small><strong>{formatMoney(payment.balanceAmount ?? payment.nettPrice)}</strong></span>
       </div>
+      <CollectionAvailability payment={payment} />
     </section>
   );
 }

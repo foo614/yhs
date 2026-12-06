@@ -2897,9 +2897,29 @@ public sealed class BusinessRulesTests
         var pending = new LoanApplication { VehicleId = vehicle.Id, CustomerId = customerId, Status = LoanStatus.Pending };
 
         Assert.Contains(LoanDeliveryEligibilityRules.ValidateForCreate(vehicle, [pending]).Errors,
-            error => error.Code == "delivery_loan_not_done");
+            error => error.Code == "delivery_sale_not_ready");
         Assert.True(LoanDeliveryEligibilityRules.ValidateForCreate(vehicle, [pending with { Status = LoanStatus.Done }]).IsValid);
-        Assert.True(LoanDeliveryEligibilityRules.ValidateForCreate(vehicle, []).IsValid);
+        Assert.False(LoanDeliveryEligibilityRules.ValidateForCreate(vehicle, []).IsValid);
+        Assert.True(LoanDeliveryEligibilityRules.ValidateForCreate(vehicle with { SaleKind = "Cash", SaleKindCustomerId = customerId }, []).IsValid);
+        Assert.False(LoanDeliveryEligibilityRules.ValidateForCreate(vehicle with { SaleKind = "Cash", SaleKindCustomerId = Guid.NewGuid() }, []).IsValid);
+        Assert.False(LoanDeliveryEligibilityRules.ValidateForCreate(vehicle, [pending with { Status = LoanStatus.Done }, pending]).IsValid);
+    }
+
+    [Fact]
+    public void Sale_identification_and_signing_require_the_confirmed_buyer_and_current_loan()
+    {
+        var buyer = Guid.NewGuid();
+        var vehicle = VehicleSeed.Available(publicVisible: false) with { CustomerId = buyer };
+        var today = new DateOnly(2026, 12, 7);
+        var loan = new LoanApplication { VehicleId = vehicle.Id, CustomerId = buyer, Status = LoanStatus.Submitted };
+        Assert.False(SaleIdentificationRules.Identify(vehicle, buyer, [], true).Validation.IsValid);
+        Assert.Equal("Cash", SaleIdentificationRules.Identify(vehicle with { SaleKind = "Cash", SaleKindCustomerId = buyer }, buyer, [], true).Kind);
+        Assert.False(SaleIdentificationRules.Identify(vehicle with { SaleKind = "Cash", SaleKindCustomerId = buyer }, buyer, [loan], true).Validation.IsValid);
+        Assert.False(SaleIdentificationRules.Identify(vehicle, buyer, [loan with { CustomerId = Guid.NewGuid() }], true).Validation.IsValid);
+        Assert.Equal("Financed", SaleIdentificationRules.Identify(vehicle, buyer, [loan], true).Kind);
+        Assert.False(SaleIdentificationRules.ValidateSigning([loan], vehicle.Id, buyer, today).IsValid);
+        Assert.False(SaleIdentificationRules.ValidateSigning([loan with { AgreementSignedAt = today.AddDays(1) }], vehicle.Id, buyer, today).IsValid);
+        Assert.True(SaleIdentificationRules.ValidateSigning([loan with { AgreementSignedAt = today }], vehicle.Id, buyer, today).IsValid);
     }
 
     [Fact]
