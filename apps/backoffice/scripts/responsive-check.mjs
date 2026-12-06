@@ -1843,7 +1843,8 @@ try {
         page.on("request", requestListener);
         await page.reload({ waitUntil: "domcontentloaded" });
         await expect(page.getByRole("heading", { name: "Settings / 系统设置" })).toBeVisible();
-        await expect(page.getByText("2026-09-16 · Hari Malaysia", { exact: true })).toBeVisible();
+        await expect(page.getByRole("heading", { name: /^2026-09-16 · Hari Malaysia$/i })).toBeVisible();
+        await expect(page.getByText(/Synthetic source note/i)).toBeVisible();
         await expect(page.getByRole("button", { name: /Add supplemental holiday|Edit \/ 编辑/ })).toHaveCount(0);
         await expect(page.getByText(/Automatic source sync|Staff Users \/ 员工账号/)).toHaveCount(0);
         await inspect("hr-settings-holiday-calendar", width);
