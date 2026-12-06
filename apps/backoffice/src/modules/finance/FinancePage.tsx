@@ -550,6 +550,9 @@ export function FinancePage({
   const [financeEditorOpen, setFinanceEditorOpen] = useState<"payment" | "settlement" | "dailySpend" | "brokerCommission" | "brokerCommissionClaim" | "debtRecovery" | "paymentVoucher" | null>(null);
   const [financeCreateOpen, setFinanceCreateOpen] = useState<"payment" | "settlement" | "dailySpend" | "debtRecovery" | "paymentVoucher" | null>(null);
   const [financeTab, setFinanceTab] = useState(() => financeTabFromLocation(canManageFinance));
+  useEffect(() => {
+    if (financeTab === "payments" && canManageFinance) void onRetryPayments();
+  }, [financeTab, canManageFinance, onRetryPayments]);
   const [collectionAgeingSearch, setCollectionAgeingSearch] = useState(() => typeof window === "undefined" ? "" : window.location.search);
   const [cashCustodyFocusCollectionId, setCashCustodyFocusCollectionId] = useState(() => cashCollectionIdFromLocation());
   const [cashCustodyPrefillPaymentId, setCashCustodyPrefillPaymentId] = useState(() => cashPaymentIdFromLocation());
@@ -1260,6 +1263,7 @@ export function FinancePage({
   };
 
   const openV2Details = (paymentId: string) => {
+    void onRetryPayments();
     setUploadPaymentId(paymentId);
     setV2DetailsPaymentId(paymentId);
   };
@@ -2369,7 +2373,9 @@ export function FinancePage({
         onClose={() => setV2DetailsPaymentId(undefined)}
         className="recordEditDrawer financeRecordDrawer financeV2Drawer"
       >
-        {selectedV2DetailsPayment && <Space direction="vertical" size={16} className="fullWidth">
+        {paymentRefreshing && <Typography.Text>Refreshing invoice and collections / 正在更新发票与收款</Typography.Text>}
+        {!paymentRefreshing && paymentLoadError && <Alert type="error" showIcon message="Invoice details could not be refreshed" description={paymentLoadError} action={<Button onClick={() => void onRetryPayments()}>Retry</Button>} />}
+        {!paymentRefreshing && !paymentLoadError && selectedV2DetailsPayment && <Space direction="vertical" size={16} className="fullWidth">
           <FinanceV2BalanceSummary payment={selectedV2DetailsPayment} vehicles={vehicles} customers={customers} />
           <div><Typography.Text strong>Bank &amp; loan / 银行与贷款</Typography.Text>{bankInfo(selectedV2DetailsPayment)}</div>
           {financePaymentNeedsAdjustmentApproval(selectedV2DetailsPayment) && <ProCard size="small" title="Discount & price approval / 折扣与价格审批">

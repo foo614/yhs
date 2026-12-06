@@ -222,7 +222,7 @@ import {
   getVehicleDocumentContent,
   getVehicleLookup,
   getVehicleOcrJobs,
-  getVehicles,
+  getVehiclesStrict,
   humanizeApiError,
   issueFinanceInvoice,
   login,
@@ -572,6 +572,9 @@ export default function App() {
   const dashboardPeriodRef = useRef(dashboardPeriod);
   const [dashboardRangePreset, setDashboardRangePreset] = useState<DashboardAnalyticsRangePreset>("AllTime");
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [vehiclesRefreshing, setVehiclesRefreshing] = useState(false);
+  const [vehiclesLoadError, setVehiclesLoadError] = useState<string | null>(null);
+  const vehicleRequestVersion = useRef(0);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [owners, setOwners] = useState<Owner[]>([]);
   const [purchaseInvoices, setPurchaseInvoices] = useState<PurchaseInvoice[]>([]);
@@ -582,6 +585,7 @@ export default function App() {
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [paymentLoadError, setPaymentLoadError] = useState<string | null>(null);
   const [paymentRefreshing, setPaymentRefreshing] = useState(true);
+  const paymentRequestVersion = useRef(0);
   const [cashHandovers, setCashHandovers] = useState<CashHandover[]>([]);
   const [cashHandoverPaymentLookup, setCashHandoverPaymentLookup] = useState<CashHandoverPaymentLookup[]>([]);
   const [cashCustodyLoadError, setCashCustodyLoadError] = useState<string | null>(null);
@@ -648,10 +652,13 @@ export default function App() {
   );
 
   const loadBackOfficeData = useCallback(async (roles?: string[]) => {
+    const paymentVersion = ++paymentRequestVersion.current;
+    const vehicleVersion = ++vehicleRequestVersion.current;
     const requestedDashboardPeriod = dashboardPeriodRef.current;
     const allowed = new Set(backOfficeDataKeysForRoles(roles));
     const canLoad = (key: BackOfficeDataKey) => allowed.has(key);
     setPaymentRefreshing(canLoad("payments"));
+    setVehiclesRefreshing(canLoad("vehicles"));
     setSettlementRefreshing(canLoad("settlements"));
     setCashCustodyRefreshing(canLoad("cashHandovers") || canLoad("cashHandoverPaymentLookup"));
     setFinanceVehicleOptionRefreshing(canLoad("financeVehicleOptions"));
@@ -665,7 +672,7 @@ export default function App() {
       dashboardData,
       reminderData,
       priorityActionData,
-      vehicleData,
+      vehicleResult,
       vehicleLookupData,
       financeVehicleOptionResult,
       customerData,
@@ -711,7 +718,9 @@ export default function App() {
       isOfficeAdminOnly(roles)
         ? Promise.resolve({ actions: [] as PriorityActionItem[], error: undefined as string | undefined })
         : getPriorityActions(),
-      canLoad("vehicles") ? getVehicles() : Promise.resolve([]),
+      canLoad("vehicles")
+        ? getVehiclesStrict().then((data) => ({ data, error: null as string | null })).catch((error) => ({ data: [] as Vehicle[], error: humanizeApiError(error, "Vehicles could not be loaded.") }))
+        : Promise.resolve({ data: [] as Vehicle[], error: null as string | null }),
       canLoad("vehicleLookup") ? getVehicleLookup() : Promise.resolve([]),
       canLoad("financeVehicleOptions")
         ? getFinanceVehicleOptions()
@@ -793,7 +802,11 @@ export default function App() {
     setPriorityActions(priorityActionData.actions);
     setReminderLoadError(combinedDashboardActionLoadError(reminderData.error, priorityActionData.error));
     if (!reminderData.error && !priorityActionData.error) setActionsLastCheckedAt(new Date());
-    setVehicles(vehicleData);
+    if (vehicleVersion === vehicleRequestVersion.current) {
+      if (!vehicleResult.error) setVehicles(vehicleResult.data);
+      setVehiclesLoadError(vehicleResult.error);
+      setVehiclesRefreshing(false);
+    }
     setVehicleLookup(vehicleLookupData);
     if (!financeVehicleOptionResult.error) setFinanceVehicleOptions(financeVehicleOptionResult.data);
     setFinanceVehicleOptionLoadError(financeVehicleOptionResult.error);
@@ -805,9 +818,11 @@ export default function App() {
     setRepairs(repairData);
     setLoans(loanData);
     setDeliveries(deliveryData);
-    if (!paymentResult.error) setPayments(paymentResult.data);
-    setPaymentLoadError(paymentResult.error);
-    setPaymentRefreshing(false);
+    if (paymentVersion === paymentRequestVersion.current) {
+      if (!paymentResult.error) setPayments(paymentResult.data);
+      setPaymentLoadError(paymentResult.error);
+      setPaymentRefreshing(false);
+    }
     if (!cashHandoverResult.error) setCashHandovers(cashHandoverResult.data);
     if (!cashHandoverPaymentLookupResult.error) setCashHandoverPaymentLookup(cashHandoverPaymentLookupResult.data);
     setCashCustodyLoadError(cashHandoverResult.error ?? cashHandoverPaymentLookupResult.error);
@@ -1079,16 +1094,41 @@ export default function App() {
     }
   }, []);
 
+  const refreshVehicles = useCallback(async () => {
+    const vehicleVersion = ++vehicleRequestVersion.current;
+    setVehiclesRefreshing(true);
+    try {
+      const records = await getVehiclesStrict();
+      if (vehicleVersion === vehicleRequestVersion.current) {
+        setVehicles(records);
+        setVehiclesLoadError(null);
+      }
+    } catch (error) {
+      if (vehicleVersion === vehicleRequestVersion.current) setVehiclesLoadError(humanizeApiError(error, "Vehicles could not be loaded."));
+    } finally {
+      if (vehicleVersion === vehicleRequestVersion.current) setVehiclesRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (currentUser?.isAuthenticated && pathname === "/vehicles" && backOfficeDataKeysForRoles(currentRoles).includes("vehicles")) {
+      void refreshVehicles();
+    }
+  }, [currentUser?.isAuthenticated, currentRoles, pathname, refreshVehicles]);
+
   const refreshPayments = useCallback(async () => {
+    const paymentVersion = ++paymentRequestVersion.current;
     setPaymentRefreshing(true);
     try {
       const records = await getPayments();
-      setPayments(records);
-      setPaymentLoadError(null);
+      if (paymentVersion === paymentRequestVersion.current) {
+        setPayments(records);
+        setPaymentLoadError(null);
+      }
     } catch (error) {
-      setPaymentLoadError(humanizeApiError(error, "Finance records could not be loaded."));
+      if (paymentVersion === paymentRequestVersion.current) setPaymentLoadError(humanizeApiError(error, "Finance records could not be loaded."));
     } finally {
-      setPaymentRefreshing(false);
+      if (paymentVersion === paymentRequestVersion.current) setPaymentRefreshing(false);
     }
   }, []);
 
@@ -1440,8 +1480,11 @@ export default function App() {
                 <OperationsCalendar compact canViewDebt={currentRoles.includes("Finance") || currentRoles.includes("Loan")} canOpenDebtCase={currentRoles.includes("Finance")} onOpenDelivery={currentRoles.includes("Delivery") ? (id) => navigateTo(`/delivery?deliveryId=${encodeURIComponent(id)}`) : undefined} />
               </>}
           </div>}
-          {pathname === "/vehicles" && (
-            <VehiclePage
+          {currentUser?.isAuthenticated && canAccessRoute(currentRoles, "/vehicles") && pathname === "/vehicles" && (
+            <>
+            {pathname === "/vehicles" && vehiclesLoadError && <Alert type="error" showIcon message="Vehicle inventory could not be refreshed" description={vehiclesLoadError} action={<Button onClick={() => void refreshVehicles()}>Retry</Button>} />}
+            <Spin spinning={vehiclesRefreshing}>
+            {!vehiclesLoadError && <VehiclePage
               initialVehicleId={new URLSearchParams(routeUrl.split("?")[1] ?? "").get("vehicleId") ?? undefined}
               vehicles={vehicles}
               leads={leads}
@@ -1497,7 +1540,9 @@ export default function App() {
               onCreatePurchaseInvoiceRevision={(invoiceId, input) => runUpdateWithResult(() => createPurchaseInvoiceRevision(invoiceId, input), (record) => setPurchaseInvoices((items) => replaceByIdOrPrepend(items, record)), "Purchase invoice version created")}
               onUploadPhoto={(vehicleId, file) => runUpload(() => uploadVehiclePhoto(vehicleId, file), "Vehicle photo uploaded")}
               onUploadDocument={(vehicleId, file, category, owner) => runUpload(() => uploadVehicleDocument(vehicleId, file, category, owner), "Vehicle document uploaded")}
-            />
+            />}
+            </Spin>
+            </>
           )}
           {pathname === "/repairs" && (
             <RepairPage
