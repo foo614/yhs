@@ -471,10 +471,11 @@ public static class HrRosterRules
                 if (daily[date].Count < 3) uncovered.Add(date);
             }
 
-            foreach (var id in brokerIds.Where(id => counts[id] < 2).OrderBy(id => counts[id]).ThenBy(id => history[id]))
+            var weeklyTarget = dates.Length == 7 ? 2 : 0;
+            foreach (var id in brokerIds.Where(id => counts[id] < weeklyTarget).OrderBy(id => counts[id]).ThenBy(id => history[id]))
             {
                 var candidates = dates.Where(date => !daily[date].Contains(id) && !existing.Contains((id, date)) && available(id, date))
-                    .OrderBy(date => daily[date].Count).ThenBy(date => date).Take(2 - counts[id]).ToArray();
+                    .OrderBy(date => daily[date].Count).ThenBy(date => date).Take(weeklyTarget - counts[id]).ToArray();
                 foreach (var date in candidates)
                 {
                     daily[date].Add(id);

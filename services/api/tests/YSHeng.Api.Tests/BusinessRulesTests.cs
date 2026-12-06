@@ -42,6 +42,27 @@ public sealed class BusinessRulesTests
     }
 
     [Fact]
+    public void HrRoster_PartialWeeksFillDailyGapsWithoutToppingUpEveryBroker()
+    {
+        var saturday = new DateOnly(2026, 12, 12);
+        var end = new DateOnly(2027, 1, 2);
+        var staff = Enumerable.Range(1, 10).Select(i => $"broker-{i}").ToArray();
+        var existing = new HashSet<(string, DateOnly)> { (staff[0], saturday.AddDays(-1)) };
+        var result = HrRosterRules.Generate(saturday, end, staff, existing, (_, _) => true);
+
+        Assert.Empty(result.UncoveredDates);
+        for (var day = saturday; day <= end; day = day.AddDays(1))
+            Assert.Equal(3, result.Generated.Count(shift => shift.Date == day));
+
+        var weekend = result.Generated.Where(shift => shift.Date <= saturday.AddDays(1)).ToList();
+        Assert.Equal(6, weekend.Select(shift => shift.StaffId).Distinct().Count());
+        Assert.DoesNotContain(weekend, shift => shift.StaffId == staff[0]);
+
+        existing.UnionWith(result.Generated);
+        Assert.Empty(HrRosterRules.Generate(saturday, end, staff, existing, (_, _) => true).Generated);
+    }
+
+    [Fact]
     public void HrRoster_PreservesCurrentShiftsAndReportsUncoveredDates()
     {
         var monday = new DateOnly(2026, 11, 23);
