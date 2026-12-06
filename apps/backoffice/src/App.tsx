@@ -582,6 +582,7 @@ export default function App() {
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [paymentLoadError, setPaymentLoadError] = useState<string | null>(null);
   const [paymentRefreshing, setPaymentRefreshing] = useState(true);
+  const paymentRequestVersion = useRef(0);
   const [cashHandovers, setCashHandovers] = useState<CashHandover[]>([]);
   const [cashHandoverPaymentLookup, setCashHandoverPaymentLookup] = useState<CashHandoverPaymentLookup[]>([]);
   const [cashCustodyLoadError, setCashCustodyLoadError] = useState<string | null>(null);
@@ -648,6 +649,7 @@ export default function App() {
   );
 
   const loadBackOfficeData = useCallback(async (roles?: string[]) => {
+    const paymentVersion = ++paymentRequestVersion.current;
     const requestedDashboardPeriod = dashboardPeriodRef.current;
     const allowed = new Set(backOfficeDataKeysForRoles(roles));
     const canLoad = (key: BackOfficeDataKey) => allowed.has(key);
@@ -805,9 +807,11 @@ export default function App() {
     setRepairs(repairData);
     setLoans(loanData);
     setDeliveries(deliveryData);
-    if (!paymentResult.error) setPayments(paymentResult.data);
-    setPaymentLoadError(paymentResult.error);
-    setPaymentRefreshing(false);
+    if (paymentVersion === paymentRequestVersion.current) {
+      if (!paymentResult.error) setPayments(paymentResult.data);
+      setPaymentLoadError(paymentResult.error);
+      setPaymentRefreshing(false);
+    }
     if (!cashHandoverResult.error) setCashHandovers(cashHandoverResult.data);
     if (!cashHandoverPaymentLookupResult.error) setCashHandoverPaymentLookup(cashHandoverPaymentLookupResult.data);
     setCashCustodyLoadError(cashHandoverResult.error ?? cashHandoverPaymentLookupResult.error);
@@ -1080,15 +1084,18 @@ export default function App() {
   }, []);
 
   const refreshPayments = useCallback(async () => {
+    const paymentVersion = ++paymentRequestVersion.current;
     setPaymentRefreshing(true);
     try {
       const records = await getPayments();
-      setPayments(records);
-      setPaymentLoadError(null);
+      if (paymentVersion === paymentRequestVersion.current) {
+        setPayments(records);
+        setPaymentLoadError(null);
+      }
     } catch (error) {
-      setPaymentLoadError(humanizeApiError(error, "Finance records could not be loaded."));
+      if (paymentVersion === paymentRequestVersion.current) setPaymentLoadError(humanizeApiError(error, "Finance records could not be loaded."));
     } finally {
-      setPaymentRefreshing(false);
+      if (paymentVersion === paymentRequestVersion.current) setPaymentRefreshing(false);
     }
   }, []);
 

@@ -769,3 +769,42 @@ test("Paid cash and financed invoices remain searchable by plate after seven day
   await page.getByRole("button", { name: "Reset", exact: true }).click();
   await expect(rows.filter({ hasText: "ARCH" })).toHaveCount(0);
 });
+test("finance details refresh external disbursement before showing its balance", async ({ page, context, baseURL }) => {
+  const data = financeFixtures();
+  await context.addInitScript(() => {
+    localStorage.setItem(`ysheng:module-guide:v2:${encodeURIComponent("responsive-test:BossAdmin")}:${encodeURIComponent("/finance")}`, "seen");
+  });
+  let failPayments = false;
+  await context.route("**/api/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/payments" && failPayments) return route.fulfill({ status: 503, json: { message: "Synthetic refresh failure" } });
+    await route.fulfill({ status: 200, json: data[path] ?? [] });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${baseURL}/finance?tab=payments`);
+  const row = page.locator(".ant-table-row:visible").filter({ hasText: "TEST1234" }).first();
+  await expect(row).toContainText("97,000.00");
+  const payment = data["/api/payments"][0];
+  payment.collectedAmount = 41000;
+  payment.balanceAmount = 57000;
+  payment.availableToAllocate = 57000;
+  payment.collections.push({ id: "new-bank", paymentRecordId: payment.id, amount: 40000, method: "BankDisbursement", status: "Reconciled", receivedDate: "2026-12-07", createdAt: "2026-12-07T00:00:00Z", reference: "QA-NEW" });
+  await row.getByRole("button", { name: "Details", exact: true }).click();
+  const dialog = page.getByRole("dialog").filter({ hasText: "Sales invoice & collection details" });
+  await expect(dialog).toContainText("57,000.00");
+  await expect(dialog).toContainText("2 records");
+  await dialog.locator(".ant-modal-close").click();
+  failPayments = true;
+  await row.getByRole("button", { name: "Details", exact: true }).click();
+  await expect(dialog).toContainText("Invoice details could not be refreshed");
+  await expect(dialog).not.toContainText("57,000.00");
+  failPayments = false;
+  await dialog.getByRole("button", { name: "Retry" }).click();
+  await expect(dialog).toContainText("57,000.00");
+  await dialog.locator(".ant-modal-close").click();
+  payment.collectedAmount = 42000;
+  payment.balanceAmount = 56000;
+  await page.getByRole("tab", { name: /Settlement \/ 结算/ }).click();
+  await page.getByRole("tab", { name: /Sales Invoices & Collections/ }).click();
+  await expect(row).toContainText("56,000.00");
+});
