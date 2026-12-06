@@ -470,6 +470,8 @@ public sealed class LoanDocumentAuthorizationPostgresTests
                 Assert.Equal(index == 0 ? LoanStatus.Submitted : LoanStatus.Rejected, (await scope.ServiceProvider.GetRequiredService<AppDbContext>().LoanApplications.FindAsync(rejectionLoan.Id))!.Status);
             }
 
+            await AssertSubmittedCaseRejectionAsync(factory, taker, otherLoan, loanTakerId, rejectionLoan.CustomerId);
+
             // An unlinked legacy VOC remains available to an authorized intake role.
             using var vehicleDocs = JsonDocument.Parse(await otherBroker.GetStringAsync($"/api/vehicles/{fixture.VehicleId}/documents"));
             Assert.Contains(vehicleDocs.RootElement.EnumerateArray(), row => row.GetProperty("id").GetGuid() == fixture.LegacyVocId);
@@ -482,6 +484,48 @@ public sealed class LoanDocumentAuthorizationPostgresTests
             await using var drop = new NpgsqlCommand($"DROP DATABASE \"{database}\" WITH (FORCE)", adminConnection);
             await drop.ExecuteNonQueryAsync();
         }
+    }
+
+    private static async Task AssertSubmittedCaseRejectionAsync(LoanDocumentApplicationFactory factory, HttpClient taker, HttpClient otherLoan, string takerId, Guid customerId)
+    {
+        var vehicle = new Vehicle { PlateNumber = "CASE-REJECTION", Make = "Synthetic", Model = "Rejection", Year = 2026, CustomerId = customerId, Status = VehicleStatus.LoanProcessing, IsPublic = false };
+        var loan = new LoanApplication { VehicleId = vehicle.Id, CustomerId = customerId, Status = LoanStatus.Pending, SubmittedAt = DateOnly.FromDateTime(DateTime.UtcNow), TakenByUserId = takerId };
+        var evidence = new DocumentBlob { VehicleId = vehicle.Id, LoanApplicationId = loan.Id, CustomerId = customerId, Category = FileCategory.LoanDocument, FileName = "case-rejection-lou.pdf" };
+        var bank = new LoanBankOption { LoanApplicationId = loan.Id, BankName = "Synthetic Case Rejection Bank", LouDocumentId = evidence.Id, LoanAmount = 40000, InterestRate = 3, TenureMonths = 60 };
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.AddRange(vehicle, loan, evidence, bank);
+            await db.SaveChangesAsync();
+        }
+
+        var decisionPath = $"/api/loans/{loan.Id}/decision";
+        var bankPath = $"/api/loans/{loan.Id}/banks/{bank.Id}";
+        var request = new LoanDecisionRequest(LoanStatus.Rejected, "  Synthetic case rejection  ");
+        Assert.Equal(HttpStatusCode.OK, (await taker.PostAsync(bankPath + "/submit", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await otherLoan.PostAsJsonAsync(decisionPath, request)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await taker.PostAsJsonAsync(decisionPath, new LoanDecisionRequest(LoanStatus.Approved, null))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await taker.PostAsJsonAsync(decisionPath, request with { RejectionReason = " " })).StatusCode);
+
+        using var rejection = await taker.PostAsJsonAsync(decisionPath, request);
+        Assert.True(rejection.IsSuccessStatusCode, await rejection.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.BadRequest, (await taker.PostAsync(bankPath + "/approve", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await taker.PostAsJsonAsync(decisionPath, request with { RejectionReason = "Overwrite attempt" })).StatusCode);
+
+        using var verify = factory.Services.CreateScope();
+        var saved = verify.ServiceProvider.GetRequiredService<AppDbContext>();
+        var rejected = (await saved.LoanApplications.FindAsync(loan.Id))!;
+        Assert.Equal(LoanStatus.Rejected, rejected.Status);
+        Assert.Equal("Synthetic case rejection", rejected.RejectionReason);
+        Assert.Equal("loan-taker@example.test", rejected.DecisionBy);
+        Assert.NotNull(rejected.DecisionAt);
+        Assert.Equal(LoanBankOptionStatus.Submitted, (await saved.LoanBankOptions.FindAsync(bank.Id))!.Status);
+        Assert.NotNull(await saved.DocumentBlobs.FindAsync(evidence.Id));
+        var returned = (await saved.Vehicles.FindAsync(vehicle.Id))!;
+        Assert.Equal(customerId, returned.CustomerId);
+        Assert.Equal(VehicleStatus.Available, returned.Status);
+        Assert.False(returned.IsPublic);
+        Assert.Equal(1, await saved.AuditLogs.CountAsync(row => row.EntityId == loan.Id && row.Action == "loan.rejected"));
     }
 
     // File identity, reviewed money and final selection must commit together or not change at all.

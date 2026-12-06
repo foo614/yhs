@@ -2391,9 +2391,13 @@ public static class LoanDecisionRules
     public static ValidationResult ValidateDecision(LoanApplication loan, LoanDecisionRequest request)
     {
         var errors = new List<ValidationError>();
-        if (loan.Status != LoanStatus.Pending)
+        var submittedRejection = loan.Status == LoanStatus.Submitted && request.Status == LoanStatus.Rejected;
+        if (loan.Status != LoanStatus.Pending && !submittedRejection)
         {
-            errors.Add(new ValidationError("loan_decision_pending_required", "Only a pending loan can receive an approval or rejection decision."));
+            var message = request.Status == LoanStatus.Rejected
+                ? "Only pending or submitted loans can be rejected."
+                : "Only pending loans can receive this decision.";
+            errors.Add(new ValidationError("loan_decision_pending_required", message));
         }
 
         if (request.Status is not (LoanStatus.Approved or LoanStatus.Rejected))
@@ -2427,7 +2431,7 @@ public static class LoanDecisionRules
         {
             return new ValidationResult([new ValidationError(
                 "loan_decision_action_required",
-                "Use the loan decision action to approve or reject a pending loan.")]);
+                "Use the bank workflow for approval or Record rejection for a pending or submitted loan.")]);
         }
 
         if ((existing.Status == LoanStatus.Draft && update.Status == LoanStatus.Pending) ||

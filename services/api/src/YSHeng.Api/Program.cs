@@ -2289,7 +2289,9 @@ backOffice.MapBankInvoices();
 backOffice.MapPendingDocumentReviews();
 backOffice.MapPost("/loans/{id:guid}/decision", async (Guid id, LoanDecisionRequest request, AppDbContext db, HttpContext context) =>
 {
-    await using var transaction = await db.Database.BeginTransactionAsync();
+    var initialLoan = await db.LoanApplications.AsNoTracking().FirstOrDefaultAsync(item => item.Id == id);
+    if (initialLoan is null) return Results.NotFound();
+    await using var transaction = await DeliveryConcurrencyLock.BeginLoanAsync(db, initialLoan.VehicleId, id);
     var existingLoan = await db.LoanApplications
         .FromSqlInterpolated($"SELECT * FROM \"LoanApplications\" WHERE \"Id\" = {id} FOR UPDATE")
         .SingleOrDefaultAsync();
@@ -2319,7 +2321,7 @@ backOffice.MapPost("/loans/{id:guid}/decision", async (Guid id, LoanDecisionRequ
     db.Entry(vehicle).CurrentValues.SetValues(WorkflowStatusRules.ApplyWorkflowStatus(vehicle, updatedLoans, payments, deliveries, financeInvoices, collections));
     await WhatsAppBusinessEvents.StageLoanStatusAsync(db, existingLoan, updated, whatsappCaptureEnabled, AuditTrail.ActorFrom(context.User));
     db.Entry(existingLoan).CurrentValues.SetValues(updated);
-    ApiAudit.Add(db, context.User, updated.Status == LoanStatus.Approved ? "loan.approved" : "loan.rejected", nameof(LoanApplication), id);
+    ApiAudit.Add(db, context.User, "loan.rejected", nameof(LoanApplication), id);
     await db.SaveChangesAsync();
     await transaction.CommitAsync();
     return Results.Ok(updated);
