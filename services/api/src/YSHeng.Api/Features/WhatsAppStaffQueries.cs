@@ -72,7 +72,7 @@ public static class WhatsAppStaffQueries
     }
 
     public static bool Permitted(WhatsAppStaffIntent intent, IReadOnlyCollection<string> roles) =>
-        roles.Any(SeedData.Roles.Contains) && (intent.Name switch
+        roles.Any(SeedData.OperationalRoles.Contains) && (intent.Name switch
         {
             "collections" => roles.Contains("Finance") || roles.Contains("BossAdmin"),
             "settlement" => roles.Contains("BossAdmin"),
@@ -82,6 +82,8 @@ public static class WhatsAppStaffQueries
             "due" => roles.Contains("BossAdmin") || roles.Contains("Sales"),
             "service" => WhatsAppStaffCommandHelp.Services.Any(item => item.Name == intent.Argument &&
                 Permitted(new(item.Name), roles)),
+            "loan" when roles.Contains("OfficeAdmin") => roles.Contains("BossAdmin") || roles.Contains("Loan") || roles.Contains("Sales"),
+            "delivery" or "deliveries" when roles.Contains("OfficeAdmin") => roles.Contains("BossAdmin") || roles.Contains("Delivery") || roles.Contains("Sales"),
             "stock" or "vehicle" or "share" or "loan" or "delivery" or "deliveries" or
                 "help" or "menu" or "linked" or "test" or "language" or "usage" => true,
             _ => false

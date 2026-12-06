@@ -1,3 +1,4 @@
+import { isOfficeAdminOnly } from "../../access";
 import { HrEntryDialog } from "./HrEntryDialog";
 import { BusinessDialog } from "../shared/BusinessDialog";
 import { HrWorkerDayReview } from "./HrWorkerDayReview";
@@ -27,7 +28,7 @@ import type { ReactNode } from "react";
 import type { TabsProps } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import type { TablePaginationConfig } from "antd/es/table/interface";
-import { getHrMedicalCertificateContent, previewHrLeaveRequest, staffRoleValues } from "../../api";
+import { getHrMedicalCertificateContent, previewHrLeaveRequest } from "../../api";
 import { MissingUploadReminder } from "../shared/MissingUploadReminder";
 import { formatMoneyInput, parseMoneyInput } from "../../money";
 import "./HrSalaryPage.css";
@@ -546,6 +547,7 @@ export function HrSalaryPage({
 }: HrSalaryPageProps) {
   const isHrManager = Boolean(currentUser?.roles.some((role) => role === "BossAdmin" || role === "HrSalary"));
   const isBossAdmin = Boolean(currentUser?.roles.includes("BossAdmin"));
+  const isOfficeOnly = isOfficeAdminOnly(currentUser?.roles);
   const [entry, setEntry] = useState<"trip" | "network" | "leave" | "balance" | "adjustment" | "profile" | "month" | "period">();
   const [editingProfile, setEditingProfile] = useState<HrPayrollProfile>();
   const [selectedPunch, setSelectedPunch] = useState<HrAttendanceRecord>();
@@ -1306,7 +1308,7 @@ export function HrSalaryPage({
               {qrAction === "CheckIn" ? "Confirm QR Check In / 确认上班" : "Confirm QR Check Out / 确认放工"}
             </Button>
             <Button disabled={clockBusy} onClick={() => { onClearAttendanceQrToken(); setClockError(""); }}>Use manual attendance / 改用手动打卡</Button>
-            <Button type="link" onClick={() => { setActiveTab("corrections"); setCorrectionOpenKey(key => key + 1); }}>Request HR correction / 申请HR更正</Button>
+            {!isOfficeOnly && <Button type="link" onClick={() => { setActiveTab("corrections"); setCorrectionOpenKey(key => key + 1); }}>Request HR correction / 申请HR更正</Button>}
           </div> : <>
             <div className="attendanceQrInstructions">
               <QrcodeOutlined aria-hidden />
@@ -1318,7 +1320,7 @@ export function HrSalaryPage({
               <Button type="primary" icon={<ClockCircleOutlined aria-hidden />} loading={clockBusy} onClick={() => void (openSession ? clockOut() : clockIn())}>
                 {openSession ? "Manual Check Out / 手动放工" : "Manual Check In / 手动上班"}
               </Button>
-              <Button type="link" onClick={() => { setActiveTab("corrections"); setCorrectionOpenKey(key => key + 1); }}>Request HR correction / 申请HR更正</Button>
+              {!isOfficeOnly && <Button type="link" onClick={() => { setActiveTab("corrections"); setCorrectionOpenKey(key => key + 1); }}>Request HR correction / 申请HR更正</Button>}
             </div>
           </>}
           {clockError && <Alert type="error" showIcon message={clockError} />}
@@ -1332,9 +1334,11 @@ export function HrSalaryPage({
             label: tabLabel("Attendance / 打卡记录", attendance.length),
             children: <div className="hrAttendanceWorkspace">
               {personalPunch}
-              <HrAttendanceNotifications key={currentUser?.id} active={activeTab === "attendance"} />
-              <HrAttendanceDashboard staff={isHrManager ? staffUsers : undefined} summary={attendanceDashboard}
-                punchLog={punchLog} onReviewAttendance={() => setActiveTab("corrections")} />
+              {isOfficeOnly ? punchLog : <>
+                <HrAttendanceNotifications key={currentUser?.id} active={activeTab === "attendance"} />
+                <HrAttendanceDashboard staff={isHrManager ? staffUsers : undefined} summary={attendanceDashboard}
+                  punchLog={punchLog} onReviewAttendance={() => setActiveTab("corrections")} />
+              </>}
             </div>
           },
           {
@@ -1582,7 +1586,7 @@ export function HrSalaryPage({
           },
           {
             key: "balances",
-            label: tabLabel("AL/MC Control", leaveBalances.length),
+            label: tabLabel(isOfficeOnly ? "My leave balance / 我的假期余额" : "AL/MC Control", leaveBalances.length),
             children: (
               <Space direction="vertical" size={16} className="fullWidth">
                 {isHrManager && (
@@ -1606,7 +1610,7 @@ export function HrSalaryPage({
                       <Button type="primary" onClick={() => setEntry("adjustment")}>Add leave adjustment / 新增假期调整</Button></div>
                       {entry === "balance" && <HrEntryDialog title="Apply default balance / 套用默认假期" submitLabel="Apply / 套用" onClose={closeEntry} name="hrLeaveBalance" className="formGrid" onFinish={(values) => onUpdateBalance(balanceFromPolicyValues(values, leavePolicies, leaveBalances, visibleStaff))}>
                         <Form.Item name="staffUserId" label="Staff / 员工" rules={[{ required: true }]}><Select options={staffOptions} /></Form.Item>
-                        <Form.Item name="role" label="Use Role Policy / 使用角色政策" rules={[{ required: true }]}><Select options={staffRoleValues.map((role) => ({ value: role, label: roleLabel(role) }))} /></Form.Item>
+                        <Form.Item name="role" label="Use Role Policy / 使用角色政策" rules={[{ required: true }]}><Select options={leavePolicies.map(({ role }) => ({ value: role, label: roleLabel(role) }))} /></Form.Item>
                       </HrEntryDialog>}
                       {entry === "adjustment" && <HrEntryDialog title="Add leave adjustment / 新增假期调整" submitLabel="Save / 保存" onClose={closeEntry} name="hrLeaveAdjustment" className="formGrid" onFinish={(values) => onCreateAdjustment(adjustmentFromValues(values))} initialValues={{ type: "AnnualLeave", direction: "Increase", days: 0.5 }}>
                         <Form.Item name="staffUserId" label="Staff / 员工" rules={[{ required: true }]}><Select options={staffOptions} /></Form.Item>
@@ -1734,6 +1738,10 @@ export function HrSalaryPage({
           }
   ];
 
+  const visibleSectionItems = isOfficeOnly
+    ? sectionItems.filter((item) => ["attendance", "staff-calendar", "leave", "balances"].includes(String(item.key)))
+    : sectionItems;
+
   return (
     <Space direction="vertical" size={16} className="fullWidth hrSalaryPage">
       {decisionError && <Alert type="error" showIcon closable message="The HR decision was not saved" description={decisionError} onClose={() => setDecisionError(null)} />}
@@ -1743,13 +1751,13 @@ export function HrSalaryPage({
           id="hr-section"
           value={activeTab}
           onChange={changeTab}
-          options={sectionItems.map(item => ({ value: item.key, label: item.label }))}
+          options={visibleSectionItems.map(item => ({ value: item.key, label: item.label }))}
           popupClassName="hrSectionOptions"
           virtual={false}
           className="fullWidth"
         />
       </div>
-      <Tabs className="hrSectionTabs" activeKey={activeTab} onChange={changeTab} items={sectionItems} />
+      <Tabs className="hrSectionTabs" activeKey={activeTab} onChange={changeTab} items={visibleSectionItems} />
       {selectedPunch && <BusinessDialog open title={staffName(selectedPunch.staffUserId, visibleStaff)} onClose={() => setSelectedPunch(undefined)}
         footer={<Button onClick={() => setSelectedPunch(undefined)}>Close / 关闭</Button>}>
         <Descriptions title="Punch details / 打卡明细" size="small" column={1} items={[
@@ -1910,12 +1918,13 @@ function balanceFromPolicyValues(values: Record<string, unknown>, policies: HrLe
   const staffUserId = String(values.staffUserId || "");
   const role = String(values.role || staffPrimaryRole(staffUserId, staffUsers)) as StaffRole;
   const policy = policies.find((item) => item.role === role);
+  if (!policy) throw new Error("Set a leave policy for this role first / 请先设置此角色的假期政策");
   const existing = balances.find((item) => item.staffUserId === staffUserId);
   return {
     id: existing?.id || crypto.randomUUID(),
     staffUserId,
-    annualLeaveDays: policy?.annualLeaveDays ?? 0,
-    medicalLeaveDays: policy?.medicalLeaveDays ?? 0,
+    annualLeaveDays: policy.annualLeaveDays,
+    medicalLeaveDays: policy.medicalLeaveDays,
     notes: `Applied ${roleLabel(role)} default / 已套用角色默认假期`
   };
 }
@@ -2058,7 +2067,8 @@ function roleLabel(role: StaffRole) {
     Delivery: "Delivery / 出车",
     Finance: "Finance / 财务",
     Repair: "Repair / 整备",
-    HrSalary: "HR Payroll / 人事薪资"
+    HrSalary: "HR Payroll / 人事薪资",
+    OfficeAdmin: "Office Admin / 文员"
   }[role];
 }
 

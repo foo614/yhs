@@ -565,6 +565,11 @@ public sealed class WhatsAppStaffAssistantTests
             Assert.DoesNotContain("PRIVATE", reply);
             Assert.DoesNotContain("777777", reply);
         }
+        Assert.False(WhatsAppStaffQueries.Permitted(new("loan", "TEST123"), ["OfficeAdmin"]));
+        Assert.True(WhatsAppStaffQueries.Permitted(new("loan", "TEST123"), ["OfficeAdmin", "Loan"]));
+        Assert.False(WhatsAppStaffQueries.Permitted(new("delivery", "TEST123"), ["OfficeAdmin", "Loan"]));
+        Assert.True(WhatsAppStaffQueries.Permitted(new("delivery", "TEST123"), ["OfficeAdmin", "Delivery"]));
+        Assert.False(WhatsAppStaffQueries.Permitted(new("collections", "TEST123"), ["OfficeAdmin", "Loan"]));
         Assert.False(WhatsAppStaffQueries.Permitted(new("collections", "TEST123"), ["Sales"]));
         Assert.False(WhatsAppStaffQueries.Permitted(new("settlement", "TEST123"), ["Loan"]));
         Assert.False(WhatsAppStaffQueries.Permitted(new("settlement", "TEST123"), ["Finance"]));

@@ -115,11 +115,11 @@ function extractTypeUnionValues(source: string, typeName: string) {
 }
 
 function extractSeedRoles(source: string) {
-  const match = /public static readonly string\[\] Roles = \[(?<values>[^\]]+)\];/.exec(source);
-  expect(match?.groups?.values, "Missing backend SeedData.Roles").toBeTruthy();
-
-  return [...match!.groups!.values.matchAll(/"(?<value>[^"]+)"/g)]
-    .map((valueMatch) => valueMatch.groups!.value);
+  const operational = /string\[\] OperationalRoles = \[([^\]]+)\];/.exec(source);
+  const assignable = /string\[\] Roles = \[\.\. OperationalRoles, ([^\]]+)\];/.exec(source);
+  expect(operational, "Missing backend operational roles").toBeTruthy();
+  expect(assignable, "Missing backend self-service roles").toBeTruthy();
+  return [...(operational![1] + ", " + assignable![1]).matchAll(/"([^"]+)"/g)].map(match => match[1]);
 }
 
 function extractClientApiPaths(source: string) {

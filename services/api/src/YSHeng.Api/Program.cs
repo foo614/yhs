@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Threading.RateLimiting;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
@@ -70,7 +71,10 @@ builder.Services.AddIdentityApiEndpoints<AppUser>()
     .AddEntityFrameworkStores<AppDbContext>();
 builder.Services.AddAuthorization(options =>
 {
-    options.AddPolicy("BackOffice", policy => policy.RequireRole(SeedData.Roles));
+    options.AddPolicy("BackOffice", policy => policy.RequireAssertion(context =>
+        SeedData.OperationalRoles.Any(context.User.IsInRole) ||
+        context.User.IsInRole("OfficeAdmin") && context.Resource is HttpContext http &&
+        OfficeAdminAccess.Allows(http.Request.Method, (http.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText)));
     options.AddPolicy("Dashboard", policy => policy.RequireRole("BossAdmin"));
     options.AddPolicy("VehicleRead", policy => policy.RequireRole(DepartmentAccess.VehicleReaders));
     options.AddPolicy("Vehicles", policy => policy.RequireRole(DepartmentAccess.VehicleWriters));
@@ -129,6 +133,21 @@ app.Use(async (context, next) =>
 app.UseCors();
 app.UseRateLimiter();
 app.UseAuthentication();
+app.Use(async (context, next) =>
+{
+    var endpoint = context.GetEndpoint();
+    if (context.User.Identity?.IsAuthenticated == true && endpoint?.Metadata.GetMetadata<IAuthorizeData>() is not null
+        && endpoint.Metadata.GetMetadata<IAllowAnonymous>() is null && context.Request.Path != "/api/auth/logout")
+    {
+        var signIn = context.RequestServices.GetRequiredService<SignInManager<AppUser>>();
+        if (await signIn.ValidateSecurityStampAsync(context.User) is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
+    }
+    await next();
+});
 app.UseAuthorization();
 
 app.MapGet("/health", () => HealthStatus.Create(DateTimeOffset.UtcNow));
@@ -5632,6 +5651,7 @@ admin.MapPut("/users/{id}/roles", async (string id, UpdateStaffUserRolesRequest 
     }
 
     var currentRoles = (await userManager.GetRolesAsync(user)).Order().ToArray();
+    await using var transaction = await db.Database.BeginTransactionAsync();
     var removeResult = await userManager.RemoveFromRolesAsync(user, currentRoles);
     if (!removeResult.Succeeded)
     {
@@ -5645,8 +5665,15 @@ admin.MapPut("/users/{id}/roles", async (string id, UpdateStaffUserRolesRequest 
         return Results.BadRequest(new { message = string.Join(" ", addResult.Errors.Select(error => error.Description)) });
     }
 
+    if (!currentRoles.SequenceEqual(roles))
+    {
+        var stampResult = await userManager.UpdateSecurityStampAsync(user);
+        if (!stampResult.Succeeded)
+            return Results.BadRequest(new { message = string.Join(" ", stampResult.Errors.Select(error => error.Description)) });
+    }
     ApiAudit.Add(db, context.User, $"staffUser.rolesUpdated previous={string.Join("|", currentRoles)} new={string.Join("|", roles)}", nameof(AppUser), Guid.NewGuid());
     await db.SaveChangesAsync();
+    await transaction.CommitAsync();
     return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade));
 });
 
@@ -7105,6 +7132,7 @@ else
     await SeedData.EnsureVehicleIntakeTimestampSchemaAsync(app);
 }
 
+await SeedData.EnsureOfficeAdminRoleAsync(app);
 await InsuranceSchema.EnsureAsync(app);
 await BankInvoiceSchema.EnsureAsync(app);
 await FacebookReelAnalytics.EnsureSchemaAsync(app);

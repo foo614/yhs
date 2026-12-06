@@ -43,7 +43,8 @@ export type BackOfficeDataKey =
   | "hrPayPeriods"
   | "hrPayslips";
 
-export const assignableStaffRoles: StaffRole[] = ["BossAdmin", "Sales", "Loan", "Delivery", "Finance", "Repair", "HrSalary"];
+const operationalStaffRoles: StaffRole[] = ["BossAdmin", "Sales", "Loan", "Delivery", "Finance", "Repair", "HrSalary"];
+export const assignableStaffRoles: StaffRole[] = [...operationalStaffRoles, "OfficeAdmin"];
 
 export type RouteAccess = {
   path: AppRoutePath;
@@ -51,7 +52,7 @@ export type RouteAccess = {
 };
 
 export const routeAccess: RouteAccess[] = [
-  { path: "/dashboard", roles: assignableStaffRoles },
+  { path: "/dashboard", roles: operationalStaffRoles },
   { path: "/vehicles", roles: ["BossAdmin", "Sales"] },
   { path: "/repairs", roles: ["BossAdmin", "Repair"] },
   { path: "/loans", roles: ["BossAdmin", "Loan", "Sales"] },
@@ -142,8 +143,13 @@ export const roleDataKeys: Record<StaffRole, BackOfficeDataKey[]> = {
   Delivery: ["vehicleLookup", "deliveries", ...hrSelfServiceDataKeys],
   Finance: ["vehicleLookup", "financeVehicleOptions", "customers", "owners", "payments", "cashHandovers", "cashHandoverPaymentLookup", "dailySpends", "brokerCommissions", "debtRecoveries", "paymentVouchers", ...hrSelfServiceDataKeys],
   Repair: ["vehicleLookup", "supplierInvoices", "repairs", ...hrSelfServiceDataKeys],
-  HrSalary: hrManagementDataKeys
+  HrSalary: hrManagementDataKeys,
+  OfficeAdmin: ["hrAttendance", "hrLeaveRequests", "hrPublicHolidays", "hrLeaveBalances"]
 };
+
+export function isOfficeAdminOnly(roles?: readonly string[]) {
+  return roles?.length === 1 && roles[0] === "OfficeAdmin";
+}
 
 export function canAccessRoute(userRoles: string[] | undefined, path: string) {
   const access = routeAccess.find((item) => item.path === path);

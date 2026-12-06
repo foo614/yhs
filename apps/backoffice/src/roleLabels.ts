@@ -1,5 +1,6 @@
 const visibleRoleLabels: Record<string, string> = {
-  BossAdmin: "Admin",
+  BossAdmin: "Boss Admin",
+  OfficeAdmin: "Office Admin / 文员",
   Sales: "Broker",
   HrSalary: "HR Payroll"
 };
