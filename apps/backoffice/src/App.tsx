@@ -1421,8 +1421,12 @@ export default function App() {
           />
           <div ref={moduleContentRef}>
           {pathname === "/dashboard" && <div className="dashboardOperational">
-            <DashboardUpdatesPanel roles={currentRoles} onNavigate={navigateTo} />
-            {currentRoles.includes("BossAdmin") ? <DashboardPage dashboard={dashboard} dashboardLoadError={dashboardLoadError} reminders={reminders} priorityActions={priorityActions} reminderLoadError={reminderLoadError} vehicles={vehicles} staffUsers={staffUsers} lastCheckedAt={dashboardLastCheckedAt} refreshing={dashboardRefreshing} actionsLastCheckedAt={actionsLastCheckedAt} actionsRefreshing={actionsRefreshing} onRefreshActions={refreshDashboardActions} analyticsPeriod={dashboardPeriod} analyticsRangePreset={dashboardRangePreset} onRefresh={() => refreshDashboard()} onAnalyticsPeriodChange={changeDashboardPeriod} onNavigate={navigateTo} onOpenDelivery={currentRoles.includes("BossAdmin") || currentRoles.includes("Delivery") ? (deliveryId) => navigateTo(`/delivery?deliveryId=${encodeURIComponent(deliveryId)}`) : undefined} /> : <OperationsCalendar compact canViewDebt={currentRoles.includes("Finance") || currentRoles.includes("Loan")} canOpenDebtCase={currentRoles.includes("Finance")} onOpenDelivery={currentRoles.includes("Delivery") ? (id) => navigateTo(`/delivery?deliveryId=${encodeURIComponent(id)}`) : undefined} />}
+            {currentRoles.includes("BossAdmin")
+              ? <DashboardPage dashboard={dashboard} dashboardLoadError={dashboardLoadError} reminders={reminders} priorityActions={priorityActions} reminderLoadError={reminderLoadError} vehicles={vehicles} staffUsers={staffUsers} lastCheckedAt={dashboardLastCheckedAt} refreshing={dashboardRefreshing} actionsLastCheckedAt={actionsLastCheckedAt} actionsRefreshing={actionsRefreshing} onRefreshActions={refreshDashboardActions} analyticsPeriod={dashboardPeriod} analyticsRangePreset={dashboardRangePreset} onRefresh={() => refreshDashboard()} onAnalyticsPeriodChange={changeDashboardPeriod} onNavigate={navigateTo} onOpenDelivery={(id) => navigateTo(`/delivery?deliveryId=${encodeURIComponent(id)}`)} updates={<DashboardUpdatesPanel roles={currentRoles} onNavigate={navigateTo} />} />
+              : <>
+                <DashboardUpdatesPanel roles={currentRoles} onNavigate={navigateTo} />
+                <OperationsCalendar compact canViewDebt={currentRoles.includes("Finance") || currentRoles.includes("Loan")} canOpenDebtCase={currentRoles.includes("Finance")} onOpenDelivery={currentRoles.includes("Delivery") ? (id) => navigateTo(`/delivery?deliveryId=${encodeURIComponent(id)}`) : undefined} />
+              </>}
           </div>}
           {pathname === "/vehicles" && (
             <VehiclePage
@@ -2522,7 +2526,8 @@ export function DashboardPage({
   analyticsRangePreset,
   onAnalyticsPeriodChange,
   onNavigate,
-  onOpenDelivery
+  onOpenDelivery,
+  updates,
 }: {
   dashboard: DashboardSummary | null;
   dashboardLoadError: string | null;
@@ -2542,6 +2547,7 @@ export function DashboardPage({
   onAnalyticsPeriodChange: (preset: DashboardAnalyticsRangePreset, period: DashboardAnalyticsPeriod) => Promise<void>;
   onNavigate: (path: string) => void;
   onOpenDelivery?: (deliveryId: string) => void;
+  updates?: ReactNode;
 }) {
   const [actionFiltersOpen, setActionFiltersOpen] = useState(false);
   const [actionType, setActionType] = useState("All");
@@ -2643,19 +2649,18 @@ export function DashboardPage({
 
   return (
     <div className="dashboardPage dashboardWorkspace">
-      <section className="dashboardCurrentWork" aria-labelledby="dashboard-work-title">
-        <h2 id="dashboard-work-title" className="dashboardSectionTitle">Operations &amp; planning / 运营与安排</h2>
-        <div className="dashboardWorkGrid">
+      <section className="dashboardCurrentWork" aria-label="Operations and planning / 运营与安排">
           <div className="dashboardWorkPrimary">
-            <ProCard title="Priority actions / 优先处理事项" className="dashboardPriorityCard" extra={<Space size={8} wrap><Tag color={priorityStatus.color}>{priorityStatus.label}</Tag><Button aria-label="Refresh actions" onClick={() => void onRefreshActions()} loading={actionsRefreshing}>Refresh actions</Button></Space>}>
+            <ProCard title={<h2 className="dashboardSectionTitle">Priority actions / 优先处理事项</h2>} className="dashboardPriorityCard" extra={<Space size={8} wrap><Tag color={priorityStatus.color}>{priorityStatus.label}</Tag><Button aria-label="Refresh actions" onClick={() => void onRefreshActions()} loading={actionsRefreshing}>Refresh actions</Button></Space>}>
               <DataFreshness label="Actions" updatedAt={actionsLastCheckedAt} loading={actionsRefreshing} error={reminderLoadError} />
               {reminderLoadError && <Alert className="dashboardPriorityAlert" type="warning" showIcon message="Priority actions could not be refreshed" description={reminderLoadError} action={<Button onClick={() => void onRefreshActions()} loading={actionsRefreshing}>Try again</Button>} />}
-              <div className="dashboardQueueToolbar">
-                <Typography.Text type="secondary">Reminders and department actions, oldest dates first. / 流程提醒与部门事项按日期从早到晚排列。</Typography.Text>
+              <div className="dashboardQueueCount">
+                <span role="status">Showing {filteredPriorityEntries.length} of {priorityEntries.length} actions / 待办事项</span>
                 <Button className="dashboardFilterToggle" aria-expanded={actionFiltersOpen} aria-controls="dashboard-department-filters dashboard-action-filters" onClick={() => setActionFiltersOpen(value => !value)}>Filters / 筛选{actionFiltersActive ? " · active" : ""}</Button>
+                {actionFiltersActive && <Button type="link" onClick={resetActionFilters}>Reset filters / 重置</Button>}
               </div>
               <div id="dashboard-department-filters" className={"dashboardDepartmentFilters" + (actionFiltersOpen ? " dashboardFiltersOpen" : "")} role="group" aria-label="Filter actions by department">
-                <Typography.Text type="secondary">Department / 部门 · Counts include all actions / 数量包含全部待办</Typography.Text>
+                <Typography.Text type="secondary">Department / 部门</Typography.Text>
                 <div className="dashboardDepartmentButtons">
                   {[{ department: "All", count: priorityEntries.length }, ...workload].map(item => <Button key={item.department} type={actionDepartment === item.department ? "primary" : "default"} aria-pressed={actionDepartment === item.department} aria-label={item.department + ": " + item.count + " actions"} onClick={() => { setActionDepartment(item.department); setMobilePriorityPage(1); }}>{item.department === "All" ? "All / 全部" : item.department}<span className="dashboardDepartmentCount">{item.count}</span></Button>)}
                 </div>
@@ -2664,24 +2669,29 @@ export function DashboardPage({
                 <label>Type / 类型<Select aria-label="Priority action type" value={actionType} onChange={value => { setActionType(value); setMobilePriorityPage(1); }} options={[{ value: "All", label: "All types / 全部类型" }, ...actionTypes.map(type => ({ value: type, label: dashboardLabel(type) }))]} /></label>
                 <label>Date / 日期<Select aria-label="Priority action date" value={actionDue} onChange={value => { setActionDue(value); setMobilePriorityPage(1); }} options={[{ value: "All", label: actionDateLabels.All }, { value: "Overdue", label: actionDateLabels.Overdue }, { value: "Today", label: actionDateLabels.Today }]} /></label>
               </div>
-              <div className="dashboardQueueCount" role="status"><span>Showing {filteredPriorityEntries.length} of {priorityEntries.length} distinct actions / 待办事项</span>{actionFiltersActive && <Button type="link" onClick={resetActionFilters}>Reset filters / 重置</Button>}</div>
               {actionFiltersActive && <div className="dashboardActiveFilters" aria-label="Active action filters">{actionDepartment !== "All" && <Tag>{actionDepartment}</Tag>}{actionType !== "All" && <Tag>{dashboardLabel(actionType)}</Tag>}{actionDue !== "All" && <Tag>{actionDateLabels[actionDue]}</Tag>}</div>}
               <div className="mobileRecordList dashboardPriorityMobileList">
                 {mobilePriorityEntries.map(entry => <article className="mobileRecordCard dashboardTaskRecord" key={entry.key}>
-                  <Tag className="dashboardStatusBadge" color={priorityDueColor(entry)}>{dashboardLabel(priorityDueLabel(entry))}</Tag>
-                  <Typography.Title level={5}>{entry.title}</Typography.Title>
-                  <div className="mobileRecordFooter"><Button type="primary" aria-label={"Open " + entry.title} onClick={() => onNavigate(entry.target)}>Open action</Button></div>
-                  <div className="dashboardTaskSubject">{entry.subject ?? "General"}</div>
-                  <Typography.Text type="secondary" className="dashboardTaskSource">{dashboardLabel(entry.type)} · {prioritySourceLabel(entry.source)}</Typography.Text>
-                  <div className="dashboardTaskFacts"><span><small>Date / 日期</small><strong>{formatDisplayDate(entry.dueDate)}</strong></span><span><small>Exposure / 金额</small><strong>{entry.amount === undefined || entry.amount === null ? "—" : formatMoney(Number(entry.amount))}</strong></span></div>
+                  <div className="dashboardTaskHeading">
+                    <Typography.Title level={5}>{entry.title}</Typography.Title>
+                    {priorityDueLabel(entry) !== "Action" && <Tag className="dashboardStatusBadge" color={priorityDueColor(entry)}>{dashboardLabel(priorityDueLabel(entry))}</Tag>}
+                  </div>
+                  <div className="dashboardTaskSource">
+                    {entry.subject && <><strong>{entry.subject}</strong> · </>}
+                    {dashboardLabel(entry.type)} · {prioritySourceLabel(entry.source)}
+                  </div>
+                  <div className="dashboardTaskBottom">
+                    <div className="dashboardTaskFacts"><span><small>Date / 日期</small><strong>{formatDisplayDate(entry.dueDate)}</strong></span>{entry.amount != null && <span><small>Amount / 金额</small><strong>{formatMoney(Number(entry.amount))}</strong></span>}</div>
+                    <Button type="primary" aria-label={"Open " + entry.title} onClick={() => onNavigate(entry.target)}>Open action</Button>
+                  </div>
                 </article>)}
                 {filteredPriorityEntries.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={actionEmptyText} />}
                 <Pagination className="mobileRecordPagination" current={clampedMobilePriorityPage} pageSize={dashboardPageSize} total={filteredPriorityEntries.length} showSizeChanger pageSizeOptions={[10, 20, 30]} onChange={(page, size) => { setMobilePriorityPage(page); setDashboardPageSize(size); }} />
               </div>
               <Table className="desktopDataTable dashboardPriorityTable" rowKey="key" search={false} size="small" columns={[
-                { title: "Task / 事项", render: (_, entry) => <div className="dashboardTableTask"><Tag className="dashboardStatusBadge" color={priorityDueColor(entry)}>{dashboardLabel(priorityDueLabel(entry))}</Tag><strong>{entry.title}</strong><span>{entry.subject ?? "General"}</span><small>{dashboardLabel(entry.type)} · {prioritySourceLabel(entry.source)}</small></div> },
+                { title: "Task / 事项", render: (_, entry) => <div className="dashboardTableTask"><div className="dashboardTaskHeading"><strong>{entry.title}</strong>{priorityDueLabel(entry) !== "Action" && <Tag className="dashboardStatusBadge" color={priorityDueColor(entry)}>{dashboardLabel(priorityDueLabel(entry))}</Tag>}</div><small>{entry.subject && <><b>{entry.subject}</b> · </>}{dashboardLabel(entry.type)} · {prioritySourceLabel(entry.source)}</small></div> },
                 { title: "Date / 日期", dataIndex: "dueDate", sorter: false, width: 112, render: value => formatDisplayDate(value) },
-                { title: "Exposure / 金额", dataIndex: "amount", align: "right", width: 142, render: (_, entry) => entry.amount === undefined || entry.amount === null ? "—" : <span className="dashboardMoney">{formatMoney(Number(entry.amount))}</span> },
+                { title: "Amount / 金额", dataIndex: "amount", align: "right", width: 142, render: (_, entry) => entry.amount == null ? "—" : <span className="dashboardMoney">{formatMoney(Number(entry.amount))}</span> },
                 { title: "Action / 操作", width: 124, fixed: "right", render: (_, entry) => <Button type="primary" aria-label={"Open " + entry.title} onClick={() => onNavigate(entry.target)}>Open action</Button> }
               ]} dataSource={filteredPriorityEntries} pagination={{ ...tablePagination(), pageSize: dashboardPageSize, onChange: (_, size) => setDashboardPageSize(size) }} scroll={{ x: 700 }} locale={{ emptyText: actionEmptyText }} />
             </ProCard>
@@ -2706,7 +2716,8 @@ export function DashboardPage({
               </div>
             </details>
           </div>
-          <aside className="dashboardWorkContext" aria-label="Cash follow-up">
+          {updates}
+          <aside aria-label="Cash follow-up">
             <ProCard title="Cash follow-up / 收付款跟进" className="dashboardCashCard">
               <Typography.Text type="secondary">Current outstanding record totals by category.</Typography.Text>
               {dashboard ? <><div className="dashboardCashTotals"><span>Collect <strong>{formatCompactMoney(moneyToCollect)}</strong> · {collectCashItemCount} categories</span><span>Pay <strong>{formatCompactMoney(moneyToPay)}</strong> · {payCashItemCount} categories</span></div>
@@ -2715,7 +2726,6 @@ export function DashboardPage({
                 </article>)}</div>{cashFollowUpItems.length === 0 && <Typography.Text type="secondary">No outstanding cash follow-up.</Typography.Text>}</> : <Typography.Text type="secondary">Cash totals unavailable until summary loads.</Typography.Text>}
             </ProCard>
           </aside>
-        </div>
         <OperationsCalendar compact canManageTasks canViewDebt canOpenDebtCase staffUsers={staffUsers} onOpenDelivery={onOpenDelivery} />
         <CollectionAgeingPanel refreshKey={lastCheckedAt?.getTime() ?? 0} />
       </section>

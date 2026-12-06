@@ -102,7 +102,7 @@ export function DashboardUpdatesPanel({ roles, onNavigate }: { roles: string[]; 
       {renderActions(item)}
     </div>
   </List.Item>;
-  return <ProCard title="Follow-ups & activity / 跟进事项与业务动态" className="dashboardUpdates" extra={<Button loading={loading} onClick={() => void refresh()}>Refresh / 刷新</Button>} style={{ marginBottom: 16 }}>
+  return <ProCard title="Updates / 更新" className="dashboardUpdates" extra={<Button loading={loading} onClick={() => void refresh()}>Refresh / 刷新</Button>}>
     {error ? <Alert type="error" showIcon title="Follow-ups and activity unavailable / 暂时无法读取跟进事项与业务动态" description={error} /> : <Spin spinning={loading}>
       <div className={`dashboardUpdatesColumns${hasNews && hasReminders ? " dashboardUpdatesColumnsSplit" : ""}`}>
         <section className="dashboardPending" aria-labelledby="dashboard-follow-ups-title">
@@ -118,8 +118,10 @@ export function DashboardUpdatesPanel({ roles, onNavigate }: { roles: string[]; 
           {hasReminders && <Pagination size="small" current={currentReminderPage} onChange={setReminderPage} pageSize={pageSize} total={reminders.length} showSizeChanger={false} />}
         </section>
         <section className="dashboardNews" aria-labelledby="dashboard-activity-title">
-          <div className="dashboardNewsHeading"><Typography.Title id="dashboard-activity-title" level={5}>Recent business activity / 近期业务动态</Typography.Title>
-            <Typography.Text type="secondary">Up to 60 recent updates / 最多显示近期60项动态</Typography.Text></div>
+          <div className="dashboardNewsHeading">
+            <Typography.Title id="dashboard-activity-title" level={5}>Recent business activity / 近期业务动态</Typography.Title>
+            {news.length === 60 && <Typography.Text type="secondary">Latest 60 updates / 最近60项动态</Typography.Text>}
+          </div>
           <div className="dashboardUpdatesList" ref={newsList} role="group" aria-label="Activity list / 动态列表" tabIndex={hasNews ? 0 : undefined}>
             {hasNews ? [...newsGroups].map(([date, items]) => <div className="dashboardNewsGroup" key={date}>
               <div className="dashboardNewsDate"><CalendarOutlined aria-hidden="true" /><time dateTime={date || undefined}>{date ? formatDisplayDate(date) : "Date not recorded / 未记录日期"}</time></div>

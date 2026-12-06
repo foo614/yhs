@@ -1,3 +1,4 @@
+.dashboardOperational { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
 .dashboardWorkspace { --dashboard-border: #e4ebef; display: grid; gap: 12px; min-width: 0; color: #182429; font-family: Arial, "Microsoft YaHei", sans-serif; }
 .ant-pro-layout:has(.dashboardWorkspace) { font-family: Arial, "Microsoft YaHei", sans-serif; background: #f3f7f8; }
 .ant-pro-layout:has(.dashboardWorkspace) .ant-layout { background: #f3f7f8; }
@@ -45,38 +46,35 @@
 .dashboardWorkspace summary { cursor: pointer; min-height: 36px; padding-block: 10px; color: #385766; font-size: 12px; font-weight: 600; }
 .dashboardWorkspace summary:focus-visible, .dashboardWorkspace button:focus-visible { outline: 2px solid #08765f; outline-offset: 3px; }
 .dashboardSectionTitle { margin: 0; font: 700 16px/1.5 Arial, "Microsoft YaHei", sans-serif; color: #17232a; }
-.dashboardCurrentWork, .dashboardAnalysis, .dashboardMonitoring { min-width: 0; padding: 12px; border: 1px solid var(--dashboard-border); border-radius: 5px; background: #fff; }
-.dashboardCurrentWork { display: grid; gap: 12px; }
-.dashboardWorkGrid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; min-width: 0; }
-.dashboardWorkPrimary, .dashboardWorkContext { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
-.dashboardWorkPrimary > *, .dashboardWorkContext > * { min-width: 0; max-width: 100%; }
+.dashboardAnalysis, .dashboardMonitoring { min-width: 0; padding: 12px; border: 1px solid var(--dashboard-border); border-radius: 5px; background: #fff; }
+.dashboardCurrentWork, .dashboardWorkPrimary { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
 .dashboardWorkspace .dashboardPriorityCard.ant-pro-card { border: 1px solid var(--dashboard-border); }
 .dashboardWorkspace .dashboardPriorityAlert { margin-bottom: 10px; }
-.dashboardQueueToolbar, .dashboardQueueCount { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
-.dashboardQueueToolbar { margin-bottom: 10px; }
-.dashboardQueueToolbar > .ant-typography, .dashboardQueueCount { font-size: 12px; color: #657580; }
+.dashboardQueueCount { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 10px; font-size: 12px; color: #657580; }
+.dashboardQueueCount > span { flex: 1 1 130px; }
 .dashboardWorkspace .dashboardFilterToggle { display: none; }
 .dashboardWorkspace .dashboardActionFilters { display: flex; gap: 8px; margin: 0 0 10px; align-items: end; flex-wrap: wrap; }
 .dashboardWorkspace .dashboardActionFilters label { display: grid; gap: 5px; flex: 1 1 180px; min-width: 0; font-size: 12px; }
 .dashboardWorkspace .dashboardActionFilters .ant-select { width: 100%; }
-.dashboardQueueCount { margin-bottom: 10px; }
 .dashboardQueueCount .ant-btn { min-height: 36px; height: auto; padding-inline: 4px; }
-.dashboardActiveFilters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
-.dashboardWorkspace .dashboardTaskRecord { padding: 12px; border-radius: 4px; box-shadow: none; }
-.dashboardWorkspace .dashboardTaskRecord > .ant-tag { justify-self: start; }
-.dashboardWorkspace .dashboardTaskRecord h5 { margin: 3px 0; font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
-.dashboardTaskSubject { font-size: 13px; font-weight: 600; }
-.dashboardTaskSource { display: block; color: #657580; font-size: 12px; overflow-wrap: anywhere; }
+.dashboardActiveFilters { display: none; }
+.dashboardWorkspace .dashboardTaskRecord { display: grid; gap: 6px; min-width: 0; padding: 10px; border: 1px solid var(--dashboard-border); border-radius: 4px; box-shadow: none; }
+.dashboardTaskHeading { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.dashboardTaskHeading .ant-tag { margin-inline-end: 0; }
+.dashboardWorkspace .dashboardTaskRecord h5 { margin: 0; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
+.dashboardTaskSource { color: #657580; font-size: 12px; overflow-wrap: anywhere; }
+.dashboardTaskSource strong { color: #17232a; }
+.dashboardTaskBottom { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 6px 10px; }
+.dashboardTaskBottom .dashboardTaskFacts { display: flex; flex: 1 1 auto; flex-wrap: wrap; gap: 4px 12px; padding: 0; }
+.dashboardTaskBottom > .ant-btn { min-height: 44px; margin-inline-start: auto; font-size: 13px; }
 .dashboardTaskFacts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding-block: 10px; }
 .dashboardTaskFacts > span { display: grid; gap: 4px; min-width: 0; }
 .dashboardTaskFacts small { color: #657580; font-size: 12px; }
 .dashboardTaskFacts strong { font-size: 14px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.dashboardWorkspace .dashboardTaskRecord .mobileRecordFooter { display: flex; justify-content: flex-end; border: 0; padding: 0; margin: 0; }
 .dashboardWorkspace .mobileRecordFooter .ant-btn { width: auto; min-height: 44px; }
 .dashboardTableTask { display: grid; justify-items: start; gap: 4px; min-width: 0; }
 .dashboardTableTask strong { font-size: 13px; overflow-wrap: anywhere; }
-.dashboardTableTask span, .dashboardTableTask small { font-size: 12px; }
-.dashboardTableTask small { color: #657580; }
+.dashboardTableTask small { font-size: 12px; color: #657580; overflow-wrap: anywhere; }
 .dashboardWorkspace .dashboardPriorityTable .ant-pro-card-body { padding: 0; }
 .dashboardWorkspace .dashboardPriorityTable .ant-table-tbody > tr > td { padding: 10px 8px; vertical-align: top; }
 .dashboardWorkspace .dashboardPriorityTable .ant-btn { min-height: 36px; font-size: 12px; }
@@ -88,7 +86,7 @@
 .dashboardWorkspace .dashboardDepartmentButtons .ant-btn { min-height: 44px; height: auto; white-space: normal; }
 .dashboardDepartmentCount { padding-inline: 6px; border-radius: 4px; background: #edf2f2; color: #385766; font-variant-numeric: tabular-nums; }
 .dashboardDepartmentButtons [aria-pressed="true"] .dashboardDepartmentCount { background: #ffffff26; color: inherit; }
-.dashboardInboxDisclosure { border: 1px solid var(--dashboard-border); border-radius: 4px; padding-inline: 10px; min-width: 0; }
+.dashboardInboxDisclosure { border: 1px solid var(--dashboard-border); border-radius: 4px; padding-inline: 10px; min-width: 0; background: #fff; }
 .dashboardInboxBody { display: grid; gap: 12px; padding-bottom: 12px; }
 .dashboardInboxFilters { display: flex; flex-wrap: wrap; gap: 8px; }
 .dashboardInboxFilters .ant-select { width: 220px; max-width: 100%; }
@@ -180,6 +178,8 @@
   .dashboardWorkspace .metricCard > strong { font-size: 20px; }
   .dashboardWorkspace .dashboardHeadlineMetrics .metricCard > strong { font-size: 20px; }
   .dashboardWorkspace .dashboardFilterToggle { display: inline-flex; }
+  .dashboardActiveFilters { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
+  .dashboardActionFilters.dashboardFiltersOpen + .dashboardActiveFilters { display: none; }
   .dashboardWorkspace .dashboardActionFilters { display: none; }
   .dashboardWorkspace .dashboardActionFilters.dashboardFiltersOpen { display: grid; grid-template-columns: minmax(0, 1fr); }
   .dashboardWorkspace .dashboardActionFilters .ant-select-selector, .dashboardWorkspace .dashboardActionFilters > .ant-btn { min-height: 44px; }
@@ -202,17 +202,17 @@
 }
 
 /* Pro Components v3 wraps the title and actions inside the Ant Card header. */
-.dashboardOperational > .ant-pro-card > .ant-pro-card-header > .ant-card-head-wrapper {
+.dashboardOperational :is(.dashboardUpdates, .dashboardPriorityCard) > .ant-pro-card-header > .ant-card-head-wrapper {
   width: 100%;
   min-width: 0;
   flex-wrap: wrap;
   gap: 12px;
 }
-.dashboardOperational > .ant-pro-card > .ant-pro-card-header .ant-pro-card-title {
+.dashboardOperational :is(.dashboardUpdates, .dashboardPriorityCard) > .ant-pro-card-header .ant-pro-card-title {
   flex: 1 1 180px;
   white-space: normal;
 }
-.dashboardOperational > .ant-pro-card > .ant-pro-card-header .ant-pro-card-extra {
+.dashboardOperational :is(.dashboardUpdates, .dashboardPriorityCard) > .ant-pro-card-header .ant-pro-card-extra {
   flex: 0 1 auto;
   max-width: 100%;
 }
