@@ -361,6 +361,10 @@ function browserModuleGuideStorage(): Storage | null {
 }
 
 const staffRoles: StaffRole[] = assignableStaffRoles;
+const staffRoleOptions = staffRoles.map(role => ({
+  value: role,
+  label: role === "OfficeAdmin" ? "Office Admin" : roleLabel(role)
+}));
 
 const bilingual = {
   dashboard: "Dashboard / 工作看板",
@@ -5864,7 +5868,7 @@ function AdminPage({
                     value={staffRoleFilter}
                     options={[
                       { value: "All", label: "All roles" },
-                      ...staffRoles.map((role) => ({ value: role, label: roleLabel(role) }))
+                      ...staffRoleOptions
                     ]}
                     onChange={(role) => {
                       setStaffRoleFilter(role);
@@ -5937,7 +5941,7 @@ function AdminPage({
                         { value: "Active", label: "Active" },
                         { value: "Disabled", label: "Disabled" }
                       ] },
-                      { name: "role", label: "Role", options: staffRoles.map((role) => ({ value: role, label: roleLabel(role) })) }
+                      { name: "role", label: "Role", options: staffRoleOptions }
                     ],
                     values: {
                       status: staffStatusFilter === "All" ? undefined : staffStatusFilter,
@@ -6015,7 +6019,7 @@ function AdminPage({
                         mode="multiple"
                         className="fullWidth"
                         value={selectedEditStaffUser?.roles ?? []}
-                        options={staffRoles.map((role) => ({ value: role, label: roleLabel(role) }))}
+                        options={staffRoleOptions}
                         onChange={(roles) => selectedEditStaffUser && confirmStaffRoleChange(selectedEditStaffUser, roles)}
                         placeholder="Select at least one department role"
                       />
@@ -6130,7 +6134,7 @@ function AdminPage({
                   <Form.Item name="displayName" label="Display Name / 姓名" rules={[{ required: true }]}><Input /></Form.Item>
                   <Form.Item name="email" label="Email" rules={[{ required: true, type: "email" }]}><Input /></Form.Item>
                   <Form.Item name="password" label="Initial Password" rules={[{ required: true, min: 8 }]}><Input.Password /></Form.Item>
-                  <Form.Item name="role" label="Department Role"><Select options={staffRoles.map((role) => ({ value: role, label: roleLabel(role) }))} /></Form.Item>
+                  <Form.Item name="role" label="Department Role"><Select options={staffRoleOptions} /></Form.Item>
                   <Form.Item className="formActions"><Button type="primary" htmlType="submit">Create Staff</Button></Form.Item>
                   </Form>
                 </Modal>
