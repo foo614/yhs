@@ -61,6 +61,7 @@ import {
   customerSelectLabel,
   decideHrLeaveRequest,
   decideLoan,
+  recordLoanAgreementSigningDate,
   exportAutoCountWorkbook,
   exportPaymentsCsv,
   generateHrPayslips,
@@ -721,6 +722,14 @@ describe("backoffice api client", () => {
         body: JSON.stringify({ status: "Rejected", rejectionReason: "Bank declined" })
       })
     );
+  });
+
+  it("records a completed loan signing date using the dedicated authenticated endpoint", async () => {
+    const fetchMock = mockFetch({ id: "loan-1", agreementSignedAt: "2026-12-06" });
+    await recordLoanAgreementSigningDate("loan-1", "2026-12-06", "Signed agreement verified");
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:5000/api/loans/loan-1/agreement-signing-date", expect.objectContaining({
+      method: "POST", credentials: "include", body: JSON.stringify({ agreementSignedAt: "2026-12-06", reason: "Signed agreement verified" })
+    }));
   });
 
   it("uses authenticated Finance V2 invoice and partial-collection endpoints", async () => {

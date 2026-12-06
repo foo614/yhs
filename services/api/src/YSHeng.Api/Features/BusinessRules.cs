@@ -180,6 +180,7 @@ public static class BackOfficeVehicleResponses
 }
 public sealed record RepairApprovalRequest(string? Notes, decimal? ExpectedCost = null);
 public sealed record CashSaleRequest(Guid CustomerId);
+public sealed record LoanAgreementSigningBackfillRequest(DateOnly? AgreementSignedAt, string? Reason);
 public sealed record BackOfficeVehicleLookupResponse(Guid Id, string PlateNumber, string Make, string Model, int Year, StockOwner StockOwner, VehicleStatus Status, Guid? CustomerId, decimal SellingPrice, decimal AdditionalCharges, string? SalesAgentUserId, string? SaleKind = null, bool? DeliveryEligible = null);
 public sealed record SettlementDraftResponse(Guid VehicleId, Guid? OwnerId, decimal PurchasePrice);
 public sealed record VehicleIntakeSettlementRequest(decimal BankDebtAmount, decimal? ExpectedPurchasePrice = null, DateOnly? Deadline = null, string? BankName = null, string? BankAccountNumber = null, bool HasDebt = true);

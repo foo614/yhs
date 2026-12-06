@@ -488,6 +488,9 @@ public static class SeedData
             ALTER TABLE "Vehicles" ADD COLUMN IF NOT EXISTS "SaleKind" text NULL;
             ALTER TABLE "Vehicles" ADD COLUMN IF NOT EXISTS "SaleKindCustomerId" uuid NULL;
             ALTER TABLE "PaymentRecords" ADD COLUMN IF NOT EXISTS "SaleKind" text NULL;
+            ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "AgreementSigningBackfillReason" text NULL;
+            ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "AgreementSigningBackfillBy" text NULL;
+            ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "AgreementSigningBackfilledAt" timestamp with time zone NULL;
 
             ALTER TABLE "DocumentBlobs" ADD COLUMN IF NOT EXISTS "DeliveryScheduleId" uuid NULL;
             CREATE INDEX IF NOT EXISTS "IX_DocumentBlobs_DeliveryScheduleId" ON "DocumentBlobs" ("DeliveryScheduleId");

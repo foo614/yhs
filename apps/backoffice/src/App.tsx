@@ -93,6 +93,7 @@ import { filterStaffUsers, staffCreateBlockReason, staffPasswordResetBlockReason
 import { dashboardActionWorkload, filterDashboardActions, type DashboardActionDueFilter, dashboardActionKey, dashboardAnalyticsPeriodForPreset, dashboardDrilldownFromRouteUrl, dashboardMetricTarget, dashboardPriorityEntries, dashboardReminderTarget, filterDashboardReminders, financeRiskTarget, reminderDueLabel, reminderDueTagColor, sidebarActionBadges, singaporeTodayIsoDate, type DashboardAnalyticsRangePreset, type DashboardDrilldown, type ReminderDueFilter } from "./dashboard";
 import { FinancePage, financeTabForUrl } from "./modules/finance/FinancePage";
 import { LoanBookingDepositLink } from "./modules/finance/BookingDeposits";
+import { AgreementSigningDate } from "./modules/loan/AgreementSigningDate";
 import { Customer360Page } from "./modules/customers/Customer360Page";
 import { HrAttendanceNotifications } from "./modules/hr/HrAttendanceNotifications";
 import { HrSalaryPage as HrSalaryModulePage } from "./modules/hr/HrSalaryPage";
@@ -1539,6 +1540,7 @@ export default function App() {
               onCreate={(loan) => runCreate(() => createLoan(loan), (record) => setLoans((items) => [record, ...items]), "Loan submitted")}
               onTake={(loanId) => runUpdate(() => takeLoan(loanId), (record) => setLoans((items) => replaceById(items, record)), "Loan case taken")}
               onUpdate={(loan) => runUpdate(() => updateLoan(loan), (record) => setLoans((items) => replaceById(items, record)), "Loan updated")}
+              onAgreementSigningDateRecorded={(record) => setLoans((items) => replaceById(items, record))}
               onRefresh={() => loadBackOfficeData(currentUser?.isAuthenticated ? currentRoles : undefined)}
               onDecide={(loanId, status, rejectionReason) => runUpdate(
                 () => decideLoan(loanId, status, rejectionReason),
@@ -4011,6 +4013,7 @@ export function LoanPage({
   onBackToList,
   onTake,
   onUpdate,
+  onAgreementSigningDateRecorded,
   onRefresh,
   onDecide,
   onUploadDocument
@@ -4029,6 +4032,7 @@ export function LoanPage({
   onCreate: (loan: LoanApplication) => void;
   onTake: (loanId: string) => Promise<void> | void;
   onUpdate: (loan: LoanApplication) => Promise<void> | void;
+  onAgreementSigningDateRecorded: (loan: LoanApplication) => void;
   onRefresh: () => Promise<void>;
   onDecide: (loanId: string, status: LoanDecisionStatus, rejectionReason?: string) => Promise<void>;
   onUploadDocument: (vehicleId: string, file: File, category: DocumentCategory, onProgress: UploadProgressHandler, owner: DocumentUploadOwner) => Promise<void>;
@@ -4542,7 +4546,7 @@ export function LoanPage({
                   <Descriptions.Item label="Windscreen / 挡风玻璃保险">{selectedLoan.windscreenCovered == null ? "-" : selectedLoan.windscreenCovered ? "Yes / 是" : "No / 否"}</Descriptions.Item>
                   {selectedLoan.windscreenCovered === true && <Descriptions.Item label="Windscreen cover / 挡风玻璃保险">{selectedLoan.windscreenCover == null ? "-" : `RM ${selectedLoan.windscreenCover.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`}</Descriptions.Item>}
                   <Descriptions.Item label="Warranty insurance / 保修保险">{selectedLoan.warrantyInsuranceSelected == null ? "-" : selectedLoan.warrantyInsuranceSelected ? "Yes / 有" : "No / 无"}</Descriptions.Item>
-                  <Descriptions.Item label="Agreement signed / 签约日期">{selectedLoan.agreementSignedAt ? formatDisplayDate(selectedLoan.agreementSignedAt) : "-"}</Descriptions.Item>
+                  <Descriptions.Item label="Agreement signed / 签约日期">{selectedLoan.agreementSignedAt ? formatDisplayDate(selectedLoan.agreementSignedAt) : <Space wrap><span>-</span>{isBossAdmin && selectedLoan.status === "Done" && <AgreementSigningDate key={selectedLoan.id} loan={selectedLoan} onSaved={onAgreementSigningDateRecorded} />}</Space>}</Descriptions.Item>
                   <Descriptions.Item label="LOU terms / LOU 条款" span={3}>{selectedLoan.loanTerms || "-"}</Descriptions.Item>
                 </Descriptions>
               }]} />

@@ -3457,6 +3457,12 @@ export async function createPayment(payment: PaymentRecord): Promise<PaymentReco
   });
 }
 
+export function recordLoanAgreementSigningDate(loanId: string, agreementSignedAt: string, reason: string): Promise<LoanApplication> {
+  return request<LoanApplication>(`/api/loans/${encodeURIComponent(loanId)}/agreement-signing-date`, {
+    method: "POST", body: JSON.stringify({ agreementSignedAt, reason })
+  });
+}
+
 export async function decideLoan(loanId: string, status: LoanDecisionStatus, rejectionReason?: string): Promise<LoanApplication> {
   return request<LoanApplication>(`/api/loans/${loanId}/decision`, {
     method: "POST",

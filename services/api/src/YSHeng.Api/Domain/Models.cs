@@ -550,6 +550,12 @@ public sealed record LoanApplication
     public decimal? WarrantyInsurance { get; init; }
     public bool? WarrantyInsuranceSelected { get; init; }
     public DateOnly? AgreementSignedAt { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? AgreementSigningBackfillReason { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? AgreementSigningBackfillBy { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DateTime? AgreementSigningBackfilledAt { get; init; }
     public string? DecisionBy { get; init; }
     public DateTime? DecisionAt { get; init; }
     public string? RejectionReason { get; init; }

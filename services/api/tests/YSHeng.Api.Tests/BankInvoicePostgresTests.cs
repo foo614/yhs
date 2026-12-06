@@ -18,6 +18,79 @@ namespace YSHeng.Api.Tests;
 public sealed class BankInvoicePostgresTests
 {
     [BankInvoicePostgresFact]
+    public async Task Only_boss_can_backfill_a_missing_done_loan_signing_date_once_with_audited_reason()
+    {
+        var connection = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("WHATSAPP_TEST_POSTGRES")) { Pooling = false };
+        Assert.Contains(connection.Host, new[] { "127.0.0.1", "localhost" });
+        Assert.Equal("whatsapp_ci", connection.Database);
+        var database = "loan_signing_test_" + Guid.NewGuid().ToString("N");
+        await using (var admin = new NpgsqlConnection(connection.ConnectionString))
+        {
+            await admin.OpenAsync();
+            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\"", admin);
+            await create.ExecuteNonQueryAsync();
+        }
+        connection.Database = database;
+        await using var factory = new BankInvoiceFactory(connection.ConnectionString);
+        using var boss = factory.CreateClient();
+        using var sales = factory.CreateClient();
+        using var anonymous = factory.CreateClient();
+        await LoginAsync(boss, "bank-copy-admin@example.test");
+        using var userResponse = await boss.PostAsJsonAsync("/api/admin/users", new { email = "signing-sales@example.test", role = "Sales", password = "Synthetic-CI-123!", displayName = "Synthetic Sales" });
+        Assert.Equal(HttpStatusCode.Created, userResponse.StatusCode);
+        await LoginAsync(sales, "signing-sales@example.test");
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var buyer = new Customer { Name = "Synthetic buyer" };
+        var vehicle = new Vehicle { PlateNumber = "QASIGN", CustomerId = buyer.Id };
+        var loan = new LoanApplication { VehicleId = vehicle.Id, CustomerId = buyer.Id, Status = LoanStatus.Done };
+        var pending = new LoanApplication { VehicleId = vehicle.Id, CustomerId = buyer.Id, Status = LoanStatus.Approved };
+        db.AddRange(buyer, vehicle, loan, pending);
+        await db.SaveChangesAsync();
+        var outboxBefore = await db.WhatsAppOutbox.CountAsync();
+        var workflowBefore = await db.WhatsAppWorkflowEvents.CountAsync();
+        var today = AutoCountDateRules.SingaporeAccountingDate(DateTime.UtcNow);
+        var url = $"/api/loans/{loan.Id}/agreement-signing-date";
+        var request = new { agreementSignedAt = today, reason = "Signed agreement checked" };
+        using var unauthenticated = await anonymous.PostAsJsonAsync(url, request);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthenticated.StatusCode);
+        using var denied = await sales.PostAsJsonAsync(url, request);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var notDone = await boss.PostAsJsonAsync($"/api/loans/{pending.Id}/agreement-signing-date", request);
+        Assert.Equal(HttpStatusCode.Conflict, notDone.StatusCode);
+        using var missingReason = await boss.PostAsJsonAsync(url, new { agreementSignedAt = today, reason = " " });
+        Assert.Equal(HttpStatusCode.BadRequest, missingReason.StatusCode);
+        using var longReason = await boss.PostAsJsonAsync(url, new { agreementSignedAt = today, reason = new string('x', 501) });
+        Assert.Equal(HttpStatusCode.BadRequest, longReason.StatusCode);
+        using var future = await boss.PostAsJsonAsync(url, new { agreementSignedAt = today.AddDays(1), reason = "Synthetic" });
+        Assert.Equal(HttpStatusCode.BadRequest, future.StatusCode);
+        var attempts = await Task.WhenAll(boss.PostAsJsonAsync(url, request), boss.PostAsJsonAsync(url, new { agreementSignedAt = today.AddDays(-1), reason = "Other date" }));
+        Assert.Single(attempts, item => item.StatusCode == HttpStatusCode.OK);
+        Assert.Single(attempts, item => item.StatusCode == HttpStatusCode.Conflict);
+        var acceptedFirst = attempts[0].StatusCode == HttpStatusCode.OK;
+        var winningDate = acceptedFirst ? today : today.AddDays(-1);
+        var winningReason = acceptedFirst ? "Signed agreement checked" : "Other date";
+        foreach (var attempt in attempts) attempt.Dispose();
+        using var retry = await boss.PostAsJsonAsync(url, new { agreementSignedAt = winningDate, reason = winningReason });
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        var body = await retry.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(winningDate.ToString("yyyy-MM-dd"), body.GetProperty("agreementSignedAt").GetString());
+        Assert.False(body.TryGetProperty("agreementSigningBackfillReason", out _));
+        using var overwrite = await boss.PostAsJsonAsync(url, new { agreementSignedAt = winningDate.AddDays(-2), reason = "Replace" });
+        Assert.Equal(HttpStatusCode.Conflict, overwrite.StatusCode);
+        using var genericEdit = await boss.PutAsJsonAsync($"/api/loans/{loan.Id}", loan with { AgreementSignedAt = winningDate.AddDays(-2) });
+        Assert.Equal(HttpStatusCode.BadRequest, genericEdit.StatusCode);
+        var saved = await db.LoanApplications.AsNoTracking().SingleAsync(item => item.Id == loan.Id);
+        Assert.Equal(winningDate, saved.AgreementSignedAt);
+        Assert.Equal(winningReason, saved.AgreementSigningBackfillReason);
+        Assert.Equal(await db.Users.Where(item => item.Email == "bank-copy-admin@example.test").Select(item => item.Id).SingleAsync(), saved.AgreementSigningBackfillBy);
+        Assert.NotNull(saved.AgreementSigningBackfilledAt);
+        Assert.Equal(1, await db.AuditLogs.CountAsync(item => item.EntityId == loan.Id && item.Action == "loan.agreementSigningDateBackfilled"));
+        Assert.Equal(outboxBefore, await db.WhatsAppOutbox.CountAsync());
+        Assert.Equal(workflowBefore, await db.WhatsAppWorkflowEvents.CountAsync());
+    }
+
+    [BankInvoicePostgresFact]
     public async Task Cash_and_financed_sales_issue_collect_and_book_delivery_for_the_correct_buyer()
     {
         var connection = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("WHATSAPP_TEST_POSTGRES")) { Pooling = false };

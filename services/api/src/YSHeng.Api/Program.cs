@@ -2315,6 +2315,33 @@ backOffice.MapPost("/loans", async (LoanApplication loan, AppDbContext db, HttpC
     await loanTransaction.CommitAsync();
     return Results.Created($"/api/loans/{loan.Id}", loan);
 }).RequireAuthorization("LoanCreate");
+backOffice.MapPost("/loans/{id:guid}/agreement-signing-date", async (Guid id, LoanAgreementSigningBackfillRequest request, AppDbContext db, HttpContext context) =>
+{
+    var reason = request.Reason?.Trim();
+    if (request.AgreementSignedAt is not { } date || date == default || date > BusinessClock.Today() ||
+        string.IsNullOrWhiteSpace(reason) || reason.Length > 500 || reason.Any(char.IsControl))
+        return Results.BadRequest(new ApiError("Enter a valid nonfuture signing date and a reason of up to 500 characters."));
+    var vehicleId = await db.LoanApplications.AsNoTracking().Where(item => item.Id == id).Select(item => (Guid?)item.VehicleId).FirstOrDefaultAsync();
+    if (!vehicleId.HasValue) return Results.NotFound();
+    await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, [vehicleId.Value]);
+    var loan = await db.LoanApplications.SingleOrDefaultAsync(item => item.Id == id);
+    if (loan is null || loan.VehicleId != vehicleId.Value) return Results.NotFound();
+    if (loan.Status != LoanStatus.Done) return Results.Conflict(new ApiError("Only a completed loan can use this backfill action."));
+    var actor = StaffIdentity.CurrentUserId(context);
+    if (loan.AgreementSignedAt.HasValue)
+    {
+        if (loan.AgreementSignedAt == date && loan.AgreementSigningBackfillBy == actor && loan.AgreementSigningBackfillReason == reason && loan.AgreementSigningBackfilledAt.HasValue)
+            return Results.Ok(loan);
+        return Results.Conflict(new ApiError("The signing date is already recorded and cannot be overwritten."));
+    }
+    var updated = loan with { AgreementSignedAt = date, AgreementSigningBackfillReason = reason, AgreementSigningBackfillBy = actor, AgreementSigningBackfilledAt = DateTime.UtcNow };
+    db.Entry(loan).CurrentValues.SetValues(updated);
+    ApiAudit.Add(db, context.User, "loan.agreementSigningDateBackfilled", nameof(LoanApplication), id);
+    await db.SaveChangesAsync();
+    await transaction.CommitAsync();
+    return Results.Ok(updated);
+}).RequireAuthorization("BossAdmin");
+
 backOffice.MapPost("/loans/{id:guid}/take", async (Guid id, AppDbContext db, HttpContext context) =>
 {
     await using var transaction = await db.Database.BeginTransactionAsync();
@@ -2420,7 +2447,7 @@ backOffice.MapPut("/loans/{id:guid}", async (Guid id, LoanApplication loan, AppD
         if (!transitionValidation.IsValid) return Results.BadRequest(transitionValidation);
         loan = LoanDecisionRules.PreserveDecisionMetadata(existingLoan, loan);
     }
-    loan = loan with { RequiresExplicitOriginal = existingLoan.RequiresExplicitOriginal, FinalLouDocumentId = existingLoan.FinalLouDocumentId, LoanAmount = existingLoan.LoanAmount, LoanBank = existingLoan.LoanBank, InterestRate = existingLoan.InterestRate, LoanTenureMonths = existingLoan.LoanTenureMonths, LoanTerms = existingLoan.LoanTerms, BankSubmittedAt = existingLoan.BankSubmittedAt, LouApproved = existingLoan.LouApproved, LastUpdatedAt = DateTime.UtcNow };
+    loan = loan with { RequiresExplicitOriginal = existingLoan.RequiresExplicitOriginal, FinalLouDocumentId = existingLoan.FinalLouDocumentId, LoanAmount = existingLoan.LoanAmount, LoanBank = existingLoan.LoanBank, InterestRate = existingLoan.InterestRate, LoanTenureMonths = existingLoan.LoanTenureMonths, LoanTerms = existingLoan.LoanTerms, BankSubmittedAt = existingLoan.BankSubmittedAt, LouApproved = existingLoan.LouApproved, AgreementSigningBackfillReason = existingLoan.AgreementSigningBackfillReason, AgreementSigningBackfillBy = existingLoan.AgreementSigningBackfillBy, AgreementSigningBackfilledAt = existingLoan.AgreementSigningBackfilledAt, LastUpdatedAt = DateTime.UtcNow };
     var dealValidation = LoanDecisionRules.ValidateDealFields(loan);
     if (!dealValidation.IsValid) return Results.BadRequest(dealValidation);
     var vehicles = await db.Vehicles.AsNoTracking().ToListAsync();
