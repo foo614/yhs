@@ -3239,7 +3239,8 @@ public static class PriorityActionQueue
         IEnumerable<HrLeaveRequest> leaveRequests,
         IEnumerable<Vehicle> vehicles,
         DateOnly today,
-        string? currentUserId = null)
+        string? currentUserId = null,
+        IEnumerable<ReminderItem>? bankInvoiceReminders = null)
     {
         var roleSet = roles.ToHashSet(StringComparer.Ordinal);
         var isBoss = roleSet.Contains("BossAdmin");
@@ -3249,6 +3250,9 @@ public static class PriorityActionQueue
 
         void AddReminders(IEnumerable<ReminderItem> source, string target) =>
             items.AddRange(source.Select(item => new PriorityActionItem(item.Type, item.Title, target, item.DueDate, item.VehiclePlate, item.Amount, item.SourceType, item.SourceId, item.VehicleId == Guid.Empty ? null : item.VehicleId)));
+
+        if (isBoss && bankInvoiceReminders is not null)
+            AddReminders(bankInvoiceReminders, "Finance");
 
         if (isBoss || roleSet.Contains("Loan"))
         {

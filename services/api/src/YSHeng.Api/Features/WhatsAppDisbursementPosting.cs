@@ -148,6 +148,9 @@ public static class WhatsAppDisbursementPosting
         if (!validation.IsValid)
             return new(validation.Errors.Any(error => error.Code == "collection_over_allocation")
                 ? DisbursementPostingCode.OverAllocation : DisbursementPostingCode.RequiresPortal);
+        var reserved = await BookingDeposits.UnlinkedAmountAsync(db, vehicle.Id, ct);
+        if (reserved > 0 && details.Amount > FinanceV2Rules.AvailableToAllocate(payment, collections.Where(item => item.Id != existingId)) - reserved)
+            return new(DisbursementPostingCode.OverAllocation);
 
         var postedAt = DateTimeOffset.FromUnixTimeSeconds(currentTime).UtcDateTime;
         var collection = existing ?? FinanceV2Rules.CreateCollection(payment.Id, request, staffUserId, postedAt);

@@ -19,7 +19,7 @@ public sealed record CashHandoverPaymentLookup(
 
 public sealed record CashHandoverRegisterItem(
     Guid Id,
-    Guid PaymentRecordId,
+    Guid? PaymentRecordId,
     Guid? CollectionTransactionId,
     Guid VehicleId,
     Guid CustomerId,
@@ -53,7 +53,8 @@ public sealed record CashHandoverRegisterItem(
     string? RejectionReason,
     string? Notes,
     Guid? OfficialReceiptId,
-    string? OfficialReceiptNumber);
+    string? OfficialReceiptNumber,
+    Guid? BookingDepositId = null, bool OfficialReceiptVoided = false);
 
 public static class CashHandoverRegisterFactory
 {
@@ -72,7 +73,8 @@ public static class CashHandoverRegisterFactory
                     ? displayName
                     : userId;
 
-        var rejectValidation = payment is null
+        var bookingCustody = handover.BookingDepositId.HasValue;
+        var rejectValidation = bookingCustody ? new ValidationResult([]) : payment is null
             ? new ValidationResult([new ValidationError("cash_handover_payment_unavailable", "The linked payment is unavailable. Escalate this custody record without changing Finance totals.")])
             : CashCustodyRules.ValidateRejectTransaction(handover, payment, collection);
 
@@ -91,7 +93,9 @@ public static class CashHandoverRegisterFactory
             payment?.NettPrice,
             payment?.Status,
             collection?.Status,
-            payment is not null && vehicle is not null && CashCustodyRules.ValidateRecordedTransaction(handover, payment, vehicle, collection).IsValid,
+            bookingCustody
+                ? vehicle?.CustomerId == handover.CustomerId
+                : payment is not null && vehicle is not null && CashCustodyRules.ValidateRecordedTransaction(handover, payment, vehicle, collection).IsValid,
             rejectValidation.IsValid,
             rejectValidation.Errors.FirstOrDefault()?.Message,
             handover.CollectedByUserId,
@@ -112,7 +116,8 @@ public static class CashHandoverRegisterFactory
             handover.RejectionReason,
             handover.Notes,
             handover.OfficialReceiptId,
-            handover.OfficialReceiptNumber);
+            handover.OfficialReceiptNumber,
+            handover.BookingDepositId);
     }
 }
 
@@ -280,6 +285,28 @@ public static class CashCustodyRules
 
 public static class OfficialReceiptFactory
 {
+    public static OfficialReceipt CreateForBookingDeposit(BookingDeposit deposit, Vehicle vehicle, Customer customer,
+        CashHandover? handover, string createdBy, DateTime now)
+    {
+        var receipt = new OfficialReceipt
+        {
+            BookingDepositId = deposit.Id,
+            CashHandoverId = handover?.Id,
+            EvidenceDocumentId = deposit.EvidenceDocumentId,
+            ReceiptNumber = $"YSB-{deposit.ReceivedDate:yyyyMMdd}-{deposit.Id:N}",
+            Amount = deposit.Amount,
+            CreatedBy = createdBy,
+            CreatedAt = now
+        };
+        var issuer = deposit.AccountingBook == InspectionCompany.YSHengAuto ? "YS Heng Auto" : "YS Heng Automotive";
+        return receipt with
+        {
+            Content = CreatePdf(receipt, $"{deposit.PlateNumber} {vehicle.Make} {vehicle.Model} {vehicle.Year}".Trim(),
+                deposit.CustomerName, customer.Phone, deposit.Method == CollectionMethod.Cash ? "Cash" : "Bank transfer",
+                deposit.Reference, createdBy, bookingIssuer: issuer, receivedDate: deposit.ReceivedDate)
+        };
+    }
+
     public static OfficialReceipt Create(CashHandover handover, Vehicle vehicle, Customer customer, string createdBy, DateTime now)
     {
         var receiptNumber = $"YSR-{now:yyyyMMdd}-{handover.Id.ToString("N")[..6].ToUpperInvariant()}";
@@ -329,7 +356,7 @@ public static class OfficialReceiptFactory
     }
 
     private static byte[] CreatePdf(OfficialReceipt receipt, string vehicle, string customer, string? customerPhone, string method,
-        string? evidenceReference, string acceptedBy, bool isTradeIn = false)
+        string? evidenceReference, string acceptedBy, bool isTradeIn = false, string? bookingIssuer = null, DateOnly? receivedDate = null)
     {
         var customerName = Clean(customer);
         var customerContact = Clean(customerPhone, "Not provided");
@@ -347,15 +374,16 @@ public static class OfficialReceiptFactory
         var continuationChunks = continuationLines.Chunk(34).ToList();
         var pageCount = 1 + continuationChunks.Count;
         var page = new StringBuilder();
-        BrandedPdf.Header(page, "OFFICIAL RECEIPT", receipt.ReceiptNumber, isTradeIn ? "TRADE-IN CREDIT" : "PAID");
-        BrandedPdf.Text(page, 36, 696, 19, "Official Receipt", bold: true, color: BrandedPdf.Dark);
-        BrandedPdf.Text(page, 36, 678, 10, isTradeIn
+        BrandedPdf.Header(page, "OFFICIAL RECEIPT", receipt.ReceiptNumber, bookingIssuer is not null ? "BOOKING DEPOSIT" : isTradeIn ? "TRADE-IN CREDIT" : "PAID");
+        BrandedPdf.Text(page, 36, 696, 19, bookingIssuer is not null ? "Booking Deposit Receipt" : "Official Receipt", bold: true, color: BrandedPdf.Dark);
+        BrandedPdf.Text(page, 36, 678, 10, bookingIssuer is not null ? $"Issued by {bookingIssuer} for a verified booking deposit." : isTradeIn
             ? "Issued after Finance verified and applied the trade-in credit."
             : "Issued after Finance verified and reconciled the received payment.", color: BrandedPdf.Muted);
 
         BrandedPdf.Fill(page, 36, 564, 523, 88, BrandedPdf.PaleGray);
-        Field(page, 56, 626, "RECEIPT NUMBER", receipt.ReceiptNumber);
-        Field(page, 315, 626, "RECEIPT DATE", receipt.CreatedAt.ToString("dd MMMM yyyy", CultureInfo.InvariantCulture));
+        Field(page, 56, 626, "RECEIPT NUMBER", receipt.ReceiptNumber, bookingIssuer is null ? 11 : 8.5);
+        Field(page, 315, 626, bookingIssuer is not null ? "PAYMENT DATE" : "RECEIPT DATE",
+            receivedDate?.ToString("dd MMMM yyyy", CultureInfo.InvariantCulture) ?? receipt.CreatedAt.ToString("dd MMMM yyyy", CultureInfo.InvariantCulture));
         Field(page, 56, 590, "CUSTOMER", Fit(customerName, 220, 11, 2));
         Field(page, 315, 590, "CONTACT", Fit(customerContact, 220, 11, 2));
 
@@ -374,12 +402,14 @@ public static class OfficialReceiptFactory
 
         BrandedPdf.Line(page, 36, 258, 559, 258, BrandedPdf.Rule);
         BrandedPdf.Text(page, 36, 232, 10, "PAYMENT ACKNOWLEDGEMENT", bold: true, color: BrandedPdf.Navy);
-        BrandedPdf.TextBlock(page, 36, 211, 9, isTradeIn
+        BrandedPdf.TextBlock(page, 36, 211, 9, bookingIssuer is not null
+            ? "This receipt acknowledges the booking deposit for the vehicle shown above. Keep this receipt for reference when your sales invoice is issued."
+            : isTradeIn
             ? "This receipt acknowledges the trade-in credit applied to the sale shown above. Keep it with the related Sales Invoice for your records."
             : "This receipt acknowledges the amount received for the vehicle shown above. Keep it with the related Sales Invoice for your records.", 523, 14, 3, BrandedPdf.Muted);
         BrandedPdf.Footer(page, receipt.ReceiptNumber, 1, pageCount, "YS Heng - Customer copy");
 
-        var searchable = new[] { receipt.ReceiptNumber, customer, customerPhone ?? "", vehicle, method, evidenceReference ?? "", acceptedBy };
+        var searchable = new[] { receipt.ReceiptNumber, customer, customerPhone ?? "", vehicle, method, evidenceReference ?? "", acceptedBy, bookingIssuer ?? "" };
         var pages = new List<string> { page.ToString() };
         foreach (var (chunk, index) in continuationChunks.Select((chunk, index) => (chunk, index)))
         {
@@ -398,10 +428,10 @@ public static class OfficialReceiptFactory
         return BrandedPdf.Create(pages, searchable);
     }
 
-    private static void Field(StringBuilder page, double x, double y, string label, string value)
+    private static void Field(StringBuilder page, double x, double y, string label, string value, double size = 11)
     {
         BrandedPdf.Text(page, x, y, 8, label, bold: true, color: BrandedPdf.Muted);
-        BrandedPdf.TextBlock(page, x, y - 17, 11, value, 220, 14, 2, BrandedPdf.Dark);
+        BrandedPdf.TextBlock(page, x, y - 17, size, value, 220, 14, 2, BrandedPdf.Dark);
     }
 
     private static string Clean(string? value, string fallback = "") =>

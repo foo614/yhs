@@ -1,0 +1,6 @@
+.financeDocumentFlow, .financeDocRow { display: grid; gap: 12px; }
+.financeDocRow { border-top: 1px solid #dce6e2; padding-block: 12px; gap: 6px; }
+.financeDocRow > .ant-btn { justify-self: start; }
+.financeDocGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 0 16px; }
+.financeDocGrid .ant-picker, .financeDocGrid .ant-input-number { width: 100%; }
+.financeDocLoan { width: min(360px, 74vw); }

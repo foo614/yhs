@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FINANCE_LIST_PAGE_SIZE, filterFinanceRows, filterFinanceRowsByFields, financeEmptyText, financePageFor, financeStatusLabel, pageFinanceRows } from "./financeList";
+import { FINANCE_LIST_PAGE_SIZE, filterFinanceRows, filterFinanceRowsByFields, financeEmptyText, financePageFor, settledInvoiceHidden, financeStatusLabel, pageFinanceRows } from "./financeList";
 
 describe("finance list helpers", () => {
   const rows = [
@@ -54,4 +54,13 @@ describe("finance list helpers", () => {
     expect(financeStatusLabel("FollowedUp")).toBe("Followed Up / 已跟进");
     expect(financeStatusLabel("Closed")).toBe("Closed");
   });
+});
+
+it("limits the default aging rule to completed bank statuses", () => {
+  const paid = { receivableStatus: "Paid", balanceAmount: 0 } as const;
+  const posted = { status: "Posted", statusDate: "2026-12-01" } as const;
+  expect(settledInvoiceHidden(paid, posted, "2026-12-07")).toBe(false);
+  expect(settledInvoiceHidden(paid, posted, "2026-12-08")).toBe(true);
+  expect(settledInvoiceHidden(paid, { ...posted, status: "Pending" }, "2026-12-08")).toBe(false);
+  expect(settledInvoiceHidden({ ...paid, balanceAmount: 50 }, posted, "2026-12-08")).toBe(false);
 });

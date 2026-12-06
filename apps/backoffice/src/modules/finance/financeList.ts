@@ -1,3 +1,4 @@
+import type { PaymentRecord, SalesBankStatus } from "../../api";
 export const FINANCE_LIST_PAGE_SIZE = 10;
 
 export function financeStatusLabel(status: string) {
@@ -65,4 +66,10 @@ export function financeEmptyText(totalRows: number, filteredRows: number, itemNa
     : filteredRows === 0
       ? `No ${itemName} match the current filters.`
       : `No ${itemName} yet.`;
+}
+
+export function settledInvoiceHidden(payment: Pick<PaymentRecord, "receivableStatus" | "balanceAmount">, bank: Pick<SalesBankStatus, "statusDate" | "status"> | undefined, today: string) {
+  if (payment.receivableStatus !== "Paid" || payment.balanceAmount !== 0 || !bank?.statusDate || bank.status === "Pending") return false;
+  const cutoff = Date.parse(bank.statusDate + "T00:00:00Z") + 7 * 86400000;
+  return Date.parse(today + "T00:00:00Z") >= cutoff;
 }

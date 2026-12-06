@@ -14,7 +14,8 @@ public sealed record WhatsAppDueDigestSources(
     IReadOnlyCollection<DebtRecoveryCase> Debts,
     IReadOnlyCollection<DeliverySchedule> Deliveries,
     IReadOnlyCollection<Vehicle> Vehicles,
-    IReadOnlyCollection<BrokerCommission>? Commissions = null);
+    IReadOnlyCollection<BrokerCommission>? Commissions = null,
+    IReadOnlyCollection<ReminderItem>? BankInvoices = null);
 
 public sealed record WhatsAppDueDigestItem(string Kind, Guid SourceId, DateOnly DueDate, string Label);
 public sealed record WhatsAppDueDigestSnapshot(string Body, IReadOnlyList<WhatsAppDueDigestItem> Items, int OverflowCount);
@@ -59,7 +60,8 @@ public static class WhatsAppDueDigest
             .Concat(debts.Select(item => item.VehicleId))
             .Concat(deliveries.Select(item => item.VehicleId)).Distinct().ToArray();
         var vehicles = await db.Vehicles.AsNoTracking().Where(item => vehicleIds.Contains(item.Id)).ToListAsync(ct);
-        return new(settlements, dailySpends, payments, debts, deliveries, vehicles, commissions);
+        var bankInvoices = await BankInvoices.RemindersAsync(db, today, ct);
+        return new(settlements, dailySpends, payments, debts, deliveries, vehicles, commissions, bankInvoices);
     }
 
     public static WhatsAppDueDigestSnapshot? Project(WhatsAppDueDigestSources sources, DateOnly today,
@@ -90,6 +92,9 @@ public static class WhatsAppDueDigest
                 item.BankFollowUpDate is { } date && Due(date)))
                 items.Add(new("BankFollowUp", payment.Id, payment.BankFollowUpDate!.Value,
                     $"{(malay ? "Susulan bank" : "Bank follow-up")} {Plate(payment.VehicleId)}"));
+            foreach (var invoice in sources.BankInvoices ?? [])
+                items.Add(new("BankInvoiceFollowUp", invoice.SourceId!.Value, invoice.DueDate,
+                    $"{(malay ? "Susulan bank" : "Bank invoice follow-up")} {SafePlate(invoice.VehiclePlate)}"));
             foreach (var debt in sources.Debts.Where(item => item.Status is (DebtRecoveryStatus.Open or DebtRecoveryStatus.FollowedUp) &&
                 item.BalanceAmount > 0 && Due(item.FollowUpDate)))
                 items.Add(new("DebtFollowUp", debt.Id, debt.FollowUpDate,

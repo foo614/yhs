@@ -362,6 +362,17 @@ public sealed class ApiDocumentationTests
             foreach (Match match in Regex.Matches(source, @"api\.Map(?:Get|Post|Put|Delete)\(""(?<path>/[^""]+)"""))
                 mappedRoutes.Add(NormalizeRoute($"/api{match.Groups["path"].Value}"));
         }
+        foreach (var (feature, prefix, registration) in new[] {
+            ("BankInvoices", "/bank-invoices", "backOffice.MapBankInvoices()"),
+            ("BookingDeposits", "/booking-deposits", "BookingDeposits.MapRoutes(backOffice)")
+        })
+        {
+            Assert.Contains(registration, program);
+            var source = File.ReadAllText(Path.Combine(root, "services", "api", "src", "YSHeng.Api", "Features", feature + ".cs"));
+            Assert.Contains($"\"{prefix}\"", source);
+            foreach (Match match in Regex.Matches(source, @"group\.Map(?:Get|Post)\(""(?<path>[^""]*)"""))
+                mappedRoutes.Add(NormalizeRoute($"/api{prefix}{match.Groups["path"].Value}"));
+        }
         Assert.Contains("hr.MapLoanCommissionClaims()", program);
         var loanClaims = File.ReadAllText(Path.Combine(root, "services", "api", "src", "YSHeng.Api", "Features", "HrLoanCommissionClaims.cs"));
         foreach (Match match in Regex.Matches(loanClaims, @"hr\.Map(?:Get|Post|Put|Delete)\(""(?<path>/[^""]+)"""))

@@ -1,3 +1,7 @@
+import { BookingDeposits } from "./BookingDeposits";
+import { getSalesBankStatuses, type SalesBankStatus } from "../../api";
+import { settledInvoiceHidden } from "./financeList";
+import { BankInvoices } from "./BankInvoices";
 import { FieldHelp, fieldTooltip } from "../shared/FieldHelp";
 import { BusinessDialog } from "../shared/BusinessDialog";
 import { dialogWidths } from "../shared/dialogSizing";
@@ -401,7 +405,7 @@ export function PurchaseInvoiceConfirmationError({ error, onClose }: { error?: s
 }
 
 export function FinancePage({
-  initialPaymentId,
+  initialPaymentId, initialBankInvoiceId,
   vehicles,
   customers,
   loans,
@@ -466,6 +470,7 @@ export function FinancePage({
   onRejectCashHandover
 }: {
   initialPaymentId?: string;
+  initialBankInvoiceId?: string;
   vehicles: VehicleLookup[];
   customers: Customer[];
   loans: LoanApplication[];
@@ -548,6 +553,19 @@ export function FinancePage({
   const [collectionAgeingSearch, setCollectionAgeingSearch] = useState(() => typeof window === "undefined" ? "" : window.location.search);
   const [cashCustodyFocusCollectionId, setCashCustodyFocusCollectionId] = useState(() => cashCollectionIdFromLocation());
   const [cashCustodyPrefillPaymentId, setCashCustodyPrefillPaymentId] = useState(() => cashPaymentIdFromLocation());
+  const [bankRevision, setBankRevision] = useState(0);
+  const [bankStatusError, setBankStatusError] = useState("");
+  const [bankStatuses, setBankStatuses] = useState<Map<string, SalesBankStatus>>(new Map());
+  useEffect(() => {
+    if (financeTab !== "payments" || !canManageFinance) return;
+    let active = true;
+    getSalesBankStatuses().then(rows => {
+      if (active) { setBankStatusError(""); setBankStatuses(new Map(rows.map(row => [row.paymentRecordId, row]))); }
+    }).catch(err => {
+      if (active) { setBankStatuses(new Map()); setBankStatusError(humanizeApiError(err, "Unable to load bank disbursement statuses.")); }
+    });
+    return () => { active = false; };
+  }, [financeTab, canManageFinance, bankRevision, payments]);
   const [financeKeyword, setFinanceKeyword] = useState("");
   const [financeFieldFilters, setFinanceFieldFilters] = useState<Record<string, unknown>>({});
   const [financeStatus, setFinanceStatus] = useState<string>();
@@ -678,6 +696,8 @@ export function FinancePage({
   const currentTradeInLoad = tradeInLoad?.paymentId === tradeInPaymentId && tradeInLoad?.reloadKey === tradeInReloadKey ? tradeInLoad : undefined;
   const tradeInOptions = currentTradeInLoad?.options;
   const selectedTradeIn = tradeInOptions?.find((option) => option.tradeInVehicleId === tradeInVehicleId);
+  const saleBook = selectedTradeIn?.salesAccountingBook ?? salesAccountingBook;
+  const purchaseBook = selectedTradeIn?.purchaseAccountingBook ?? purchaseAccountingBook;
   const availableCollectionAmount = selectedCollectionPayment?.availableToAllocate ?? selectedCollectionPayment?.balanceAmount ?? selectedCollectionPayment?.nettPrice ?? 0;
 
   useEffect(() => {
@@ -1092,8 +1112,8 @@ export function FinancePage({
       method: values.method,
       ...(values.method === "TradeInCredit" ? {
         tradeInVehicleId: values.tradeInVehicleId,
-        salesAccountingBook: values.salesAccountingBook,
-        purchaseAccountingBook: values.purchaseAccountingBook
+        salesAccountingBook: selectedTradeIn?.salesAccountingBook ?? values.salesAccountingBook,
+        purchaseAccountingBook: selectedTradeIn?.purchaseAccountingBook ?? values.purchaseAccountingBook
       } : {}),
       financingStatus: values.method === "BankDisbursement" ? values.financingStatus : "NotApplicable",
       reference: values.reference?.trim() || undefined,
@@ -1475,6 +1495,11 @@ export function FinancePage({
     </Space>
   );
 
+  function bankInfo(payment: PaymentRecord) {
+    const bank = bankStatuses.get(payment.id);
+    if (!bank) return "—";
+    return <Space direction="vertical" size={0}><span>{bank.bankName || "—"} · {bank.loanAmount != null ? formatMoney(bank.loanAmount) : "—"}</span><Tag>{bank.status}</Tag></Space>;
+  }
   const columns: ColumnsType<PaymentRecord> = [
     {
       title: "Vehicle / 车辆",
@@ -1487,6 +1512,7 @@ export function FinancePage({
       )
     },
     { title: "Created / 建立时间", dataIndex: "createdAt", render: (value) => formatDisplayDateTime(value) },
+    { title: "Bank & loan / 银行与贷款", render: (_, payment) => bankInfo(payment) },
     {
       title: "Collected / 已收",
       render: (_, row) => isFinanceV2(row) ? formatMoney(row.collectedAmount ?? 0) : <Tag color={row.status === "Reconciled" ? "green" : "orange"}>{row.status}</Tag>
@@ -1619,11 +1645,13 @@ export function FinancePage({
   const legacyPayments = newestRecordsFirst(payments.filter(payment => !isFinanceV2(payment)), record => record.createdAt);
   const outstandingLegacyCount = legacyPayments.filter(payment => payment.status !== "Reconciled").length;
   const salesInvoicePayments = newestRecordsFirst(visibleSalesInvoicePayments(payments), record => record.createdAt);
-  const filteredPayments = filterFinanceRowsByFields(filterFinanceRows(salesInvoicePayments, financeKeyword, financeStatus, (payment) => [
+  const recallSettled = Boolean(financeKeyword.trim() || String(financeFieldFilters.plate ?? "").trim() || financeStatus || dashboardFocus.vehicleId);
+  const visibleSales = recallSettled ? salesInvoicePayments : salesInvoicePayments.filter(payment => !settledInvoiceHidden(payment, bankStatuses.get(payment.id), dashboardToday));
+  const filteredPayments = filterFinanceRowsByFields(filterFinanceRows(visibleSales, financeKeyword, financeStatus, (payment) => [
     plateFor(vehicles, payment.vehicleId)
   ], (payment) => isFinanceV2(payment)
     ? [
-        payment.receivableStatus ?? "Draft",
+        payment.receivableStatus ?? "Draft", bankStatuses.get(payment.id)?.status ?? "",
         ...(payment.collections ?? []).flatMap((collection) => [collection.status, collection.financingStatus])
       ]
     : payment.status), financeFieldFilters, (payment) => ({
@@ -2009,6 +2037,7 @@ export function FinancePage({
           />}
         </Space>
       </Modal>
+      {financeTab === "cash-custody" && !canManageFinance && <BookingDeposits vehicles={vehicles} customers={customers} payments={payments} currentUser={currentUser} refresh={canManageFinance ? onRetryPayments : onRetryCashCustody} />}
       {financeTab === "cash-custody" && (
         <CashCustodyPage
           currentUser={currentUser}
@@ -2049,6 +2078,8 @@ export function FinancePage({
               <Button aria-label="Export sales invoice data">Export</Button>
             </Dropdown>
           </Space.Compact>
+          <BookingDeposits vehicles={vehicles} customers={customers} payments={payments} currentUser={currentUser} refresh={canManageFinance ? onRetryPayments : onRetryCashCustody} />
+          <BankInvoices key={initialBankInvoiceId || "register"} initialId={initialBankInvoiceId} onSaved={() => setBankRevision(value => value + 1)} />
           <Button className="financeInvoiceNewButton" type="primary" disabled={!canPrepareInvoice} onClick={openPrepareInvoice}>New sales invoice</Button>
         </Space>}
       >
@@ -2075,6 +2106,7 @@ export function FinancePage({
           }]} />}
           {paymentLoadError && <Alert type="error" showIcon message="Finance records are unavailable" description={`${paymentLoadError} No demo or cached balances are shown.`} action={<Button loading={paymentRefreshing} onClick={() => void onRetryPayments()}>Retry</Button>} />}
           {financeVehicleOptionLoadError && <Alert type="error" showIcon message="Vehicle prices are unavailable" description={`${financeVehicleOptionLoadError} Invoice preparation is disabled until the current selling price and additional charges load.`} action={<Button loading={financeVehicleOptionRefreshing} onClick={() => void onRetryFinanceVehicleOptions()}>Retry</Button>} />}
+          {bankStatusError && <Alert type="warning" showIcon message={bankStatusError} action={<Button onClick={() => setBankRevision(value => value + 1)}>Retry</Button>} />}
           <FinanceListNotice label="Finance records" loading={paymentRefreshing} />
           {financeFilters}
           {!paymentRefreshing && !financeVehicleOptionRefreshing && !paymentLoadError && !financeVehicleOptionLoadError && approvedBuyerVehicles.length === 0 && <Alert type="warning" showIcon message="Only a Admin-approved vehicle with a confirmed buyer can be prepared for invoicing." />}
@@ -2094,6 +2126,7 @@ export function FinancePage({
                     <Tag color={receivableStatusColor(payment.receivableStatus)}>{receivableStatusLabel(payment.receivableStatus)}</Tag>
                   </div>
                   <div className="mobileRecordMeta">
+                    {bankStatuses.has(payment.id) && <div><small>Bank &amp; loan / 银行与贷款</small>{bankInfo(payment)}</div>}
                     <span><small>Collected / 已收</small><strong>{formatMoney(payment.collectedAmount ?? 0)}</strong></span>
                     <span><small>Balance Due / 未收</small><strong>{formatMoney(payment.balanceAmount ?? payment.nettPrice)}</strong></span>
                   </div>
@@ -2287,13 +2320,13 @@ export function FinancePage({
                 </Form.Item>
                 {selectedTradeIn && <>
                   <Typography.Paragraph type="secondary">Use the book for each invoice. The client example uses YS Heng Automotive Sdn Bhd for both. / 请按每张发票所属账套选择。客户示例的两张发票均使用 YS Heng Automotive Sdn Bhd。</Typography.Paragraph>
-                  <Form.Item name="salesAccountingBook" label="Sales invoice book / 销售发票账套" preserve={false} rules={[{ required: true, message: "Confirm the book on the sales invoice. / 请确认销售发票所属账套。" }]}>
+                  <Form.Item name="salesAccountingBook" initialValue={selectedTradeIn.salesAccountingBook} label="Sales invoice book / 销售发票账套" preserve={false} rules={[{ required: true, message: "Confirm the book on the sales invoice. / 请确认销售发票所属账套。" }]}>
                     <Select options={tradeInAccountingBooks} disabled={Boolean(selectedTradeIn.salesAccountingBook)} />
                   </Form.Item>
-                  <Form.Item name="purchaseAccountingBook" label="Old-car purchase invoice book / 旧车收车发票账套" preserve={false} rules={[{ required: true, message: "Confirm the book on the purchase invoice. / 请确认收车发票所属账套。" }]}>
+                  <Form.Item name="purchaseAccountingBook" initialValue={selectedTradeIn.purchaseAccountingBook} label="Old-car purchase invoice book / 旧车收车发票账套" preserve={false} rules={[{ required: true, message: "Confirm the book on the purchase invoice. / 请确认收车发票所属账套。" }]}>
                     <Select options={tradeInAccountingBooks} disabled={Boolean(selectedTradeIn.purchaseAccountingBook)} />
                   </Form.Item>
-                  {salesAccountingBook && purchaseAccountingBook && salesAccountingBook !== purchaseAccountingBook &&
+                  {saleBook && purchaseBook && saleBook !== purchaseBook &&
                     <Alert type="info" showIcon title="Cross-company offset / 跨公司抵扣" />}
                 </>}
               </>}
@@ -2444,7 +2477,7 @@ export function FinancePage({
         }} initialValues={{ vehicleId: vehicles[0]?.id, status: "Pending", bossChecked: false, documentsPrepared: false, checklistValidated: false }}>
           <Form.Item name="vehicleId" label="Car Plate" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.plateNumber }))} /></Form.Item>
           <Form.Item name="nettPrice" label="Nett Price"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
-          <Form.Item name="status" label="Status"><Select options={["Pending", "Approved", "Disbursed", "Reconciled"].map((value) => ({ value }))} /></Form.Item>
+          <Form.Item name="status" label="Status"><Select options={["Pending", "Approved", "Posted", "Disbursed", "Reconciled"].map((value) => ({ value }))} /></Form.Item>
           <Form.Item name="receiptNumber" label="Customer Receipt No. / 客户收据号"><Input placeholder="RCPT-1001" /></Form.Item>
           <Form.Item name="invoiceNumber" label="Sales Invoice No. / 销售发票号"><Input placeholder="INV-1001" /></Form.Item>
           <Form.Item name="documentsPrepared" label="Prepare Document"><Select options={[{ value: false, label: "Pending" }, { value: true, label: "Done" }]} /></Form.Item>
@@ -2547,7 +2580,7 @@ export function FinancePage({
           <Form.Item name="vehicleId" label="Car Plate" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" disabled options={vehicles.filter((vehicle) => vehicle.customerId || vehicle.id === selectedEditPayment?.vehicleId).map((vehicle) => ({ value: vehicle.id, label: vehicle.plateNumber }))} /></Form.Item>
 
           <Form.Item name="nettPrice" label="Nett Price"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} readOnly addonAfter="Locked" /></Form.Item>
-          <Form.Item name="status" label="Status"><Select options={["Pending", "Approved", "Disbursed", "Reconciled"].map((value) => ({ value }))} /></Form.Item>
+          <Form.Item name="status" label="Status"><Select options={["Pending", "Approved", "Posted", "Disbursed", "Reconciled"].map((value) => ({ value }))} /></Form.Item>
           <Form.Item name="receiptNumber" label="Customer Receipt No. / 客户收据号"><Input placeholder="RCPT-1001" /></Form.Item>
           <Form.Item name="invoiceNumber" label="Sales Invoice No. / 销售发票号"><Input placeholder="INV-1001" /></Form.Item>
           <Descriptions size="small" column={1} className="fullWidth">
@@ -3358,7 +3391,7 @@ function tablePagination(total: number, current: number, onChange: (page: number
 
 function statusOptionsForFinanceTab(tab: string) {
   const labels = tab === "payments"
-    ? ["WaitingForApproval", "ReadyToCollect", "PartiallyPaid", "Paid", "AttentionNeeded", "Pending", "Approved", "Disbursed", "Reconciled"]
+    ? ["WaitingForApproval", "ReadyToCollect", "PartiallyPaid", "Paid", "AttentionNeeded", "Pending", "Approved", "Posted", "Disbursed", "Reconciled"]
     : tab === "settlements" || tab === "daily"
       ? ["Due", "Paid"]
       : tab === "commissions"

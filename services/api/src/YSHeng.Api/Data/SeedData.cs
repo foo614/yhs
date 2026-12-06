@@ -35,6 +35,7 @@ public static class SeedData
         await EnsureSupplierOperationalStatusSchemaAsync(db);
         await EnsureOwnerPurchaseInvoiceSchemaAsync(db);
         await EnsureTradeInCreditSchemaAsync(db);
+        await EnsureBookingDepositSchemaAsync(db);
         await EnsureLoanDecisionSchemaAsync(db);
         await EnsureLoanWorkflowSchemaAsync(db);
 
@@ -238,6 +239,59 @@ public static class SeedData
     {
         using var scope = app.Services.CreateScope();
         await EnsureTradeInCreditSchemaAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+    }
+
+    public static async Task EnsureBookingDepositSchemaAsync(WebApplication app)
+    {
+        using var scope = app.Services.CreateScope();
+        await EnsureBookingDepositSchemaAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+    }
+
+    private static async Task EnsureBookingDepositSchemaAsync(AppDbContext db)
+    {
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS "BookingDeposits" (
+                "Id" uuid PRIMARY KEY,
+                "VehicleId" uuid NOT NULL,
+                "CustomerId" uuid NOT NULL,
+                "PlateNumber" text NOT NULL,
+                "CustomerName" text NOT NULL,
+                "AccountingBook" integer NOT NULL,
+                "Method" integer NOT NULL,
+                "Status" integer NOT NULL,
+                "Amount" numeric NOT NULL,
+                "ReceivedDate" date NOT NULL,
+                "Reference" text NULL,
+                "NormalizedReference" text NULL,
+                "IdempotencyKey" uuid NOT NULL,
+                "BuyerEvidenceDocumentId" uuid NOT NULL,
+                "EvidenceDocumentId" uuid NULL,
+                "CreatedBy" text NOT NULL,
+                "CreatedAt" timestamp with time zone NOT NULL,
+                "ConfirmedBy" text NULL,
+                "ConfirmedAt" timestamp with time zone NULL,
+                "PaymentRecordId" uuid NULL,
+                "FinanceInvoiceId" uuid NULL,
+                "LinkedBy" text NULL,
+                "LinkedAt" timestamp with time zone NULL,
+                "ReversedBy" text NULL,
+                "ReversedAt" timestamp with time zone NULL,
+                "ReversalReason" text NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_BookingDeposits_IdempotencyKey" ON "BookingDeposits" ("IdempotencyKey");
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_BookingDeposits_NormalizedReference" ON "BookingDeposits" ("NormalizedReference")
+                WHERE "NormalizedReference" IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS "IX_BookingDeposits_VehicleId_Status" ON "BookingDeposits" ("VehicleId", "Status");
+            ALTER TABLE "FinanceInvoices" ADD COLUMN IF NOT EXISTS "AccountingBook" integer NULL;
+            ALTER TABLE "CashHandovers" ALTER COLUMN "PaymentRecordId" DROP NOT NULL;
+            ALTER TABLE "OfficialReceipts" ALTER COLUMN "PaymentRecordId" DROP NOT NULL;
+            ALTER TABLE "CashHandovers" ADD COLUMN IF NOT EXISTS "BookingDepositId" uuid NULL REFERENCES "BookingDeposits" ("Id") ON DELETE RESTRICT;
+            ALTER TABLE "OfficialReceipts" ADD COLUMN IF NOT EXISTS "BookingDepositId" uuid NULL REFERENCES "BookingDeposits" ("Id") ON DELETE RESTRICT;
+            ALTER TABLE "CollectionTransactions" ADD COLUMN IF NOT EXISTS "BookingDepositId" uuid NULL REFERENCES "BookingDeposits" ("Id") ON DELETE RESTRICT;
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_CashHandovers_BookingDepositId" ON "CashHandovers" ("BookingDepositId") WHERE "BookingDepositId" IS NOT NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_OfficialReceipts_BookingDepositId" ON "OfficialReceipts" ("BookingDepositId") WHERE "BookingDepositId" IS NOT NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectionTransactions_BookingDepositId" ON "CollectionTransactions" ("BookingDepositId") WHERE "BookingDepositId" IS NOT NULL;
+        """);
     }
 
     private static async Task EnsureTradeInCreditSchemaAsync(AppDbContext db)

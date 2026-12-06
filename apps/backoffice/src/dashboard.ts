@@ -218,6 +218,8 @@ export function dashboardReminderTarget(reminder: ActionRecordIdentity & Pick<Da
   const vehicleQuery = vehicleId ? `&vehicleId=${encodeURIComponent(vehicleId)}` : "";
   const sourceId = reminder.sourceId?.trim();
   const hasSource = sourceId && sourceId !== "00000000-0000-0000-0000-000000000000";
+  if (reminder.type === "PaymentBankFollowUp" && reminder.sourceType === "BankInvoice" && hasSource)
+    return "/finance?tab=payments&bankInvoiceId=" + encodeURIComponent(sourceId);
   switch (reminder.type) {
     case "LoanFollowUp":
       if (reminder.sourceType === "LoanApplication" && hasSource) return `/loans?loanId=${encodeURIComponent(sourceId)}`;

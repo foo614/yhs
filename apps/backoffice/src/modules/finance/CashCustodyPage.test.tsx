@@ -26,3 +26,21 @@ describe("Cash custody register", () => {
     expect(markup).toContain("Custody Register / ");
   });
 });
+
+
+it("shows the booking cash acceptance only to Boss Admin and hides actions for a voided receipt", () => {
+  const handover = {
+    id: "custody", bookingDepositId: "deposit", vehicleId: "car", customerId: "buyer",
+    amount: 200, status: "HandedOver" as const, version: 3, plateNumber: "TEST12",
+    customerName: "Test buyer", collectedByUserId: "sales", collectedByName: "Sales",
+    collectedAt: "2026-12-01", transactionMatches: true, canRejectTransaction: false
+  };
+  const view = (role: string, voided = false) => renderToStaticMarkup(createElement(CashCustodyPage, {
+    ...emptyProps, currentUser: { isAuthenticated: true, id: "reviewer", roles: [role] },
+    handovers: [{ ...handover, ...(voided ? { status: "Receipted" as const, officialReceiptNumber: "OR-test", officialReceiptVoided: true } : {}) }]
+  }));
+  expect(view("Finance")).not.toContain("Review &amp; Accept");
+  expect(view("BossAdmin")).toContain("Review &amp; Accept");
+  expect(view("Finance", true)).toContain("Voided receipt");
+  expect(view("Finance", true)).not.toContain("Preview receipt");
+});

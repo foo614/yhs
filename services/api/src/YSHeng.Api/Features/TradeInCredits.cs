@@ -63,7 +63,8 @@ internal static class TradeInCredits
         AppDbContext db, Vehicle sale, FinanceInvoice salesInvoice, Guid tradeInVehicleId,
         InspectionCompany salesAccountingBook, InspectionCompany purchaseAccountingBook, Guid? existingCollectionId = null)
     {
-        if (sale.Id == tradeInVehicleId || !Enum.IsDefined(sale.StockOwner)) return null;
+        if (sale.Id == tradeInVehicleId || !Enum.IsDefined(sale.StockOwner) ||
+            salesInvoice.AccountingBook is { } knownBook && knownBook != salesAccountingBook) return null;
         var vehicle = await db.Vehicles.AsNoTracking().FirstOrDefaultAsync(item => item.Id == tradeInVehicleId);
         if (vehicle is null || !vehicle.OwnerId.HasValue) return null;
         var buyer = await db.Customers.FromSqlInterpolated($"SELECT * FROM \"Customers\" WHERE \"Id\" = {salesInvoice.CustomerId} FOR SHARE").AsNoTracking().SingleOrDefaultAsync();
