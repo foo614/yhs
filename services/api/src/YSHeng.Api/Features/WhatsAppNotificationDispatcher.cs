@@ -290,17 +290,17 @@ public sealed class WhatsAppNotificationWorker(IServiceScopeFactory scopes, What
                 await using var scope = scopes.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
                 var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                if (now >= nextDebtScanAt)
+                {
+                    await WhatsAppDebtRecoveryStaff.EnqueueAsync(db, options, assistant, now, stoppingToken);
+                    nextDebtScanAt = now - now % 60 + 60;
+                }
                 await WhatsAppNotificationDispatcher.DispatchOneAsync(db, options,
                     (dispatchOptions, row, token) => row.MessageKind == WhatsAppDebtRecoveryStaff.MessageKind &&
                         row.ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()
                             ? Task.FromResult(new WhatsAppSendResult("Suppressed"))
                             : WhatsAppInsurance.SendAsync(db, sender, dispatchOptions, row, token), now, stoppingToken,
                     assistant, refreshStaff: WhatsAppStaffNotifications.RefreshAsync, includeLegacyDebtGroup: false);
-                if (now >= nextDebtScanAt)
-                {
-                    await WhatsAppDebtRecoveryStaff.EnqueueAsync(db, options, assistant, now, stoppingToken);
-                    nextDebtScanAt = now + 60;
-                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception)
