@@ -3,7 +3,7 @@ import { dialogWidths } from "../shared/dialogSizing";
 import { DocumentPreviewButton } from "../shared/DocumentPreviewButton";
 import { settlementBanks as banks } from "../../settlementBanks";
 import { OperationsProTable } from "../shared/OperationsProTable";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, AutoComplete, Button, DatePicker, Form, Input, InputNumber, Modal, Pagination, Select, Space, Tabs, Tag, Upload } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
 import { getProtectedFileContent, vehicleDocumentContentUrl, uploadBankSettlementEvidence, completeBankSettlement, createBankSettlement, updateBankSettlement, getVehicleDocumentsStrict, humanizeApiError, type BankSettlementInput, type SettlementReminder, type VehicleDocument, type VehicleLookup } from "../../api";
@@ -11,8 +11,9 @@ import { formatMoney } from "../../money";
 
 
 
-export function BankSettlementPanel({ records, vehicles, canManage, refresh }: {
+export function BankSettlementPanel({ records, vehicles, canManage, loading = false, targetId, onCloseTarget, refresh }: {
   records: SettlementReminder[]; vehicles: VehicleLookup[]; canManage: boolean;
+  loading?: boolean; targetId?: string; onCloseTarget?: () => void;
   refresh: () => Promise<void>;
 }) {
   const [tab, setTab] = useState("to-pay");
@@ -20,7 +21,12 @@ export function BankSettlementPanel({ records, vehicles, canManage, refresh }: {
   const [editing, setEditing] = useState<SettlementReminder>();
   const [source, setSource] = useState<SettlementReminder>();
   const [complete, setComplete] = useState<SettlementReminder>();
+  const [readOnly, setReadOnly] = useState<SettlementReminder>();
+  const [missingTarget, setMissingTarget] = useState(false);
+  const handledTarget = useRef<string | undefined>(undefined);
   const [documents, setDocuments] = useState<VehicleDocument[]>([]);
+  const [documentError, setDocumentError] = useState<string>();
+  const documentRequest = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [pageSize, setPageSize] = useState(10);
@@ -43,14 +49,55 @@ export function BankSettlementPanel({ records, vehicles, canManage, refresh }: {
     form.setFieldsValue({ ...record, deadline: dayjs(record.deadline) }); setCreateOpen(true);
   }
   async function startComplete(record: SettlementReminder) {
-    setError(undefined); setBusy(true);
-    try { setDocuments(await getVehicleDocumentsStrict(record.vehicleId)); paymentForm.resetFields(); setComplete(record); }
-    catch (e) { setError(humanizeApiError(e, "Could not load payment documents.")); }
-    finally { setBusy(false); }
+    const request = ++documentRequest.current;
+    setError(undefined); setDocumentError(undefined); setDocuments([]); paymentForm.resetFields(); setComplete(record); setBusy(true);
+    try {
+      const loaded = await getVehicleDocumentsStrict(record.vehicleId);
+      if (documentRequest.current === request) setDocuments(loaded);
+    } catch (e) {
+      if (documentRequest.current === request) setDocumentError(humanizeApiError(e, "Could not load payment documents."));
+    } finally {
+      if (documentRequest.current === request) setBusy(false);
+    }
   }
+  useEffect(() => {
+    if (!targetId) {
+      if (handledTarget.current) {
+        documentRequest.current++;
+        setBusy(false);
+        setCreateOpen(false);
+        setReadOnly(undefined);
+        setComplete(undefined);
+      }
+      handledTarget.current = undefined;
+      setMissingTarget(false);
+      return;
+    }
+    if (loading || handledTarget.current === targetId) return;
+    handledTarget.current = targetId;
+    setCreateOpen(false);
+    documentRequest.current++;
+    setBusy(false);
+    setComplete(undefined);
+    setReadOnly(undefined);
+    setMissingTarget(false);
+    const record = records.find(item => item.id.toLowerCase() === targetId.toLowerCase());
+    if (!record) {
+      setMissingTarget(true);
+    } else if (!canManage || record.isPaid || record.supersededById ||
+        (record.direction !== "PayBank" && !(record.bankDebtAmount && record.bankDebtAmount > 0))) {
+      setReadOnly(record);
+    } else if (record.direction === "PayBank") {
+      void startComplete(record);
+    } else {
+      startCreate(record);
+    }
+  }, [targetId, loading, records, canManage]);
+  const closeTarget = () => { if (targetId) onCloseTarget?.(); };
   const renderActions = (r: SettlementReminder) => r.isPaid ? <Space direction="vertical"><span>{r.paidOn ? `Paid ${dayjs(r.paidOn).format("DD MMM YYYY")}` : "Historical completion"}</span>{r.paymentDocumentId && <DocumentPreviewButton fileName="Settlement payment evidence" downloadUrl={vehicleDocumentContentUrl(r.vehicleId, r.paymentDocumentId)} loadContent={() => getProtectedFileContent(vehicleDocumentContentUrl(r.vehicleId, r.paymentDocumentId!))} />}</Space> : r.supersededById ? "Replaced by bank record" : !canManage ? null : r.direction === "PayBank" ? <Space wrap><Button disabled={busy} onClick={() => startEdit(r)}>Edit details</Button><Button disabled={busy} onClick={() => void startComplete(r)}>Record payment</Button></Space> : <Button disabled={!(r.bankDebtAmount && r.bankDebtAmount > 0)} onClick={() => startCreate(r)}>Review bank debt</Button>;
   return <Space direction="vertical" size="middle" className="fullWidth">
     {error && <Alert type="error" showIcon message={error} />}
+    {missingTarget && <Alert type="warning" showIcon message="This settlement record is no longer available / 结算记录不可用" action={<Button onClick={closeTarget}>Back to settlements / 返回结算</Button>} />}
     <Space wrap>
       <Input className="pageFilterMobileOnly" aria-label="Filter settlement by plate" placeholder="Car plate / 车牌" value={plate} onChange={e => { setPlate(e.target.value); setPage(1); }} allowClear />
       {canManage && <Button type="primary" onClick={() => startCreate()}>New bank settlement / 新增银行结算</Button>}
@@ -83,7 +130,7 @@ export function BankSettlementPanel({ records, vehicles, canManage, refresh }: {
       { title: "Status / 状态", render: (_, r) => <Tag color={r.isPaid ? "green" : "orange"}>{r.supersededById ? "Replaced" : r.isPaid ? "Done" : r.direction === "PayBank" ? "To pay" : "Needs review"}</Tag> },
       { title: "Action / 操作", fixed: "right", render: (_, r) => renderActions(r) }
     ]} />
-    <Modal width={dialogWidths.form} centered title={editing ? "Update bank settlement" : source ? "Review and replace seller settlement" : "New bank settlement"} okText={editing ? "Confirm update" : "Confirm bank settlement"} open={createOpen} confirmLoading={busy} onOk={() => form.submit()} onCancel={() => { if (!busy) setCreateOpen(false); }} maskClosable={false}>
+    <Modal width={dialogWidths.form} centered title={editing ? "Update bank settlement" : source ? "Review and replace seller settlement" : "New bank settlement"} okText={editing ? "Confirm update" : "Confirm bank settlement"} open={createOpen} confirmLoading={busy} onOk={() => form.submit()} onCancel={() => { if (!busy) { setCreateOpen(false); closeTarget(); } }} maskClosable={false}>
       {error && <Alert type="error" message={error} />}
       {source && <Alert type="info" message={`Original seller amount ${formatMoney(source.amount)} stays in history. Confirming replaces its pending task with a bank payment of ${formatMoney(source.bankDebtAmount ?? 0)}.`} />}
       <Form form={form} layout="vertical" disabled={busy} onFinish={async (values: Omit<BankSettlementInput, "deadline"> & { deadline: Dayjs }) => {
@@ -92,30 +139,52 @@ export function BankSettlementPanel({ records, vehicles, canManage, refresh }: {
           const input = { ...values, deadline: values.deadline.format("YYYY-MM-DD") };
           if (editing) await updateBankSettlement(editing.id, { ...input, expectedBankDebtAmount: editing.bankDebtAmount ?? 0, expectedDeadline: editing.deadline, expectedBankName: editing.bankName ?? "", expectedBankAccountNumber: editing.bankAccountNumber ?? "" });
           else await createBankSettlement({ ...input, replacesSettlementId: source?.id });
-          setCreateOpen(false); await refresh();
+          setCreateOpen(false); closeTarget(); await refresh();
         }
         catch (e) { setError(humanizeApiError(e, "Could not save bank settlement.")); }
         finally { setBusy(false); }
       }}>
-        <Form.Item name="vehicleId" label="Car plate" rules={[{ required: true }]}><Select disabled={Boolean(source || editing)} showSearch optionFilterProp="label" options={vehicles.map(v => ({ value: v.id, label: v.plateNumber }))} /></Form.Item>
+        <Form.Item name="vehicleId" label="Vehicle / 车辆" rules={[{ required: true }]}>
+          <Select disabled={Boolean(source || editing)} showSearch optionFilterProp="label"
+            placeholder="Search plate, make or model / 搜索车牌、品牌或车型"
+            options={vehicles.map(vehicle => ({
+              value: vehicle.id,
+              label: [vehicle.plateNumber, [vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(" ")].filter(Boolean).join(" · ")
+            }))} />
+        </Form.Item>
         <Form.Item name="bankDebtAmount" label="Outstanding bank debt" rules={[{ required: true }]}><InputNumber disabled={Boolean(source)} min={0.01} precision={2} className="fullWidth" /></Form.Item>
         <Form.Item name="deadline" label="Settlement deadline" rules={[{ required: true }]}><DatePicker disabled={Boolean(source)} format="DD MMM YYYY" className="fullWidth" /></Form.Item>
         <Form.Item name="bankName" label="Bank name" rules={[{ required: true, whitespace: true, max: 200 }]}><AutoComplete options={banks.map(value => ({ value }))} filterOption={(input, option) => String(option?.value).toLowerCase().includes(input.toLowerCase())} /></Form.Item>
         <Form.Item name="bankAccountNumber" label="Bank account number" rules={[{ required: true, whitespace: true, max: 80 }]}><Input /></Form.Item>
       </Form>
     </Modal>
-    <Modal width={dialogWidths.form} centered title="Confirm full bank settlement / 确认还清" open={Boolean(complete)} confirmLoading={busy} onOk={() => paymentForm.submit()} onCancel={() => { if (!busy) setComplete(undefined); }} maskClosable={false}>
+    <Modal width={dialogWidths.form} centered title="Settlement details / 结算详情" open={Boolean(readOnly)} footer={<Button onClick={() => { setReadOnly(undefined); closeTarget(); }}>Close / 关闭</Button>} onCancel={() => { setReadOnly(undefined); closeTarget(); }}>
+      {readOnly && <Space direction="vertical">
+        <strong>{vehicles.find(vehicle => vehicle.id === readOnly.vehicleId)?.plateNumber ?? "—"}</strong>
+        <span>Payee / 付款对象: {readOnly.direction === "PayBank" ? "Bank / 银行" : readOnly.direction === "CollectFromSeller" ? "Collect from seller / 向卖家收取" : readOnly.direction === "InternalOffset" ? "Internal offset / 内部抵扣" : "Pay seller / 付卖家"}</span>
+        <span>Original amount / 原金额: {formatMoney(readOnly.amount)}</span>
+        <span>Bank debt / 银行欠款: {readOnly.bankDebtAmount == null ? "Not recorded / 未记录" : formatMoney(readOnly.bankDebtAmount)}</span>
+        {readOnly.bankName && <span>Bank / 银行: {readOnly.bankName}</span>}
+        <span>Deadline / 到期日: {dayjs(readOnly.deadline).format("DD MMM YYYY")}</span>
+        <Alert type="info" showIcon message={readOnly.supersededById ? "This record was replaced by a bank settlement / 此记录已由银行结算替代" : readOnly.isPaid ? "This record is already paid / 此记录已付款" : !canManage ? "You cannot edit this record / 不能编辑此记录" : "Bank debt is not recorded. Review the vehicle settlement details first. / 尚未记录银行欠款，请先查看车辆结算资料。"} />
+        {readOnly.isPaid && readOnly.paymentDocumentId && <DocumentPreviewButton fileName="Settlement payment evidence" downloadUrl={vehicleDocumentContentUrl(readOnly.vehicleId, readOnly.paymentDocumentId)} loadContent={() => getProtectedFileContent(vehicleDocumentContentUrl(readOnly.vehicleId, readOnly.paymentDocumentId!))} />}
+      </Space>}
+    </Modal>
+    <Modal width={dialogWidths.form} centered title="Confirm full bank settlement / 确认还清" open={Boolean(complete)} confirmLoading={busy} okButtonProps={{ disabled: Boolean(documentError) }} onOk={() => paymentForm.submit()} onCancel={() => { if (!busy) { documentRequest.current++; setComplete(undefined); closeTarget(); } }} maskClosable={false}>
       {error && <Alert type="error" message={error} />}
       {complete && <>
+        {documentError && <Alert type="error" showIcon message={documentError} action={<Button onClick={() => void startComplete(complete)}>Retry / 重试</Button>} />}
+        <p>{vehicles.find(vehicle => vehicle.id === complete.vehicleId)?.plateNumber ?? "—"}</p>
         <p>{complete.bankName} · {complete.bankAccountNumber} · {formatMoney(complete.bankDebtAmount ?? 0)}</p>
-        <Upload accept=".pdf,.jpg,.jpeg,.png" showUploadList={false} disabled={busy} beforeUpload={file => {
+        <p>Deadline / 到期日: {dayjs(complete.deadline).format("DD MMM YYYY")}</p>
+        <Upload accept=".pdf,.jpg,.jpeg,.png" showUploadList={false} disabled={busy || Boolean(documentError)} beforeUpload={file => {
           setBusy(true); setError(undefined);
           void uploadBankSettlementEvidence(complete.vehicleId, complete.id, file).then(async () => setDocuments(await getVehicleDocumentsStrict(complete.vehicleId))).catch(e => setError(humanizeApiError(e, "Upload failed."))).finally(() => setBusy(false));
           return false;
-        }}><Button disabled={busy}>Upload payment document</Button></Upload>
-        <Form form={paymentForm} layout="vertical" disabled={busy} onFinish={async (values: { paymentDocumentId: string; paidOn: Dayjs }) => {
+        }}><Button disabled={busy || Boolean(documentError)}>Upload payment document</Button></Upload>
+        <Form form={paymentForm} layout="vertical" disabled={busy || Boolean(documentError)} onFinish={async (values: { paymentDocumentId: string; paidOn: Dayjs }) => {
           setBusy(true); setError(undefined);
-          try { await completeBankSettlement(complete.id, { paymentDocumentId: values.paymentDocumentId, paidOn: values.paidOn.format("YYYY-MM-DD"), expectedBankDebtAmount: complete.bankDebtAmount ?? 0, expectedDeadline: complete.deadline, expectedBankName: complete.bankName ?? "", expectedBankAccountNumber: complete.bankAccountNumber ?? "" }); setComplete(undefined); await refresh(); }
+          try { await completeBankSettlement(complete.id, { paymentDocumentId: values.paymentDocumentId, paidOn: values.paidOn.format("YYYY-MM-DD"), expectedBankDebtAmount: complete.bankDebtAmount ?? 0, expectedDeadline: complete.deadline, expectedBankName: complete.bankName ?? "", expectedBankAccountNumber: complete.bankAccountNumber ?? "" }); setComplete(undefined); closeTarget(); await refresh(); }
           catch (e) { setError(humanizeApiError(e, "Could not confirm payment.")); }
           finally { setBusy(false); }
         }}>

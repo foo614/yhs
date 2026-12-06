@@ -22,12 +22,12 @@ import { DocumentPreviewButton } from "../shared/DocumentPreviewButton";
 import { StaffShiftCalendar } from "./StaffShiftCalendar";
 import dayjs from "dayjs";
 import { compareRecordDates, newestRecordsFirst } from "../../recordDates";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { TabsProps } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import type { TablePaginationConfig } from "antd/es/table/interface";
-import { getHrMedicalCertificateContent, previewHrLeaveRequest } from "../../api";
+import { getHrLeaveRequestsStrict, getHrMedicalCertificateContent, previewHrLeaveRequest } from "../../api";
 import { MissingUploadReminder } from "../shared/MissingUploadReminder";
 import { formatMoneyInput, parseMoneyInput } from "../../money";
 import "./HrSalaryPage.css";
@@ -72,6 +72,8 @@ const defaultPayrollProfile = { employmentType: "Monthly", monthlyBaseSalary: 0,
 
 type HrSalaryPageProps = {
   currentUser: CurrentUser | null;
+  initialLeaveId?: string;
+  onCloseLeaveTarget?: () => void;
   staffUsers: StaffUser[];
   attendance: HrAttendanceRecord[];
   attendanceDashboard: HrAttendanceDashboardSummary | null;
@@ -502,6 +504,8 @@ export function HrAttendanceDashboard({ summary, staff, onReviewAttendance, punc
 
 export function HrSalaryPage({
   currentUser,
+  initialLeaveId,
+  onCloseLeaveTarget,
   staffUsers,
   attendance,
   attendanceDashboard,
@@ -587,6 +591,22 @@ export function HrSalaryPage({
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const decisionSubmittingRef = useRef(false);
   const [activeTab, setActiveTab] = useState("attendance");
+  const [targetLeaveRevision, setTargetLeaveRevision] = useState(0);
+  const [targetLeaveResult, setTargetLeaveResult] = useState<{ id: string; record?: HrLeaveRequest; error?: string }>();
+  useEffect(() => { setDecisionError(null); }, [initialLeaveId]);
+  useLayoutEffect(() => {
+    if (!initialLeaveId || !currentUser || !isHrManager) return;
+    let active = true;
+    setActiveTab("leave");
+    setTargetLeaveResult(undefined);
+    void getHrLeaveRequestsStrict().then(records => {
+      if (active) setTargetLeaveResult({ id: initialLeaveId, record: records.find(record => record.id.toLowerCase() === initialLeaveId.toLowerCase()) });
+    }).catch(error => {
+      if (active) setTargetLeaveResult({ id: initialLeaveId, error: humanizeApiError(error, "Leave request could not be loaded.") });
+    });
+    return () => { active = false; };
+  }, [initialLeaveId, currentUser?.id, isHrManager, targetLeaveRevision]);
+  const targetLeave = targetLeaveResult && targetLeaveResult.id === initialLeaveId ? targetLeaveResult.record : undefined;
   const [savedPayslipPeriodId, setSavedPayslipPeriodId] = useState<string>();
   const [draftPayMonth, setDraftPayMonth] = useState<dayjs.Dayjs>();
   const selectedPayslipPeriodId = draftPayMonth ? undefined : savedPayslipPeriodId;
@@ -1755,6 +1775,43 @@ export function HrSalaryPage({
         />
       </div>
       <Tabs className="hrSectionTabs" activeKey={activeTab} onChange={changeTab} items={visibleSectionItems} />
+      {initialLeaveId && <BusinessDialog open title="Leave request / 请假申请" onClose={() => { if (!decisionSubmitting) onCloseLeaveTarget?.(); }}
+        closable={!decisionSubmitting} keyboard={!decisionSubmitting}
+        footer={<Button disabled={Boolean(decisionSubmitting)} onClick={() => onCloseLeaveTarget?.()}>Close / 关闭</Button>}>
+        {!currentUser ? <Typography.Text>Loading / 加载中</Typography.Text>
+          : !isHrManager ? <Alert type="warning" showIcon message="Only HR or Boss Admin can review leave requests / 只有人事或 Boss Admin 可以审核请假申请" />
+          : !targetLeaveResult || targetLeaveResult.id !== initialLeaveId ? <Typography.Text>Loading leave request / 正在加载请假申请</Typography.Text>
+          : targetLeaveResult.error ? <Alert type="error" showIcon message={targetLeaveResult.error} action={<Button onClick={() => setTargetLeaveRevision(value => value + 1)}>Retry / 重试</Button>} />
+          : !targetLeave ? <Alert type="warning" showIcon message="This leave request is no longer available / 请假申请不可用" />
+          : <Space direction="vertical" className="fullWidth">
+            <Descriptions column={1} size="small" items={[
+              { key: "staff", label: "Staff / 员工", children: staffName(targetLeave.staffUserId, visibleStaff) },
+              { key: "type", label: "Type / 类型", children: leaveTypeLabel(targetLeave.type) },
+              { key: "dates", label: "Dates / 日期", children: leaveDateRangeLabel(targetLeave) },
+              { key: "days", label: "Days / 天数", children: targetLeave.days },
+              { key: "status", label: "Status / 状态", children: <Tag color={leaveStatusColor(targetLeave.status)}>{leaveStatusLabel(targetLeave.status)}</Tag> },
+              { key: "reason", label: "Reason / 原因", children: targetLeave.reason || "-" },
+              ...(targetLeave.decisionNotes ? [{ key: "decision", label: "Decision notes / 审核备注", children: targetLeave.decisionNotes }] : [])
+            ]} />
+            {targetLeave.medicalCertificateDocumentId ? <DocumentPreviewButton fileName="Medical certificate / 病假单" downloadUrl={mcContentUrl(targetLeave.id)} loadContent={() => getHrMedicalCertificateContent(targetLeave.id)} previewLabel="Preview MC" downloadLabel="Download MC" />
+              : targetLeave.type === "MedicalLeave" && <Tag color="red">MC Missing / 缺少病假单</Tag>}
+            {decisionError && <Alert type="error" showIcon message="The HR decision was not saved" description={decisionError} />}
+            {targetLeave.status === "Pending" && <Space wrap>
+              {(["Approved", "Rejected"] as const).map(status => <Popconfirm key={status}
+                title={status === "Approved" ? "Approve this leave request? / 批准此请假申请？" : "Reject this leave request? / 拒绝此请假申请？"}
+                description={status === "Approved" && targetLeave.type === "MedicalLeave" && !targetLeave.medicalCertificateDocumentId
+                  ? "Without MC, annual leave will cover the full request if sufficient; otherwise it will be unpaid. / 无病假单时，年假足够则全额扣年假，否则按无薪假处理。" : undefined}
+                onConfirm={() => runDecision(`leave:${targetLeave.id}:${status}`, async () => {
+                  try { await onDecideLeave(targetLeave.id, status); }
+                  finally { setTargetLeaveRevision(value => value + 1); }
+                })}>
+                <Button type={status === "Approved" ? "primary" : "default"} danger={status === "Rejected"} disabled={Boolean(decisionSubmitting)} loading={decisionSubmitting === `leave:${targetLeave.id}:${status}`}>
+                  {status === "Approved" ? "Approve / 批准" : "Reject / 拒绝"}
+                </Button>
+              </Popconfirm>)}
+            </Space>}
+          </Space>}
+      </BusinessDialog>}
       {selectedPunch && <BusinessDialog open title={staffName(selectedPunch.staffUserId, visibleStaff)} onClose={() => setSelectedPunch(undefined)}
         footer={<Button onClick={() => setSelectedPunch(undefined)}>Close / 关闭</Button>}>
         <Descriptions title="Punch details / 打卡明细" size="small" column={1} items={[

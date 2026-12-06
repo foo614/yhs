@@ -2829,6 +2829,10 @@ export async function getHrLeaveRequests(): Promise<HrLeaveRequest[]> {
   return getWithNetworkFallback("/api/hr/leave-requests", fallbackHrLeaveRequests());
 }
 
+export async function getHrLeaveRequestsStrict(): Promise<HrLeaveRequest[]> {
+  return request<HrLeaveRequest[]>("/api/hr/leave-requests");
+}
+
 export async function getHrPublicHolidays(year = new Date().getFullYear()): Promise<HrPublicHoliday[]> {
   return getWithNetworkFallback(`/api/hr/public-holidays?year=${year}`, []);
 }

@@ -2604,9 +2604,11 @@ export function FinancePage({
 
         </Form>
       </BusinessDialog>
+      {!canApproveManagementReview && financeTab === "settlements" && dashboardFocus.settlementId &&
+        <Alert type="warning" showIcon message="Only Boss Admin can open settlement records / 只有 Boss Admin 可以查看结算记录" />}
       {canApproveManagementReview && financeTab === "settlements" && <ProCard title="Bank settlement / 银行结算">
         {settlementLoadError ? <Alert type="error" message="Settlement records could not be loaded" description={settlementLoadError} action={<Button onClick={() => void onRetrySettlements?.()}>Retry</Button>} /> :
-          <BankSettlementPanel records={settlements.filter(row => matchesDashboardFinanceFocus(dashboardFocus, row.vehicleId, settlementMatchesDashboardAttention(row, dashboardFocus.attention, dashboardToday)))} vehicles={vehicles} canManage={canApproveManagementReview && !settlementRefreshing} refresh={async () => { await onRetrySettlements?.(); }} />}
+          <BankSettlementPanel records={dashboardFocus.settlementId ? settlements : settlements.filter(row => matchesDashboardFinanceFocus(dashboardFocus, row.vehicleId, settlementMatchesDashboardAttention(row, dashboardFocus.attention, dashboardToday)))} vehicles={vehicles} canManage={canApproveManagementReview && !settlementRefreshing} loading={settlementRefreshing} targetId={dashboardFocus.settlementId} onCloseTarget={() => onClearDashboardFocus("settlements")} refresh={async () => { await onRetrySettlements?.(); }} />}
       </ProCard>}
 
       {financeTab === "commissions" && <ProCard

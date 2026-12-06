@@ -948,6 +948,7 @@ export default function App() {
     [currentRoles, currentUser?.id]
   );
   const dashboardDrilldown = useMemo(() => dashboardDrilldownFromRouteUrl(routeUrl), [routeUrl]);
+  const targetRepairId = new URLSearchParams(routeUrl.split("?")[1]).get("repairId") ?? undefined;
   const navigateTo = (path: string) => {
     const nextPath = normalizeRoutePath(path);
     const nextUrl = path.includes("?") ? path : nextPath;
@@ -1494,7 +1495,9 @@ export default function App() {
           )}
           {pathname === "/repairs" && (
             <RepairPage
-              initialRepairId={new URLSearchParams(routeUrl.split("?")[1] ?? "").get("repairId") ?? undefined}
+              key={targetRepairId ?? "list"}
+              onCloseTarget={() => navigateTo("/repairs")}
+              initialRepairId={targetRepairId}
               resumeOcrJobId={new URLSearchParams(routeUrl.split("?")[1] ?? "").get("ocrJobId") ?? undefined}
               vehicles={vehicleLookup}
               supplierInvoices={supplierInvoices}
@@ -1663,6 +1666,8 @@ export default function App() {
           {pathname === "/hr-salary" && (
             <HrSalaryModulePage
               currentUser={currentUser}
+              initialLeaveId={new URLSearchParams(routeUrl.split("?")[1] ?? "").get("leaveId") || undefined}
+              onCloseLeaveTarget={() => navigateTo("/hr-salary")}
               staffUsers={hrStaffUsers}
               attendance={hrAttendance}
   attendanceDashboard={hrAttendanceDashboard}
@@ -3454,6 +3459,7 @@ function repairVehicleDescription(vehicle: Pick<VehicleLookup, "year" | "make" |
 
 function RepairPage({
   initialRepairId,
+  onCloseTarget,
   resumeOcrJobId,
   vehicles,
   supplierInvoices,
@@ -3468,6 +3474,7 @@ function RepairPage({
   onUploadDocument
 }: {
   initialRepairId?: string;
+  onCloseTarget: () => void;
   resumeOcrJobId?: string;
   vehicles: VehicleLookup[];
   supplierInvoices: SupplierInvoice[];
@@ -3482,7 +3489,6 @@ function RepairPage({
   onUploadDocument: (vehicleId: string, file: File, category: DocumentCategory) => Promise<void>;
 }) {
   const [uploadRepairId, setUploadRepairId] = useState(initialRepairId ?? "");
-  useEffect(() => { if (initialRepairId) setUploadRepairId(initialRepairId); }, [initialRepairId]);
   const [editSupplierInvoiceId, setEditSupplierInvoiceId] = useState("");
   const [repairCreateOpen, setRepairCreateOpen] = useState(false);
   const [supplierCreateOpen, setSupplierCreateOpen] = useState(false);
@@ -3642,11 +3648,15 @@ function RepairPage({
       onOk: () => onApproveRepair(repair.id, repair.approvalNotes)
     });
   };
+  if (initialRepairId && !selectedRepair) {
+    return <Alert type="info" showIcon message="Repair record unavailable / 暂未找到该整备记录"
+      action={<Button onClick={onCloseTarget}>Back to Repair List</Button>} />;
+  }
   if (selectedRepair) {
     const hasBatchReceipt = repairReceipts.some(({ receipt }) => Boolean(receipt.sourceRepairReceiptId));
     return (
       <Space direction="vertical" size={16} className="fullWidth">
-        <Button onClick={() => setUploadRepairId("")}>Back to Repair List</Button>
+        <Button onClick={() => initialRepairId ? onCloseTarget() : setUploadRepairId("")}>Back to Repair List</Button>
         <ProCard title={`Repair Details / 整备详情 - ${plateFor(vehicles, selectedRepair.vehicleId)}`}>
           <Descriptions size="small" column={{ xs: 1, md: 3 }}>
             <Descriptions.Item label="Work status / 工作状态"><Tag color={selectedRepair.checklistDone ? "green" : "orange"}>{selectedRepair.checklistDone ? "Completed" : "In progress"}</Tag></Descriptions.Item>
