@@ -4565,6 +4565,8 @@ backOffice.MapGet("/finance-invoices/{invoiceId:guid}/content", async (Guid invo
             if (await TradeInCredits.HasActiveReservationsAsync(db, vehicle.Id))
                 return Results.Conflict(new ApiError("Reverse the active trade-in credit before changing the acquisition's bank debt."));
             if (request.BankName is null || request.BankAccountNumber is null) return Results.BadRequest(new ApiError("Bank name and account number are required."));
+            if (request.ConfirmUnrecordedBankDebt && request.ReplacesSettlementId is null)
+                return Results.BadRequest(new ApiError("Select the historical settlement to review."));
             SettlementReminder? source = null;
             if (request.ReplacesSettlementId is { } sourceId)
             {
@@ -4574,12 +4576,18 @@ backOffice.MapGet("/finance-invoices/{invoiceId:guid}/content", async (Guid invo
                 {
                     return Results.Conflict(new ApiError("This settlement was already replaced. Refresh to view the existing bank settlement."));
                 }
-                if (source.IsPaid || source.Direction == SettlementDirection.PayBank || source.BankDebtAmount is not > 0)
-                    return Results.Conflict(new ApiError("This historical settlement cannot be converted. Missing bank debt needs manual review."));
+                if (source.IsPaid || source.Direction == SettlementDirection.PayBank)
+                    return Results.Conflict(new ApiError("This historical settlement cannot be converted."));
+                if (request.ConfirmUnrecordedBankDebt && source.Direction == SettlementDirection.InternalOffset)
+                    return Results.Conflict(new ApiError("Only a historical seller settlement can use a verified unrecorded bank debt."));
                 if (await db.SettlementReminders.AnyAsync(x => x.VehicleId == vehicle.Id && x.Id != source.Id && !x.IsPaid && x.SupersededById == null))
                     return Results.Conflict(new ApiError("Multiple pending settlements need manual review before conversion."));
-                if (source.BankDebtAmount != request.BankDebtAmount || source.Deadline != request.Deadline)
+                if (source.Deadline != request.Deadline || (request.ConfirmUnrecordedBankDebt
+                    ? source.BankDebtAmount is not (null or 0)
+                    : source.BankDebtAmount is not > 0 || source.BankDebtAmount != request.BankDebtAmount))
                     return Results.Conflict(new ApiError("Bank debt or deadline changed. Refresh and review the source settlement."));
+                if (request.ConfirmUnrecordedBankDebt && request.BankDebtAmount <= 0)
+                    return Results.BadRequest(new ApiError("Enter a positive verified bank debt amount."));
             }
             else if (await db.SettlementReminders.AnyAsync(x => x.VehicleId == vehicle.Id && !x.IsPaid && x.SupersededById == null && x.Direction != SettlementDirection.PayBank))
                 return Results.Conflict(new ApiError("Review and replace the existing seller settlement before creating a bank payment."));
@@ -4588,7 +4596,8 @@ backOffice.MapGet("/finance-invoices/{invoiceId:guid}/content", async (Guid invo
 
             var record = source is null
                 ? BankSettlementRules.Create(vehicle, request.BankDebtAmount, request.Deadline, request.BankName, request.BankAccountNumber)
-                : BankSettlementRules.PrepareReplacement(source, request.BankName, request.BankAccountNumber);
+                : BankSettlementRules.PrepareReplacement(source, request.BankName, request.BankAccountNumber,
+                    request.ConfirmUnrecordedBankDebt ? request.BankDebtAmount : null);
             var validation = BankSettlementRules.Validate(record);
             if (!validation.IsValid) return Results.BadRequest(validation);
             db.SettlementReminders.Add(record);

@@ -17,6 +17,83 @@ namespace YSHeng.Api.Tests;
 public sealed class BankInvoicePostgresTests
 {
     [BankInvoicePostgresFact]
+    public async Task Confirmed_unrecorded_bank_debt_replaces_only_the_reviewed_open_historical_record()
+    {
+        var connection = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("WHATSAPP_TEST_POSTGRES")) { Pooling = false };
+        Assert.Contains(connection.Host, new[] { "127.0.0.1", "localhost" });
+        Assert.Equal("whatsapp_ci", connection.Database);
+        var database = "settlement_test_" + Guid.NewGuid().ToString("N");
+        await using (var admin = new NpgsqlConnection(connection.ConnectionString))
+        {
+            await admin.OpenAsync();
+            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\"", admin);
+            await create.ExecuteNonQueryAsync();
+        }
+        connection.Database = database;
+        await using var factory = new BankInvoiceFactory(connection.ConnectionString);
+        using var boss = factory.CreateClient();
+        using var anonymous = factory.CreateClient(new() { AllowAutoRedirect = false });
+        await LoginAsync(boss, "bank-copy-admin@example.test");
+        using (var setup = await boss.PostAsJsonAsync("/api/admin/users", new { email = "settlement-finance@example.test", displayName = "Finance", password = "Synthetic-CI-123!", role = "Finance" }))
+            Assert.Equal(HttpStatusCode.Created, setup.StatusCode);
+        using var finance = factory.CreateClient(new() { AllowAutoRedirect = false });
+        await LoginAsync(finance, "settlement-finance@example.test");
+
+        var due = BusinessClock.Today();
+        var vehicle = new Vehicle { PlateNumber = "QA90", Make = "Synthetic", Model = "Sedan", Year = 2020, ChassisNumber = "QA90CH", EngineNumber = "QA90EN" };
+        var secondVehicle = vehicle with { Id = Guid.NewGuid(), PlateNumber = "QA91", ChassisNumber = "QA91CH", EngineNumber = "QA91EN" };
+        var knownVehicle = vehicle with { Id = Guid.NewGuid(), PlateNumber = "QA92", ChassisNumber = "QA92CH", EngineNumber = "QA92EN" };
+        var source = new SettlementReminder { VehicleId = vehicle.Id, Direction = SettlementDirection.PaySeller, Amount = 5000m, BankDebtAmount = null, PurchasePriceSnapshot = 20000m, Deadline = due };
+        var zero = source with { Id = Guid.NewGuid(), VehicleId = secondVehicle.Id, BankDebtAmount = 0m };
+        var known = source with { Id = Guid.NewGuid(), VehicleId = knownVehicle.Id, BankDebtAmount = 12000m };
+        var paid = source with { Id = Guid.NewGuid(), IsPaid = true };
+        var replaced = source with { Id = Guid.NewGuid(), SupersededById = Guid.NewGuid() };
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.AddRange(vehicle, secondVehicle, knownVehicle, source, zero, known, paid, replaced);
+        await db.SaveChangesAsync();
+
+        var request = new BankSettlementRequest(vehicle.Id, 15000m, due, "Test Bank", "00123", source.Id, true);
+        using (var denied = await anonymous.PostAsJsonAsync("/api/bank-settlements", request)) Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+        using (var denied = await finance.PostAsJsonAsync("/api/bank-settlements", request)) Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using (var denied = await boss.PostAsJsonAsync("/api/bank-settlements", request with { ReplacesSettlementId = null })) Assert.Equal(HttpStatusCode.BadRequest, denied.StatusCode);
+        using (var denied = await boss.PostAsJsonAsync("/api/bank-settlements", request with { ConfirmUnrecordedBankDebt = false })) Assert.Equal(HttpStatusCode.Conflict, denied.StatusCode);
+        using (var denied = await boss.PostAsJsonAsync("/api/bank-settlements", request with { BankDebtAmount = 0m })) Assert.Equal(HttpStatusCode.BadRequest, denied.StatusCode);
+        using (var denied = await boss.PostAsJsonAsync("/api/bank-settlements", request with { Deadline = due.AddDays(1) })) Assert.Equal(HttpStatusCode.Conflict, denied.StatusCode);
+        using (var denied = await boss.PostAsJsonAsync("/api/bank-settlements", request with { VehicleId = secondVehicle.Id })) Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
+        using (var denied = await boss.PostAsJsonAsync("/api/bank-settlements", request with { VehicleId = knownVehicle.Id, ReplacesSettlementId = known.Id, BankDebtAmount = 12000m })) Assert.Equal(HttpStatusCode.Conflict, denied.StatusCode);
+        using (var denied = await boss.PostAsJsonAsync("/api/bank-settlements", request with { ReplacesSettlementId = paid.Id })) Assert.Equal(HttpStatusCode.Conflict, denied.StatusCode);
+        using (var denied = await boss.PostAsJsonAsync("/api/bank-settlements", request with { ReplacesSettlementId = replaced.Id })) Assert.Equal(HttpStatusCode.Conflict, denied.StatusCode);
+
+        using var created = await boss.PostAsJsonAsync("/api/bank-settlements", request);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var replacement = await created.Content.ReadFromJsonAsync<JsonElement>();
+        var replacementId = replacement.GetProperty("id").GetGuid();
+        Assert.Equal(source.Id, replacement.GetProperty("replacesSettlementId").GetGuid());
+        Assert.Equal(vehicle.Id, replacement.GetProperty("vehicleId").GetGuid());
+        Assert.Equal(15000m, replacement.GetProperty("amount").GetDecimal());
+        Assert.False(replacement.GetProperty("isPaid").GetBoolean());
+        using (var duplicate = await boss.PostAsJsonAsync("/api/bank-settlements", request)) Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+
+        var concurrent = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => boss.PostAsJsonAsync("/api/bank-settlements", request with { VehicleId = secondVehicle.Id, ReplacesSettlementId = zero.Id })));
+        Assert.Equal(new[] { HttpStatusCode.Created, HttpStatusCode.Conflict }.Order(), concurrent.Select(response => response.StatusCode).Order());
+        foreach (var response in concurrent) response.Dispose();
+
+        db.ChangeTracker.Clear();
+        var preserved = await db.SettlementReminders.SingleAsync(item => item.Id == source.Id);
+        Assert.Null(preserved.BankDebtAmount);
+        Assert.Equal(5000m, preserved.Amount);
+        Assert.Equal(20000m, preserved.PurchasePriceSnapshot);
+        Assert.Equal(replacementId, preserved.SupersededById);
+        Assert.False(preserved.IsPaid);
+        Assert.Equal(0m, (await db.SettlementReminders.SingleAsync(item => item.Id == zero.Id)).BankDebtAmount);
+        Assert.Single(await db.SettlementReminders.Where(item => item.ReplacesSettlementId == source.Id).ToListAsync());
+        Assert.Single(await db.SettlementReminders.Where(item => item.ReplacesSettlementId == zero.Id).ToListAsync());
+        Assert.Contains(await db.AuditLogs.ToListAsync(), item => item.EntityId == source.Id && item.Action == "settlementReminder.superseded");
+        Assert.Contains(await db.AuditLogs.ToListAsync(), item => item.EntityId == replacementId && item.Action == "bankSettlement.created");
+    }
+
+    [BankInvoicePostgresFact]
     public async Task Bank_copy_is_immutable_and_only_matching_full_disbursement_clears_boss_reminder()
     {
         var connection = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("WHATSAPP_TEST_POSTGRES")) { Pooling = false };

@@ -11,11 +11,14 @@ public static class BankSettlementRules
         Deadline = deadline, BankName = bankName.Trim(), BankAccountNumber = accountNumber.Trim()
     };
 
-    public static SettlementReminder PrepareReplacement(SettlementReminder source, string bankName, string accountNumber)
+    public static SettlementReminder PrepareReplacement(SettlementReminder source, string bankName, string accountNumber, decimal? confirmedUnrecordedDebt = null)
     {
-        if (source.IsPaid || source.SupersededById.HasValue || source.Direction == SettlementDirection.PayBank || source.BankDebtAmount is not > 0)
-            throw new InvalidOperationException("Only an open seller settlement with recorded bank debt can be replaced after review.");
-        return Create(new Vehicle { Id = source.VehicleId, OwnerId = source.OwnerId }, source.BankDebtAmount.Value, source.Deadline, bankName, accountNumber)
+        if (source.IsPaid || source.SupersededById.HasValue || source.Direction == SettlementDirection.PayBank ||
+            (confirmedUnrecordedDebt.HasValue
+                ? source.Direction == SettlementDirection.InternalOffset || source.BankDebtAmount is not (null or 0) || confirmedUnrecordedDebt is not > 0
+                : source.BankDebtAmount is not > 0))
+            throw new InvalidOperationException("Only an open seller settlement with reviewed bank debt can be replaced.");
+        return Create(new Vehicle { Id = source.VehicleId, OwnerId = source.OwnerId }, confirmedUnrecordedDebt ?? source.BankDebtAmount!.Value, source.Deadline, bankName, accountNumber)
             with { ReplacesSettlementId = source.Id };
     }
 
