@@ -189,6 +189,7 @@ export type UpdateInspectionPaperworkRequest = Pick<CreateInspectionRequest,
 
 export type Vehicle = {
   id: string;
+  saleKind?: "Cash" | "Financed" | null;
   plateNumber: string;
   chassisNumber?: string;
   engineNumber?: string;
@@ -233,8 +234,8 @@ export type Vehicle = {
   outstationPickupBookingSlip?: string;
 };
 
-export type VehicleLookup = Pick<Vehicle, "id" | "plateNumber" | "make" | "model" | "stockOwner" | "status" | "customerId"> &
-  Partial<Pick<Vehicle, "year" | "sellingPrice" | "additionalCharges" | "salesAgentUserId">>;
+export type VehicleLookup = { deliveryEligible?: boolean | null } & Pick<Vehicle, "id" | "plateNumber" | "make" | "model" | "stockOwner" | "status" | "customerId"> &
+  Partial<Pick<Vehicle, "year" | "sellingPrice" | "additionalCharges" | "salesAgentUserId" | "saleKind">>;
 
 export type FinanceVehicleOption = Pick<Vehicle, "id" | "plateNumber" | "make" | "model" | "status" | "customerId" | "sellingPrice" | "additionalCharges">;
 
@@ -877,6 +878,7 @@ export type SalesWorkboard = {
 export type PaymentRecord = {
   id: string;
   vehicleId: string;
+  saleKind?: "Cash" | "Financed" | null;
   nettPrice: number;
   status: PaymentStatus;
   receiptNumber?: string;
@@ -913,6 +915,7 @@ export type PaymentRecord = {
   collectedAmount?: number;
   balanceAmount?: number;
   availableToAllocate?: number;
+  unlinkedDepositAmount?: number;
   receivableStatus?: ReceivableStatus;
 };
 
@@ -3065,6 +3068,10 @@ export async function updateVehicle(vehicle: Vehicle): Promise<Vehicle> {
   });
 }
 
+export async function registerCashSale(vehicleId: string, customerId: string): Promise<Vehicle> {
+  return request<Vehicle>(`/api/vehicles/${vehicleId}/cash-sale`, { method: "POST", body: JSON.stringify({ customerId }) });
+}
+
 export async function exportStockList(source?: VehiclePurchaseSource, includeSold = false, format: "xlsx" | "pdf" = "xlsx"): Promise<Blob> {
   const query = new URLSearchParams();
   if (source) query.set("source", source);
@@ -3447,6 +3454,12 @@ export async function createPayment(payment: PaymentRecord): Promise<PaymentReco
   return request<PaymentRecord>("/api/payments", {
     method: "POST",
     body: JSON.stringify(payment)
+  });
+}
+
+export function recordLoanAgreementSigningDate(loanId: string, agreementSignedAt: string, reason: string): Promise<LoanApplication> {
+  return request<LoanApplication>(`/api/loans/${encodeURIComponent(loanId)}/agreement-signing-date`, {
+    method: "POST", body: JSON.stringify({ agreementSignedAt, reason })
   });
 }
 
@@ -4729,7 +4742,8 @@ export type BookingBook = "YSHengAuto" | "YSHengAutomotive";
 export type BookingDeposit = {
   id: string; vehicleId: string; plateNumber: string; customerId: string; customerName: string;
   accountingBook: BookingBook; method: "Cash" | "BankTransfer"; amount: number; receivedDate: string; reference: string;
-  status: "Pending" | "Confirmed" | "Linked" | "Reversed"; createdBy: string;
+  status: "Pending" | "Confirmed" | "Linked" | "Reversed" | "Cancelled"; createdBy: string;
+  cancellationOutcome?: "Refunded" | "Forfeited"; cancellationAlreadyPosted?: boolean; cancellationReference?: string; cancellationReason?: string;
   hasEvidence?: boolean; cashHandoverId?: string; cashHandoverStatus?: CashHandoverStatus; cashReceivedBy?: string;
   paymentRecordId?: string; financeInvoiceId?: string; officialReceiptNumber?: string; officialReceiptId?: string;
 };
@@ -4741,10 +4755,20 @@ export type BankInvoice = {
   depositAmount: number; downPaymentAmount?: number; insuranceAmount: number; roadTaxAmount: number; otherCharges: number; discountAmount: number;
   registrationFee: number; insuranceIncludedInPrice: boolean; roadTaxIncludedInPrice: boolean; remarks?: string; postedDate?: string; followUpDate?: string; isFollowUpDue?: boolean;
 };
+export type LoanBookingDepositOptions = {
+  deposits: { id: string; amount: number; receivedDate: string; accountingBook: BookingBook }[];
+  invoices: { paymentRecordId: string; invoiceNumber: string; accountingBook: BookingBook | null }[];
+};
+export const loanBookingDepositOptions = (loanId: string) => request<LoanBookingDepositOptions>(`/api/loan-booking-deposits/${encodeURIComponent(loanId)}`);
+export const linkLoanBookingDeposit = (loanId: string, depositId: string, paymentRecordId: string, accountingBook: BookingBook) =>
+  request<BookingDeposit>(`/api/loan-booking-deposits/${encodeURIComponent(loanId)}/${encodeURIComponent(depositId)}/link`, { method: "POST", body: JSON.stringify({ paymentRecordId, accountingBook }) });
+export const vehicleBookingDepositOptions = (vehicleId: string) => request<LoanBookingDepositOptions>(`/api/vehicle-booking-deposits/${encodeURIComponent(vehicleId)}`);
+export const linkVehicleBookingDeposit = (vehicleId: string, depositId: string, paymentRecordId: string, accountingBook: BookingBook) =>
+  request<BookingDeposit>(`/api/vehicle-booking-deposits/${encodeURIComponent(vehicleId)}/${encodeURIComponent(depositId)}/link`, { method: "POST", body: JSON.stringify({ paymentRecordId, accountingBook }) });
 export const bookingDepositList = () => request<BookingDeposit[]>("/api/booking-deposits");
 export const createBookingDeposit = (data: FormData) => request<BookingDeposit>("/api/booking-deposits", { method: "POST", body: data });
-export function updateBookingDeposit(id: string, action: "confirm" | "link" | "reverse", values: object = {}) {
-  const path = { confirm: `/api/booking-deposits/${id}/confirm`, link: `/api/booking-deposits/${id}/link`, reverse: `/api/booking-deposits/${id}/reverse` }[action];
+export function updateBookingDeposit(id: string, action: "confirm" | "link" | "reverse" | "cancel", values: object = {}) {
+  const path = { confirm: `/api/booking-deposits/${id}/confirm`, link: `/api/booking-deposits/${id}/link`, reverse: `/api/booking-deposits/${id}/reverse`, cancel: `/api/booking-deposits/${id}/cancel` }[action];
   return request<BookingDeposit>(path, { method: "POST", body: JSON.stringify(values) });
 }
 export const bankInvoiceList = () => request<BankInvoice[]>("/api/bank-invoices");

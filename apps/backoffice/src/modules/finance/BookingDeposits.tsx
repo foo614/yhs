@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, DatePicker, Form, Input, InputNumber, Popconfirm, Select, Space, Tag, Typography } from "antd";
 import dayjs from "dayjs";
-import { acceptCashHandover, bookingDepositFile, bookingDepositList, createBookingDeposit, getProtectedFileContent, humanizeApiError, recordCashHandover, requestCashHandover, updateBookingDeposit } from "../../api";
-import type { BookingBook, BookingDeposit, CurrentUser, Customer, PaymentRecord, VehicleLookup } from "../../api";
+import { acceptCashHandover, bookingDepositFile, bookingDepositList, createBookingDeposit, getProtectedFileContent, humanizeApiError, recordCashHandover, requestCashHandover, updateBookingDeposit, loanBookingDepositOptions, linkLoanBookingDeposit, vehicleBookingDepositOptions, linkVehicleBookingDeposit } from "../../api";
+import type { BookingBook, BookingDeposit, CurrentUser, Customer, PaymentRecord, VehicleLookup, LoanBookingDepositOptions } from "../../api";
 import { singaporeTodayIsoDate } from "../../dashboard";
 import { formatMoney } from "../../money";
 import { dialogWidths } from "../shared/dialogSizing";
@@ -25,13 +25,16 @@ function DepositRegister({ vehicles, customers, payments, currentUser, refresh, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [mode, setMode] = useState<"list" | "new" | "link" | "reverse">("list");
+  const [mode, setMode] = useState<"list" | "new" | "link" | "reverse" | "cancel">("list");
   const [selected, setSelected] = useState<BookingDeposit>();
   const [evidence, setEvidence] = useState<File>();
   const [requestKey, setRequestKey] = useState("");
   const [invoiceId, setInvoiceId] = useState<string>();
   const [invoiceBook, setInvoiceBook] = useState<BookingBook>();
   const [reason, setReason] = useState("");
+  const [outcome, setOutcome] = useState<"Refunded" | "Forfeited">();
+  const [posted, setPosted] = useState<boolean>();
+  const [cancelReference, setCancelReference] = useState("");
   const [form] = Form.useForm<DepositForm>();
   const vehicleId = Form.useWatch("vehicleId", form);
   const method = Form.useWatch("method", form);
@@ -86,6 +89,7 @@ function DepositRegister({ vehicles, customers, payments, currentUser, refresh, 
             <div>{formatMoney(row.amount)} · {row.receivedDate} · {books.find(b => b.value === row.accountingBook)?.label} · {row.method === "Cash" ? "Cash / 现金" : "Bank transfer / 转账"}</div>
             {cash && <div>Cash custody / 现金交接 · {row.cashHandoverStatus}</div>}
             {row.officialReceiptNumber && <div>{row.officialReceiptNumber}</div>}
+            {row.status === "Cancelled" && <div>Cancellation / 取消: {row.cancellationOutcome} · {row.cancellationAlreadyPosted ? "Already posted; accounting adjustment needs review / 已入账，请核对账务调整" : "Not posted / 未入账"} · {row.cancellationReference} · {row.cancellationReason}</div>}
             <Space wrap>
               {(finance || own) && row.hasEvidence && <DocumentPreviewButton fileName="Bank proof" previewLabel="View proof" downloadUrl={proofUrl} loadContent={() => getProtectedFileContent(proofUrl)} />}
               {boss && !own && row.status === "Pending" && row.method === "BankTransfer" && <Popconfirm title="Confirm the deposit is in the company bank account?" onConfirm={() => perform(() => updateBookingDeposit(row.id, "confirm"), "Deposit confirmed and receipt issued.")}><Button disabled={busy}>Confirm bank receipt / 确认到账</Button></Popconfirm>}
@@ -95,6 +99,7 @@ function DepositRegister({ vehicles, customers, payments, currentUser, refresh, 
               {row.officialReceiptId && row.status !== "Reversed" && <DocumentPreviewButton fileName={row.officialReceiptNumber + ".pdf"} mimeType="application/pdf" previewLabel="View receipt / 查看收据" downloadUrl={receiptUrl} loadContent={() => getProtectedFileContent(receiptUrl)} />}
               {finance && row.status === "Confirmed" && <Button onClick={() => { setSelected(row); setInvoiceId(undefined); setInvoiceBook(undefined); setMode("link"); setError(""); setNotice(""); }}>Link to sales invoice / 关联销售发票</Button>}
               {boss && ["Confirmed","Linked"].includes(row.status) && <Button onClick={() => { setSelected(row); setReason(""); setMode("reverse"); setNotice(""); setError(""); }}>Reverse / 冲销</Button>}
+              {boss && ["Confirmed","Linked"].includes(row.status) && <Button onClick={() => { setSelected(row); setOutcome(undefined); setPosted(undefined); setCancelReference(""); setReason(""); setMode("cancel"); setNotice(""); setError(""); }}>Record cancellation / 登记取消</Button>}
             </Space>
           </section>;
         })}
@@ -118,10 +123,63 @@ function DepositRegister({ vehicles, customers, payments, currentUser, refresh, 
         <Form.Item label="Invoice issuing company / 销售发票开票公司"><Select value={invoiceBook} onChange={setInvoiceBook} options={books} /></Form.Item>
         <Space><Button disabled={busy} onClick={() => setMode("list")}>Back / 返回</Button><Button htmlType="submit" type="primary" disabled={!invoiceId || !invoiceBook} loading={busy}>Apply deposit / 抵扣订金</Button></Space>
       </Form>}
+      {mode === "cancel" && selected && <Form layout="vertical">
+        <Alert type="warning" showIcon message="Record an actual completed refund or forfeiture. This does not transfer money or post an accounting adjustment; the original receipt is retained." />
+        <Form.Item label="Outcome / 处理结果" required><Select value={outcome} onChange={setOutcome} options={[{ value: "Refunded", label: "Refund completed / 已退款" }, { value: "Forfeited", label: "Forfeited / 已没收" }]} /></Form.Item>
+        <Form.Item label="Already posted in AutoCount? / AutoCount 已入账？" required><Select value={posted} onChange={setPosted} options={[{ value: true, label: "Yes / 是" }, { value: false, label: "No / 否" }]} /></Form.Item>
+        <Form.Item label="Refund or accounting reference / 退款或账务参考" required><Input value={cancelReference} maxLength={200} onChange={event => setCancelReference(event.target.value)} /></Form.Item>
+        <Form.Item label="Reason / 原因" required><Input.TextArea value={reason} maxLength={500} onChange={event => setReason(event.target.value)} /></Form.Item>
+        <Space><Button disabled={busy} onClick={() => setMode("list")}>Back / 返回</Button><Popconfirm title="Record this completed cancellation? / 确认登记？" onConfirm={() => perform(() => updateBookingDeposit(selected.id, "cancel", { outcome, alreadyPosted: posted, reference: cancelReference.trim(), reason: reason.trim() }), "Cancellation recorded; check any required AutoCount adjustment.")}><Button type="primary" disabled={!outcome || posted === undefined || !cancelReference.trim() || !reason.trim()} loading={busy}>Record cancellation / 登记取消</Button></Popconfirm></Space>
+      </Form>}
       {mode === "reverse" && selected && <Form layout="vertical" onFinish={() => perform(() => updateBookingDeposit(selected.id, "reverse", { reason: reason.trim() }), "Deposit reversed.")}>
         <Form.Item label={"Reason for reversing " + formatMoney(selected.amount)} required><Input.TextArea value={reason} onChange={e => setReason(e.target.value)} maxLength={500} /></Form.Item>
         <Space><Button disabled={busy} onClick={() => setMode("list")}>Back / 返回</Button><Button htmlType="submit" danger disabled={!reason.trim()} loading={busy}>Reverse deposit / 冲销订金</Button></Space>
       </Form>}
     </div>
   </BusinessDialog>;
+}
+
+export function LoanBookingDepositLink({ loanId }: { loanId: string }) { return <CaseBookingDepositLink scope="loan" id={loanId} />; }
+export function VehicleBookingDepositLink({ vehicleId }: { vehicleId: string }) { return <CaseBookingDepositLink scope="vehicle" id={vehicleId} />; }
+function CaseBookingDepositLink({ scope, id }: { scope: "loan" | "vehicle"; id: string }) {
+  const [open, setOpen] = useState(false);
+  const [data, setData] = useState<LoanBookingDepositOptions>();
+  const [depositId, setDepositId] = useState<string>();
+  const [paymentId, setPaymentId] = useState<string>();
+  const [invoiceBook, setInvoiceBook] = useState<BookingBook>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const deposit = data?.deposits.find(item => item.id === depositId);
+  const invoice = data?.invoices.find(item => item.paymentRecordId === paymentId);
+  async function load() {
+    setBusy(true); setError("");
+    try { setData(await (scope === "loan" ? loanBookingDepositOptions(id) : vehicleBookingDepositOptions(id))); }
+    catch (err) { setError(humanizeApiError(err, "Could not load this case's booking deposits.")); }
+    finally { setBusy(false); }
+  }
+  async function link() {
+    if (!deposit || !invoice || !invoiceBook || invoiceBook !== deposit.accountingBook || busy) return;
+    setBusy(true); setError("");
+    try {
+      await (scope === "loan" ? linkLoanBookingDeposit(id, deposit.id, invoice.paymentRecordId, invoiceBook) : linkVehicleBookingDeposit(id, deposit.id, invoice.paymentRecordId, invoiceBook));
+      setNotice("Deposit linked to the sales invoice / 订金已关联销售发票"); setDepositId(undefined); setPaymentId(undefined); setInvoiceBook(undefined);
+      setData(await (scope === "loan" ? loanBookingDepositOptions(id) : vehicleBookingDepositOptions(id)));
+    } catch (err) { setError(humanizeApiError(err, "Could not link this deposit.")); }
+    finally { setBusy(false); }
+  }
+  return <><Button onClick={() => { setOpen(true); setNotice(""); void load(); }}>Link booking deposit / 关联订金</Button>
+    {open && <BusinessDialog title="Link booking deposit / 关联订金" open width={dialogWidths.formWide} onClose={() => { if (!busy) setOpen(false); }}>
+      <Space direction="vertical" style={{ width: "100%" }}>
+        {error && <Alert type="error" showIcon message={error} action={<Button onClick={() => void load()}>Retry / 重试</Button>} />}
+        {notice && <Alert type="success" showIcon message={notice} />}
+        {data && !data.deposits.length && <Typography.Text>No confirmed unlinked deposits / 没有待关联的已确认订金</Typography.Text>}
+        {data && !data.invoices.length && <Typography.Text>No sales invoice for this buyer / 此买家暂无销售发票</Typography.Text>}
+        <Select aria-label="Booking deposit" style={{ width: "100%" }} placeholder="Select deposit / 选择订金" value={depositId} onChange={value => { setDepositId(value); setPaymentId(undefined); setInvoiceBook(undefined); }} options={data?.deposits.map(item => ({ value: item.id, label: `${item.receivedDate} · ${formatMoney(item.amount)} · ${books.find(book => book.value === item.accountingBook)?.label ?? item.accountingBook}` }))} />
+        <Select aria-label="Sales invoice" style={{ width: "100%" }} placeholder="Select sales invoice / 选择销售发票" value={paymentId} onChange={value => { setPaymentId(value); setInvoiceBook(data?.invoices.find(item => item.paymentRecordId === value)?.accountingBook ?? undefined); }} options={data?.invoices.filter(item => deposit && (!item.accountingBook || item.accountingBook === deposit.accountingBook)).map(item => ({ value: item.paymentRecordId, label: item.invoiceNumber }))} />
+        {deposit && invoice && <Select aria-label="Invoice issuing company" style={{ width: "100%" }} placeholder="Confirm invoice issuing company / 确认发票开票公司" value={invoiceBook} onChange={setInvoiceBook} options={books} disabled={!!invoice.accountingBook} />}
+        {invoiceBook && deposit && invoiceBook !== deposit.accountingBook && <Alert type="warning" message="The invoice company must match the deposit receiving company / 开票公司须与订金收款公司相同" />}
+        {deposit && invoice && <Popconfirm title="Link this deposit to the selected invoice? / 确定关联订金？" onConfirm={() => void link()}><Button type="primary" loading={busy} disabled={!invoiceBook || invoiceBook !== deposit.accountingBook}>Link deposit / 关联订金</Button></Popconfirm>}
+      </Space>
+    </BusinessDialog>}</>;
 }

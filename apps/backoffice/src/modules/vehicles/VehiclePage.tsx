@@ -1,3 +1,4 @@
+import { VehicleBookingDepositLink } from "../finance/BookingDeposits";
 import { FieldHelp, fieldTooltip } from "../shared/FieldHelp";
 import { dialogWidths } from "../shared/dialogSizing";
 import { BusinessDialog } from "../shared/BusinessDialog";
@@ -970,11 +971,13 @@ export function VehiclePage({
   paymentVouchers = [],
   canApproveVehicles,
   canPrepareSettlement,
+  canLinkBookingDeposit,
   dashboardFocus,
   dashboardAnalyticsPeriod,
   onClearDashboardFocus,
   onCreate,
   onUpdate,
+  onRegisterCashSale,
   onStartLoan,
   onOpenCustomer,
   onCreateCustomer,
@@ -999,11 +1002,13 @@ export function VehiclePage({
   paymentVouchers?: PaymentVoucher[];
   canApproveVehicles: boolean;
   canPrepareSettlement: boolean;
+  canLinkBookingDeposit?: (vehicle: Vehicle) => boolean;
   dashboardFocus?: DashboardVehicleFocus;
   dashboardAnalyticsPeriod?: DashboardAnalyticsPeriod;
   onClearDashboardFocus: () => void;
   onCreate: (vehicle: Vehicle, settlement: VehicleIntakeSettlementInput | undefined, newOwner: Owner | undefined, identityCard?: File, voc?: File, settlementEvidence?: File, chargeDocuments?: DealerChargeDocumentFiles) => Promise<VehicleIntakeCreateResponse>;
   onUpdate: (vehicle: Vehicle) => Promise<void>;
+  onRegisterCashSale?: (vehicle: Vehicle) => Promise<void>;
   onStartLoan: (vehicle: Vehicle) => Promise<void>;
   onOpenCustomer: (customerId: string) => void;
   onCreateCustomer: (customer: Customer) => Promise<void>;
@@ -1190,6 +1195,7 @@ export function VehiclePage({
   );
   const selectedVehicleActiveLeads = selectedVehicleLeads.filter((lead) => lead.status !== "Closed");
   const selectedVehicleCustomer = selectedVehicle?.customerId ? customers.find((customer) => customer.id === selectedVehicle.customerId) : undefined;
+  const selectedVehicleHasActiveLoan = selectedVehicle != null && loans.some((loan) => loan.vehicleId === selectedVehicle.id && ["Draft", "Pending", "Submitted", "Approved", "Done"].includes(loan.status));
   const selectedVehicleOwner = selectedVehicle?.ownerId ? owners.find((owner) => owner.id === selectedVehicle.ownerId) : undefined;
   const selectedOwnerPurchaseInvoice = selectedVehicleInvoices.find((invoice) => invoice.sourceType === "OwnerAcquisition");
   const selectedPurchaseInvoiceSupplier = supplierMaster.find((supplier) => supplier.id === purchaseInvoiceSupplierId);
@@ -2764,9 +2770,12 @@ export function VehiclePage({
                 <Descriptions.Item label="Chassis Number">{selectedVehicle.chassisNumber || "-"}</Descriptions.Item>
                 <Descriptions.Item label="Engine Number">{selectedVehicle.engineNumber || "-"}</Descriptions.Item>
                 <Descriptions.Item label="Customer / 客户">{selectedVehicleCustomer ? customerLinkFor(selectedVehicleCustomer.id) : "-"}</Descriptions.Item>
+                <Descriptions.Item label="Sale type / 成交方式">{selectedVehicle.saleKind === "Cash" ? "Cash / 现金" : selectedVehicleHasActiveLoan ? "Loan case / 贷款个案" : "Not registered / 未登记"}</Descriptions.Item>
                 <Descriptions.Item label="Owner / 原车主">{selectedVehicleOwner ? `${selectedVehicleOwner.name} / ${selectedVehicleOwner.phone}` : "-"}</Descriptions.Item>
                 {canApproveVehicles ? <Descriptions.Item label="Estimated Profit / 预估利润">{formatMoney(selectedVehicleProfit)}</Descriptions.Item> : null}
               </Descriptions>
+              {selectedVehicle.saleKind === "Cash" && selectedVehicleCustomer && canLinkBookingDeposit?.(selectedVehicle) && <VehicleBookingDepositLink vehicleId={selectedVehicle.id} />}
+              {selectedVehicleCustomer && !selectedVehicleHasActiveLoan && selectedVehicle.saleKind !== "Cash" && selectedVehicle.status !== "Sold" && onRegisterCashSale ? <Button onClick={() => Modal.confirm({ title: "Register cash sale? / 登记现金交易？", content: `Confirm ${selectedVehicleCustomer.name} is buying ${selectedVehicle.plateNumber} without a loan.`, onOk: () => onRegisterCashSale(selectedVehicle) })}>Register cash sale / 登记现金交易</Button> : null}
             </ProCard>
           ) : null}
           {selectedVehicle ? (

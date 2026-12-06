@@ -131,10 +131,13 @@ export function eligibleDeliveryVehicles(vehicles: readonly VehicleLookup[], del
   const unavailableVehicleIds = new Set(deliveries
     .filter((delivery) => !delivery.terminal || delivery.stage === "Completed" || delivery.status === "Released")
     .map((delivery) => delivery.vehicleId));
-  const approvedLoanVehicleIds = new Set(loans
-    .filter((loan) => loan.louApproved && (loan.status === "Approved" || loan.status === "Done"))
-    .map((loan) => loan.vehicleId));
-  return vehicles.filter((vehicle) => vehicle.customerId && vehicle.status !== "Sold" && approvedLoanVehicleIds.has(vehicle.id) && !unavailableVehicleIds.has(vehicle.id));
+  return vehicles.filter((vehicle) => {
+    if (!vehicle.customerId || vehicle.status === "Sold" || unavailableVehicleIds.has(vehicle.id)) return false;
+    if (vehicle.deliveryEligible != null) return vehicle.deliveryEligible;
+    const active = loans.filter((loan) => loan.vehicleId === vehicle.id && ["Draft", "Pending", "Submitted", "Approved", "Done"].includes(loan.status));
+    return (active.length === 0 && vehicle.saleKind === "Cash") ||
+      (active.length === 1 && vehicle.saleKind !== "Cash" && active[0].customerId === vehicle.customerId && active[0].status === "Done");
+  });
 }
 
 export function deliveryStageLabel(stage: DeliveryWorkboardStage) {
@@ -661,7 +664,7 @@ export function DeliveryWorkboardPage({
           description="This exact delivery link is no longer available. Choose a record from the current workboard."
         />}
         {loadError && <Alert type="error" showIcon message={loadError} action={<Button size="small" onClick={() => void reload()}>Try again</Button>} />}
-        {eligibleVehicles.length === 0 && !loading && <Alert type="info" showIcon message="No Loan Approved car is waiting for a new delivery." />}
+        {eligibleVehicles.length === 0 && !loading && <Alert type="info" showIcon message="No cash sale or completed loan is ready for a new delivery." />}
         {picOptions.length === 0 && !loading && <Alert type="warning" showIcon message="No active Delivery PIC is available. Ask Admin to assign Delivery access." />}
 
         <div className="deliveryWorkboardToolbar pageFilterMobileOnly">

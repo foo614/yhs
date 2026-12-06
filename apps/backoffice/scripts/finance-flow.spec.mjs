@@ -733,3 +733,39 @@ test("sales bank and loan information distinguishes issued, loan-only and uncert
   await expect(page.getByText(/Synthetic bank lookup failed/)).toBeVisible();
   await expect(page.getByText("Unavailable / 暂时无法读取").filter({ visible: true }).first()).toBeVisible();
 });
+
+test("Paid cash and financed invoices remain searchable by plate after seven days", async ({ page, context, baseURL }) => {
+  const data = financeFixtures();
+  const open = data["/api/payments"][0];
+  await page.clock.setFixedTime(new Date("2026-12-12T02:00:00Z"));
+  for (const [index, saleKind] of ["Cash", "Financed"].entries()) {
+    const id = "archived-" + index;
+    const vehicle = { ...data["/api/vehicle-lookup"][0], id, plateNumber: "ARCH" + index };
+    for (const path of ["/api/vehicle-lookup", "/api/vehicles"]) data[path].push(vehicle);
+    data["/api/payments"].push({
+      ...open, id, vehicleId: id, saleKind,
+      invoice: { ...open.invoice, id, invoiceNumber: "INV-" + id },
+      collections: [{ ...open.collections[0], id, paymentRecordId: id, status: "Reconciled", amount: open.nettPrice, reconciledAt: "2026-12-04T16:30:00Z" }],
+      receivableStatus: "Paid", collectedAmount: open.nettPrice, balanceAmount: 0, availableToAllocate: 0
+    });
+  }
+  await context.addInitScript(() => localStorage.setItem("ysheng:module-guide:v2:responsive-test%3ABossAdmin:%2Ffinance", "seen"));
+  await context.route("**/api/**", route => route.fulfill({ json: data[new URL(route.request().url()).pathname] ?? [] }));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(baseURL + "/finance?tab=payments");
+  const rows = page.locator(".ant-table-row:visible");
+  const current = rows.filter({ hasText: "TEST1234" });
+  await expect(current.getByRole("button", { name: "Add payment", exact: true })).toBeVisible();
+  await expect(current.getByText(/Available to collect/)).toBeVisible();
+  await expect(rows.filter({ hasText: "ARCH" })).toHaveCount(0);
+  await current.getByRole("button", { name: "Details", exact: true }).click();
+  const details = page.getByRole("dialog");
+  await expect(details.getByRole("button", { name: "Add payment", exact: true })).toBeVisible();
+  await details.locator(".ant-modal-close").click();
+  await page.getByRole("textbox", { name: /^Plate/ }).fill("ARCH");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(rows.filter({ hasText: "ARCH0" })).toHaveCount(1);
+  await expect(rows.filter({ hasText: "ARCH1" })).toHaveCount(1);
+  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  await expect(rows.filter({ hasText: "ARCH" })).toHaveCount(0);
+});

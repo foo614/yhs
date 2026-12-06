@@ -100,3 +100,63 @@ test("repair receipt preserves split totals and keeps OCR open after the first u
   await expect(page.locator(".repairReceiptList").getByText("qa.png", { exact: true })).toBeVisible();
   expect(uploadCount).toBe(1);
 });
+
+
+test("completed loan signing date can be recorded only by Boss Admin", async ({ page, context }) => {
+  const vehicle = { id: "qa-signing-vehicle", plateNumber: "QA1111", year: 2020, make: "Honda", model: "City", status: "LoanProcessing", customerId: "qa-signing-buyer" };
+  const customer = { id: "qa-signing-buyer", name: "QA buyer", phone: "000000" };
+  let loan = { id: "qa-signing-loan", vehicleId: vehicle.id, customerId: customer.id, status: "Done", louApproved: true, louDone: true, takenByUserId: "qa-boss" };
+  let role = "BossAdmin";
+  let attempts = 0;
+  await context.addInitScript(() => localStorage.setItem(`ysheng:module-guide:v2:${encodeURIComponent("qa-boss:BossAdmin")}:${encodeURIComponent("/loans")}`, "seen"));
+  await context.route("**/api/**", async route => {
+    const request = route.request(); const url = new URL(request.url());
+    if (url.pathname === "/api/auth/me") return route.fulfill({ json: { id: "qa-boss", name: "QA Boss", roles: [role], isAuthenticated: true } });
+    if (url.pathname === "/api/vehicle-lookup") return route.fulfill({ json: [vehicle] });
+    if (url.pathname === "/api/customers") return route.fulfill({ json: [customer] });
+    if (url.pathname === "/api/loans") return route.fulfill({ json: [loan] });
+    if (url.pathname === `/api/loans/${loan.id}/document-check`) return route.fulfill({ json: { isComplete: true, missingCategories: [] } });
+    if (url.pathname === `/api/loans/${loan.id}/agreement-signing-date` && request.method() === "POST") {
+      attempts++;
+      if (attempts === 1) return route.fulfill({ status: 409, json: { message: "Please retry" } });
+      expect(request.postDataJSON()).toEqual({ agreementSignedAt: "2026-01-01", reason: "QA record" });
+      loan = { ...loan, agreementSignedAt: "2026-01-01" };
+      return route.fulfill({ json: loan });
+    }
+    if (request.method() !== "GET") return route.fulfill({ status: 422, json: { message: "Unexpected mutation" } });
+    return route.fulfill({ json: fixtureTemplate[url.pathname] ?? [] });
+  });
+  await page.addLocatorHandler(page.locator(".ant-tour-close"), () => page.locator(".ant-tour-close").click());
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto(`/loans?loanId=${loan.id}`);
+  await page.getByText("View all deal details / 查看全部成交资料").click();
+  await page.getByRole("button", { name: /Record signing date/ }).click();
+  const dialog = page.getByRole("dialog", { name: /Record signing date/ });
+  const save = dialog.getByRole("button", { name: /Record date/ });
+  await expect(save).toBeDisabled();
+  await dialog.getByLabel("Reason / 原因").fill("QA record");
+  await dialog.getByLabel("Signing date / 签约日期").fill("01 Jan 2099");
+  await dialog.getByLabel("Signing date / 签约日期").press("Enter");
+  await expect(save).toBeDisabled();
+  await dialog.getByLabel("Reason / 原因").clear();
+  await dialog.getByLabel("Signing date / 签约日期").fill("01 Jan 2026");
+  await dialog.getByLabel("Signing date / 签约日期").press("Enter");
+  await expect(save).toBeDisabled();
+  await dialog.getByLabel("Reason / 原因").fill("QA record");
+  await expect(save).toBeEnabled();
+  await save.click();
+  await page.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(dialog.getByText("Please retry")).toBeVisible();
+  await expect(dialog.getByLabel("Reason / 原因")).toHaveValue("QA record");
+  await save.click();
+  await page.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText("01 Jan 2026", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Record signing date/ })).toHaveCount(0);
+  expect(attempts).toBe(2);
+  loan = { ...loan, agreementSignedAt: undefined };
+  role = "Loan";
+  await page.reload();
+  await page.getByText("View all deal details / 查看全部成交资料").click();
+  await expect(page.getByRole("button", { name: /Record signing date/ })).toHaveCount(0);
+});

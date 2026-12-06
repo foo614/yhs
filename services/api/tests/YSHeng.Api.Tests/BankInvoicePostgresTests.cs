@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using SkiaSharp;
 using Xunit;
 using YSHeng.Api.Data;
 using YSHeng.Api.Domain;
@@ -16,6 +17,193 @@ namespace YSHeng.Api.Tests;
 
 public sealed class BankInvoicePostgresTests
 {
+    [BankInvoicePostgresFact]
+    public async Task Only_boss_can_backfill_a_missing_done_loan_signing_date_once_with_audited_reason()
+    {
+        var connection = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("WHATSAPP_TEST_POSTGRES")) { Pooling = false };
+        Assert.Contains(connection.Host, new[] { "127.0.0.1", "localhost" });
+        Assert.Equal("whatsapp_ci", connection.Database);
+        var database = "loan_signing_test_" + Guid.NewGuid().ToString("N");
+        await using (var admin = new NpgsqlConnection(connection.ConnectionString))
+        {
+            await admin.OpenAsync();
+            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\"", admin);
+            await create.ExecuteNonQueryAsync();
+        }
+        connection.Database = database;
+        await using var factory = new BankInvoiceFactory(connection.ConnectionString);
+        using var boss = factory.CreateClient();
+        using var sales = factory.CreateClient();
+        using var anonymous = factory.CreateClient();
+        await LoginAsync(boss, "bank-copy-admin@example.test");
+        using var userResponse = await boss.PostAsJsonAsync("/api/admin/users", new { email = "signing-sales@example.test", role = "Sales", password = "Synthetic-CI-123!", displayName = "Synthetic Sales" });
+        Assert.Equal(HttpStatusCode.Created, userResponse.StatusCode);
+        await LoginAsync(sales, "signing-sales@example.test");
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var buyer = new Customer { Name = "Synthetic buyer" };
+        var vehicle = new Vehicle { PlateNumber = "QASIGN", CustomerId = buyer.Id };
+        var loan = new LoanApplication { VehicleId = vehicle.Id, CustomerId = buyer.Id, Status = LoanStatus.Done };
+        var pending = new LoanApplication { VehicleId = vehicle.Id, CustomerId = buyer.Id, Status = LoanStatus.Approved };
+        db.AddRange(buyer, vehicle, loan, pending);
+        await db.SaveChangesAsync();
+        var outboxBefore = await db.WhatsAppOutbox.CountAsync();
+        var workflowBefore = await db.WhatsAppWorkflowEvents.CountAsync();
+        var today = AutoCountDateRules.SingaporeAccountingDate(DateTime.UtcNow);
+        var url = $"/api/loans/{loan.Id}/agreement-signing-date";
+        var request = new { agreementSignedAt = today, reason = "Signed agreement checked" };
+        using var unauthenticated = await anonymous.PostAsJsonAsync(url, request);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthenticated.StatusCode);
+        using var denied = await sales.PostAsJsonAsync(url, request);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var notDone = await boss.PostAsJsonAsync($"/api/loans/{pending.Id}/agreement-signing-date", request);
+        Assert.Equal(HttpStatusCode.Conflict, notDone.StatusCode);
+        using var missingReason = await boss.PostAsJsonAsync(url, new { agreementSignedAt = today, reason = " " });
+        Assert.Equal(HttpStatusCode.BadRequest, missingReason.StatusCode);
+        using var longReason = await boss.PostAsJsonAsync(url, new { agreementSignedAt = today, reason = new string('x', 501) });
+        Assert.Equal(HttpStatusCode.BadRequest, longReason.StatusCode);
+        using var future = await boss.PostAsJsonAsync(url, new { agreementSignedAt = today.AddDays(1), reason = "Synthetic" });
+        Assert.Equal(HttpStatusCode.BadRequest, future.StatusCode);
+        var attempts = await Task.WhenAll(boss.PostAsJsonAsync(url, request), boss.PostAsJsonAsync(url, new { agreementSignedAt = today.AddDays(-1), reason = "Other date" }));
+        Assert.Single(attempts, item => item.StatusCode == HttpStatusCode.OK);
+        Assert.Single(attempts, item => item.StatusCode == HttpStatusCode.Conflict);
+        var acceptedFirst = attempts[0].StatusCode == HttpStatusCode.OK;
+        var winningDate = acceptedFirst ? today : today.AddDays(-1);
+        var winningReason = acceptedFirst ? "Signed agreement checked" : "Other date";
+        foreach (var attempt in attempts) attempt.Dispose();
+        using var retry = await boss.PostAsJsonAsync(url, new { agreementSignedAt = winningDate, reason = winningReason });
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        var body = await retry.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(winningDate.ToString("yyyy-MM-dd"), body.GetProperty("agreementSignedAt").GetString());
+        Assert.False(body.TryGetProperty("agreementSigningBackfillReason", out _));
+        using var overwrite = await boss.PostAsJsonAsync(url, new { agreementSignedAt = winningDate.AddDays(-2), reason = "Replace" });
+        Assert.Equal(HttpStatusCode.Conflict, overwrite.StatusCode);
+        using var genericEdit = await boss.PutAsJsonAsync($"/api/loans/{loan.Id}", loan with { AgreementSignedAt = winningDate.AddDays(-2) });
+        Assert.Equal(HttpStatusCode.BadRequest, genericEdit.StatusCode);
+        var saved = await db.LoanApplications.AsNoTracking().SingleAsync(item => item.Id == loan.Id);
+        Assert.Equal(winningDate, saved.AgreementSignedAt);
+        Assert.Equal(winningReason, saved.AgreementSigningBackfillReason);
+        Assert.Equal(await db.Users.Where(item => item.Email == "bank-copy-admin@example.test").Select(item => item.Id).SingleAsync(), saved.AgreementSigningBackfillBy);
+        Assert.NotNull(saved.AgreementSigningBackfilledAt);
+        Assert.Equal(1, await db.AuditLogs.CountAsync(item => item.EntityId == loan.Id && item.Action == "loan.agreementSigningDateBackfilled"));
+        Assert.Equal(outboxBefore, await db.WhatsAppOutbox.CountAsync());
+        Assert.Equal(workflowBefore, await db.WhatsAppWorkflowEvents.CountAsync());
+    }
+
+    [BankInvoicePostgresFact]
+    public async Task Cash_and_financed_sales_issue_collect_and_book_delivery_for_the_correct_buyer()
+    {
+        var connection = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("WHATSAPP_TEST_POSTGRES")) { Pooling = false };
+        Assert.Contains(connection.Host, new[] { "127.0.0.1", "localhost" });
+        Assert.Equal("whatsapp_ci", connection.Database);
+        var database = "sales_flow_test_" + Guid.NewGuid().ToString("N");
+        await using (var admin = new NpgsqlConnection(connection.ConnectionString))
+        {
+            await admin.OpenAsync();
+            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\"", admin);
+            await create.ExecuteNonQueryAsync();
+        }
+        connection.Database = database;
+        await using var factory = new BankInvoiceFactory(connection.ConnectionString);
+        using var boss = factory.CreateClient();
+        using var broker = factory.CreateClient();
+        await LoginAsync(boss, "bank-copy-admin@example.test");
+        using var createdUser = await boss.PostAsJsonAsync("/api/admin/users", new { email = "sale-flow-broker@example.test", role = "Sales", password = "Synthetic-CI-123!", displayName = "Synthetic Broker" });
+        Assert.Equal(HttpStatusCode.Created, createdUser.StatusCode);
+        await LoginAsync(broker, "sale-flow-broker@example.test");
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var brokerId = await db.Users.Where(user => user.Email == "sale-flow-broker@example.test").Select(user => user.Id).SingleAsync();
+        var bossId = await db.Users.Where(user => user.Email == "bank-copy-admin@example.test").Select(user => user.Id).SingleAsync();
+        var buyer = new Customer { Name = "Synthetic cash buyer", Phone = "0199991111" };
+        var financeBuyer = new Customer { Name = "Synthetic financed buyer", Phone = "0199992222" };
+        var cash = new Vehicle { PlateNumber = "QACASH11", CustomerId = buyer.Id, SalesAgentUserId = brokerId, SellingPrice = 10000m, BossConfirmed = true };
+        var financed = new Vehicle { PlateNumber = "QALOAN11", CustomerId = financeBuyer.Id, SalesAgentUserId = brokerId, SellingPrice = 10000m, BossConfirmed = true };
+        var legacyCash = new Vehicle { PlateNumber = "QALEGACY11", CustomerId = buyer.Id, SalesAgentUserId = brokerId, SellingPrice = 10000m, BossConfirmed = true };
+        var legacyPayment = new PaymentRecord { VehicleId = legacyCash.Id, CustomerId = buyer.Id, FinanceWorkflowVersion = 2 };
+        var legacyInvoice = new FinanceInvoice { VehicleId = legacyCash.Id, CustomerId = buyer.Id, PaymentRecordId = legacyPayment.Id, InvoiceNumber = "SI-QALEGACY11" };
+        var loan = new LoanApplication { VehicleId = financed.Id, CustomerId = financeBuyer.Id, Status = LoanStatus.Approved, LouApproved = true, SubmittedAt = AutoCountDateRules.SingaporeAccountingDate(DateTime.UtcNow) };
+        db.AddRange(buyer, financeBuyer, cash, financed, legacyCash, legacyPayment, legacyInvoice, loan);
+        await db.SaveChangesAsync();
+        using var confirmLegacy = await broker.PostAsJsonAsync($"/api/vehicles/{legacyCash.Id}/cash-sale", new { customerId = buyer.Id });
+        Assert.Equal(HttpStatusCode.OK, confirmLegacy.StatusCode);
+        Assert.Equal("Cash", (await db.PaymentRecords.AsNoTracking().SingleAsync(item => item.Id == legacyPayment.Id)).SaleKind);
+        var today = AutoCountDateRules.SingaporeAccountingDate(DateTime.UtcNow);
+        var cashSale = new FinanceSaleRequest(cash.Id, 10000m, 0m, 0m, 0m, null, null, brokerId);
+        var financedSale = cashSale with { VehicleId = financed.Id };
+
+        using var unclassified = await boss.PostAsJsonAsync("/api/payments/finance-sale", cashSale);
+        Assert.Equal(HttpStatusCode.BadRequest, unclassified.StatusCode);
+        using var wrongBuyer = await broker.PostAsJsonAsync($"/api/vehicles/{cash.Id}/cash-sale", new { customerId = financeBuyer.Id });
+        Assert.Equal(HttpStatusCode.Conflict, wrongBuyer.StatusCode);
+        using var register = await broker.PostAsJsonAsync($"/api/vehicles/{cash.Id}/cash-sale", new { customerId = buyer.Id });
+        Assert.Equal(HttpStatusCode.OK, register.StatusCode);
+        using var cashResponse = await boss.PostAsJsonAsync("/api/payments/finance-sale", cashSale);
+        Assert.Equal(HttpStatusCode.Created, cashResponse.StatusCode);
+        var cashPayment = await cashResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Cash", cashPayment.GetProperty("saleKind").GetString());
+        var cashPaymentId = cashPayment.GetProperty("id").GetGuid();
+
+        using var unsigned = await boss.PostAsJsonAsync("/api/payments/finance-sale", financedSale);
+        Assert.Equal(HttpStatusCode.BadRequest, unsigned.StatusCode);
+        Assert.Contains("finance_loan_signature_required", await unsigned.Content.ReadAsStringAsync());
+        var delivery = new DeliverySchedule { VehicleId = financed.Id, ScheduledDate = today.AddDays(1), ScheduledTime = new TimeOnly(10, 0), PicUserId = bossId };
+        using var earlyDelivery = await boss.PostAsJsonAsync("/api/deliveries", delivery);
+        Assert.Equal(HttpStatusCode.BadRequest, earlyDelivery.StatusCode);
+        using var sign = await boss.PutAsJsonAsync($"/api/loans/{loan.Id}", loan with { AgreementSignedAt = today });
+        Assert.True(sign.IsSuccessStatusCode, await sign.Content.ReadAsStringAsync());
+        using var financeResponse = await boss.PostAsJsonAsync("/api/payments/finance-sale", financedSale);
+        Assert.Equal(HttpStatusCode.Created, financeResponse.StatusCode);
+        var financePayment = await financeResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Financed", financePayment.GetProperty("saleKind").GetString());
+        var financePaymentId = financePayment.GetProperty("id").GetGuid();
+
+        // This fixture represents a loan completed through the separately tested LOU workflow.
+        db.Entry(loan).Property(item => item.Status).CurrentValue = LoanStatus.Done;
+        await db.SaveChangesAsync();
+        using var loanBooking = await boss.PostAsJsonAsync("/api/deliveries", delivery);
+        Assert.Equal(HttpStatusCode.Created, loanBooking.StatusCode);
+
+        foreach (var (vehicle, paymentId) in new[] { (cash, cashPaymentId), (financed, financePaymentId) })
+        {
+            for (var part = 1; part <= 2; part++)
+            {
+                var disbursement = vehicle.Id == financed.Id && part == 2;
+                using var collectionResponse = await boss.PostAsJsonAsync($"/api/payments/{paymentId}/collections", new CreateCollectionRequest(5000m, disbursement ? CollectionMethod.BankDisbursement : CollectionMethod.BankTransfer, $"SYN-{vehicle.PlateNumber}-{part}", today, null, disbursement ? FinancingStatus.Pending : FinancingStatus.NotApplicable, Guid.NewGuid()));
+                Assert.Equal(HttpStatusCode.Created, collectionResponse.StatusCode);
+                var aggregate = await collectionResponse.Content.ReadFromJsonAsync<JsonElement>();
+                var collectionId = aggregate.GetProperty("collections").EnumerateArray().Single(item => item.GetProperty("reference").GetString() == $"SYN-{vehicle.PlateNumber}-{part}").GetProperty("id").GetGuid();
+                using var bitmap = new SKBitmap(2, 2);
+                using var encoded = bitmap.Encode(SKEncodedImageFormat.Jpeg, 90);
+                using var form = new MultipartFormDataContent();
+                using var file = new ByteArrayContent(encoded.ToArray());
+                file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
+                form.Add(file, "file", "synthetic.jpg");
+                using var upload = await boss.PostAsync($"/api/vehicles/{vehicle.Id}/documents?category=PaymentReceipt&paymentRecordId={paymentId}&collectionTransactionId={collectionId}", form);
+                Assert.True(upload.IsSuccessStatusCode, await upload.Content.ReadAsStringAsync());
+                if (disbursement)
+                {
+                    using var premature = await boss.PostAsync($"/api/collection-transactions/{collectionId}/reconcile", null);
+                    Assert.Equal(HttpStatusCode.BadRequest, premature.StatusCode);
+                    Assert.Contains("collection_not_disbursed", await premature.Content.ReadAsStringAsync());
+                    using var approved = await boss.PostAsJsonAsync($"/api/collection-transactions/{collectionId}/financing-status", new UpdateFinancingStatusRequest(FinancingStatus.Approved));
+                    Assert.True(approved.IsSuccessStatusCode, await approved.Content.ReadAsStringAsync());
+                    using var disbursed = await boss.PostAsJsonAsync($"/api/collection-transactions/{collectionId}/financing-status", new UpdateFinancingStatusRequest(FinancingStatus.Disbursed));
+                    Assert.True(disbursed.IsSuccessStatusCode, await disbursed.Content.ReadAsStringAsync());
+                }
+                using var reconciled = await boss.PostAsync($"/api/collection-transactions/{collectionId}/reconcile", null);
+                Assert.Equal(HttpStatusCode.OK, reconciled.StatusCode);
+                var result = await reconciled.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.Equal(10000m - 5000m * part, result.GetProperty("balanceAmount").GetDecimal());
+                using var receipt = await boss.GetAsync($"/api/collection-transactions/{collectionId}/official-receipt/content");
+                Assert.Equal(HttpStatusCode.OK, receipt.StatusCode);
+                Assert.Equal("application/pdf", receipt.Content.Headers.ContentType?.MediaType);
+            }
+        }
+        using var cashBooking = await boss.PostAsJsonAsync("/api/deliveries", delivery with { Id = Guid.NewGuid(), VehicleId = cash.Id });
+        Assert.Equal(HttpStatusCode.Created, cashBooking.StatusCode);
+    }
+
     [BankInvoicePostgresFact]
     public async Task Sales_bank_summary_uses_only_a_verified_matching_sale_and_lender()
     {
@@ -309,7 +497,7 @@ public sealed class BankInvoicePostgresTests
         };
         var cashPayment = payment with { Id = Guid.NewGuid(), VehicleId = cash.Id };
         var legacyPayment = payment with { Id = Guid.NewGuid(), VehicleId = legacy.Id };
-        var loan = new LoanApplication { VehicleId = financed.Id, CustomerId = buyer.Id, Status = LoanStatus.Approved };
+        var loan = new LoanApplication { VehicleId = financed.Id, CustomerId = buyer.Id, Status = LoanStatus.Approved, AgreementSignedAt = AutoCountDateRules.SingaporeAccountingDate(DateTime.UtcNow) };
         var otherLoan = loan with { Id = Guid.NewGuid(), VehicleId = cash.Id, CustomerId = otherBuyer.Id };
         var linkedLoan = loan with { Id = Guid.NewGuid(), VehicleId = legacy.Id };
         var selected = new LoanBankOption
@@ -335,6 +523,12 @@ public sealed class BankInvoicePostgresTests
         db.AddRange(buyer, otherBuyer, financed, cash, legacy, payment, cashPayment, legacyPayment,
             loan, otherLoan, linkedLoan, selected, legacyInvoice, issuedBankInvoice,
             selected with { Id = Guid.NewGuid(), LoanApplicationId = otherLoan.Id, BankName = "Wrong Buyer Bank" });
+        await db.SaveChangesAsync();
+
+        using var conflictingBuyer = await boss.PostAsync($"/api/payments/{cashPayment.Id}/invoice", null);
+        Assert.Equal(HttpStatusCode.BadRequest, conflictingBuyer.StatusCode);
+        Assert.Contains("sale_identity_ambiguous", await conflictingBuyer.Content.ReadAsStringAsync());
+        db.Entry(otherLoan).Property(item => item.Status).CurrentValue = LoanStatus.Rejected;
         await db.SaveChangesAsync();
 
         foreach (var receivable in new[] { payment, cashPayment })

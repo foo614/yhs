@@ -658,8 +658,14 @@ backOffice.MapPut("/vehicle-catalog/models/{id:guid}", async (Guid id, VehicleCa
     return Results.Ok(item);
 }).RequireAuthorization("Vehicles");
 backOffice.MapGet("/vehicle-lookup", async (AppDbContext db, HttpContext context) =>
-    (await db.Vehicles.AsNoTracking().OrderBy(vehicle => vehicle.PlateNumber).ToListAsync())
-        .Select(vehicle => BackOfficeVehicleLookup.ToResponse(vehicle, context.User.IsInRole("BossAdmin")))).RequireAuthorization("VehicleRead");
+{
+    var vehicles = await db.Vehicles.AsNoTracking().OrderBy(vehicle => vehicle.PlateNumber).ToListAsync();
+    var loans = await db.LoanApplications.AsNoTracking().ToListAsync();
+    return vehicles.Select(vehicle => BackOfficeVehicleLookup.ToResponse(vehicle, context.User.IsInRole("BossAdmin")) with
+    {
+        DeliveryEligible = LoanDeliveryEligibilityRules.ValidateForCreate(vehicle, loans).IsValid
+    });
+}).RequireAuthorization("VehicleRead");
 backOffice.MapGet("/finance/vehicle-options", async (AppDbContext db) =>
     (await db.Vehicles.AsNoTracking().Where(vehicle => vehicle.BossConfirmed).OrderBy(vehicle => vehicle.PlateNumber).ToListAsync())
         .Select(FinanceVehicleOptions.ToResponse)).RequireAuthorization("Finance");
@@ -813,7 +819,7 @@ backOffice.MapPost("/vehicles", async (Vehicle vehicle, AppDbContext db, HttpCon
             BossConfirmed = false
         };
     }
-    vehicle = vehicle with { RepairCost = null, SalesAgentUserId = null, SalesAgentName = null, HasBankDebt = null };
+    vehicle = vehicle with { RepairCost = null, SalesAgentUserId = null, SalesAgentName = null, HasBankDebt = null, SaleKind = null, SaleKindCustomerId = null };
     vehicle = VehicleRules.NormalizeDateTimes(vehicle with { IntakeAt = vehicle.IntakeAt ?? DateTime.UtcNow });
     vehicle = VehicleRules.NormalizeModifiedPurchasePrice(vehicle);
     var workflowStatusValidation = VehicleWorkflowRules.ValidateCreate(vehicle);
@@ -862,6 +868,7 @@ backOffice.MapPut("/vehicles/{id:guid}", async (Guid id, Vehicle update, AppDbCo
     var existingVehicle = await db.Vehicles.FirstOrDefaultAsync(item => item.Id == id);
     if (existingVehicle is null) return Results.NotFound();
     var existingSnapshot = existingVehicle with { };
+    update = update with { SaleKind = existingSnapshot.CustomerId == update.CustomerId ? existingSnapshot.SaleKind : null, SaleKindCustomerId = existingSnapshot.CustomerId == update.CustomerId ? existingSnapshot.SaleKindCustomerId : null };
     if ((existingSnapshot.CustomerId != update.CustomerId || existingSnapshot.PlateNumber != update.PlateNumber ||
          existingSnapshot.StockOwner != update.StockOwner) && await BookingDeposits.HasActiveAsync(db, id))
         return Results.Conflict(new ApiError("Reverse the active booking deposit before changing its confirmed buyer, plate or stock owner."));
@@ -995,6 +1002,33 @@ backOffice.MapPut("/vehicles/{id:guid}", async (Guid id, Vehicle update, AppDbCo
     await db.Entry(existingVehicle).ReloadAsync();
     await vehicleTransaction.CommitAsync();
     return Results.Ok(BackOfficeVehicleResponses.ToResponse(existingVehicle, canViewPrivateFields));
+}).RequireAuthorization("Vehicles");
+
+backOffice.MapPost("/vehicles/{id:guid}/cash-sale", async (Guid id, CashSaleRequest request, AppDbContext db, HttpContext context) =>
+{
+    await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, [id]);
+    var vehicle = await db.Vehicles.FirstOrDefaultAsync(item => item.Id == id);
+    if (vehicle is null) return Results.NotFound();
+    if (vehicle.CustomerId != request.CustomerId || vehicle.CustomerId is null || vehicle.Status == VehicleStatus.Sold)
+        return Results.Conflict(new ApiError("Confirm the current buyer on an available vehicle before registering a cash sale."));
+    if (!context.User.IsInRole("BossAdmin") && vehicle.SalesAgentUserId != StaffIdentity.CurrentUserId(context)) return Results.Forbid();
+    if (await db.LoanApplications.AnyAsync(item => item.VehicleId == id && (item.Status == LoanStatus.Draft || item.Status == LoanStatus.Pending || item.Status == LoanStatus.Submitted || item.Status == LoanStatus.Approved || item.Status == LoanStatus.Done)))
+        return Results.Conflict(new ApiError("An existing loan must be resolved before registering a cash sale."));
+    var existingSales = await db.PaymentRecords.Where(item => item.VehicleId == id && item.FinanceWorkflowVersion == 2).ToListAsync();
+    var existingSaleIds = existingSales.Select(item => item.Id).ToArray();
+    if (existingSales.Count > 1 || existingSales.Any(item => item.CustomerId != request.CustomerId || item.SaleKind == "Financed" || !string.IsNullOrWhiteSpace(item.LoanBankReference)) ||
+        await db.BankInvoices.AnyAsync(item => item.VehicleId == id) ||
+        await db.FinanceInvoices.AnyAsync(item => item.VehicleId == id && ((item.LoanBankName != null && item.LoanBankName != "") || (item.LoanBankReference != null && item.LoanBankReference != ""))) ||
+        await db.CollectionTransactions.AnyAsync(item => existingSaleIds.Contains(item.PaymentRecordId) && item.Method == CollectionMethod.BankDisbursement && item.Status != CollectionStatus.Reversed))
+        return Results.Conflict(new ApiError("The existing sale or bank evidence must be reviewed before registering a cash sale."));
+    foreach (var sale in existingSales.Where(item => item.SaleKind is null))
+        db.Entry(sale).Property(item => item.SaleKind).CurrentValue = "Cash";
+    var updated = vehicle with { SaleKind = "Cash", SaleKindCustomerId = request.CustomerId };
+    db.Entry(vehicle).CurrentValues.SetValues(updated);
+    ApiAudit.Add(db, context.User, "vehicle.cashSaleRegistered", nameof(Vehicle), id);
+    await db.SaveChangesAsync();
+    await transaction.CommitAsync();
+    return Results.Ok(BackOfficeVehicleResponses.ToResponse(updated, context.User.IsInRole("BossAdmin")));
 }).RequireAuthorization("Vehicles");
 
 backOffice.MapPost("/vehicles/{id:guid}/request-publication-approval", async (Guid id, AppDbContext db, HttpContext context) =>
@@ -2268,16 +2302,46 @@ backOffice.MapPost("/loans", async (LoanApplication loan, AppDbContext db, HttpC
 
     var vehicle = await db.Vehicles.FirstAsync(item => item.Id == loan.VehicleId);
     var payments = await db.PaymentRecords.AsNoTracking().ToListAsync();
+    if (vehicle.SaleKind == "Cash" && vehicle.SaleKindCustomerId == loan.CustomerId && payments.Any(item => item.VehicleId == vehicle.Id && item.FinanceWorkflowVersion == 2))
+        return Results.Conflict(new ApiError("The cash sale already has a finance record. Resolve it before creating a loan."));
+    var workflowVehicle = vehicle.SaleKind == "Cash" ? vehicle with { SaleKind = null, SaleKindCustomerId = null } : vehicle;
     var deliveries = await db.DeliverySchedules.AsNoTracking().ToListAsync();
     var financeInvoices = await db.FinanceInvoices.AsNoTracking().ToListAsync();
     var collections = await db.CollectionTransactions.AsNoTracking().ToListAsync();
-    db.Entry(vehicle).CurrentValues.SetValues(WorkflowStatusRules.ApplyWorkflowStatus(vehicle, existingLoans.Append(loan), payments, deliveries, financeInvoices, collections));
+    db.Entry(vehicle).CurrentValues.SetValues(WorkflowStatusRules.ApplyWorkflowStatus(workflowVehicle, existingLoans.Append(loan), payments, deliveries, financeInvoices, collections));
     db.LoanApplications.Add(loan);
     ApiAudit.Add(db, context.User, "loan.created", nameof(LoanApplication), loan.Id);
     await db.SaveChangesAsync();
     await loanTransaction.CommitAsync();
     return Results.Created($"/api/loans/{loan.Id}", loan);
 }).RequireAuthorization("LoanCreate");
+backOffice.MapPost("/loans/{id:guid}/agreement-signing-date", async (Guid id, LoanAgreementSigningBackfillRequest request, AppDbContext db, HttpContext context) =>
+{
+    var reason = request.Reason?.Trim();
+    if (request.AgreementSignedAt is not { } date || date == default || date > BusinessClock.Today() ||
+        string.IsNullOrWhiteSpace(reason) || reason.Length > 500 || reason.Any(character => char.IsControl(character) && character is not ('\r' or '\n')))
+        return Results.BadRequest(new ApiError("Enter a valid nonfuture signing date and a reason of up to 500 characters."));
+    var vehicleId = await db.LoanApplications.AsNoTracking().Where(item => item.Id == id).Select(item => (Guid?)item.VehicleId).FirstOrDefaultAsync();
+    if (!vehicleId.HasValue) return Results.NotFound();
+    await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, [vehicleId.Value]);
+    var loan = await db.LoanApplications.SingleOrDefaultAsync(item => item.Id == id);
+    if (loan is null || loan.VehicleId != vehicleId.Value) return Results.NotFound();
+    if (loan.Status != LoanStatus.Done) return Results.Conflict(new ApiError("Only a completed loan can use this backfill action."));
+    var actor = StaffIdentity.CurrentUserId(context);
+    if (loan.AgreementSignedAt.HasValue)
+    {
+        if (loan.AgreementSignedAt == date && loan.AgreementSigningBackfillBy == actor && loan.AgreementSigningBackfillReason == reason && loan.AgreementSigningBackfilledAt.HasValue)
+            return Results.Ok(loan);
+        return Results.Conflict(new ApiError("The signing date is already recorded and cannot be overwritten."));
+    }
+    var updated = loan with { AgreementSignedAt = date, AgreementSigningBackfillReason = reason, AgreementSigningBackfillBy = actor, AgreementSigningBackfilledAt = DateTime.UtcNow };
+    db.Entry(loan).CurrentValues.SetValues(updated);
+    ApiAudit.Add(db, context.User, "loan.agreementSigningDateBackfilled", nameof(LoanApplication), id);
+    await db.SaveChangesAsync();
+    await transaction.CommitAsync();
+    return Results.Ok(updated);
+}).RequireAuthorization("BossAdmin");
+
 backOffice.MapPost("/loans/{id:guid}/take", async (Guid id, AppDbContext db, HttpContext context) =>
 {
     await using var transaction = await db.Database.BeginTransactionAsync();
@@ -2383,7 +2447,7 @@ backOffice.MapPut("/loans/{id:guid}", async (Guid id, LoanApplication loan, AppD
         if (!transitionValidation.IsValid) return Results.BadRequest(transitionValidation);
         loan = LoanDecisionRules.PreserveDecisionMetadata(existingLoan, loan);
     }
-    loan = loan with { RequiresExplicitOriginal = existingLoan.RequiresExplicitOriginal, FinalLouDocumentId = existingLoan.FinalLouDocumentId, LoanAmount = existingLoan.LoanAmount, LoanBank = existingLoan.LoanBank, InterestRate = existingLoan.InterestRate, LoanTenureMonths = existingLoan.LoanTenureMonths, LoanTerms = existingLoan.LoanTerms, BankSubmittedAt = existingLoan.BankSubmittedAt, LouApproved = existingLoan.LouApproved, LastUpdatedAt = DateTime.UtcNow };
+    loan = loan with { RequiresExplicitOriginal = existingLoan.RequiresExplicitOriginal, FinalLouDocumentId = existingLoan.FinalLouDocumentId, LoanAmount = existingLoan.LoanAmount, LoanBank = existingLoan.LoanBank, InterestRate = existingLoan.InterestRate, LoanTenureMonths = existingLoan.LoanTenureMonths, LoanTerms = existingLoan.LoanTerms, BankSubmittedAt = existingLoan.BankSubmittedAt, LouApproved = existingLoan.LouApproved, AgreementSigningBackfillReason = existingLoan.AgreementSigningBackfillReason, AgreementSigningBackfillBy = existingLoan.AgreementSigningBackfillBy, AgreementSigningBackfilledAt = existingLoan.AgreementSigningBackfilledAt, LastUpdatedAt = DateTime.UtcNow };
     var dealValidation = LoanDecisionRules.ValidateDealFields(loan);
     if (!dealValidation.IsValid) return Results.BadRequest(dealValidation);
     var vehicles = await db.Vehicles.AsNoTracking().ToListAsync();
@@ -3628,16 +3692,18 @@ backOffice.MapGet("/payments", async (AppDbContext db) =>
         .Where(item => paymentIds.Contains(item.PaymentRecordId)).ToListAsync();
     var invoiceByPayment = invoices.ToDictionary(item => item.PaymentRecordId);
     var collectionsByPayment = collections.GroupBy(item => item.PaymentRecordId).ToDictionary(group => group.Key, group => (IReadOnlyList<CollectionTransaction>)group.OrderByDescending(item => item.CreatedAt).ToList());
+    var reservedByVehicle = await FinanceApi.ReservedDepositsByVehicleAsync(db);
     return Results.Ok(payments.Select(payment => FinanceApi.ToResponse(
         payment,
         invoiceByPayment.GetValueOrDefault(payment.Id),
-        collectionsByPayment.GetValueOrDefault(payment.Id) ?? [])).ToList());
+        collectionsByPayment.GetValueOrDefault(payment.Id) ?? [], reservedByVehicle.GetValueOrDefault(payment.VehicleId))).ToList());
 }).RequireAuthorization("Finance");
 backOffice.MapPost("/payments", async (PaymentRecord payment, AppDbContext db, HttpContext context) =>
 {
     payment = PaymentManagementReviewRules.PrepareForCreate(payment) with
     {
         CustomerId = null,
+        SaleKind = null,
         CalculatedNettPrice = 0,
         NettPriceVariance = 0,
         NettPriceOverrideReason = null,
@@ -3701,6 +3767,7 @@ backOffice.MapPut("/payments/{id:guid}", async (Guid id, PaymentRecord payment, 
     {
         return Results.BadRequest(new ApiError("Finance V2 sales are updated through their dedicated invoice and collection actions."));
     }
+    payment = payment with { SaleKind = existingPayment.SaleKind };
     var identityValidation = PaymentManagementReviewRules.ValidateIdentity(existingPayment, payment);
     if (!identityValidation.IsValid) return Results.BadRequest(identityValidation);
     var cashHandover = await db.CashHandovers.AsNoTracking()
@@ -3795,6 +3862,8 @@ backOffice.MapPost("/payments/finance-sale", async (FinanceSaleRequest request, 
     if (vehicle.CustomerId is not { } customerId) return Results.BadRequest(new ApiError("Confirm the buyer on the vehicle before preparing the invoice."));
     var customer = await db.Customers.AsNoTracking().FirstOrDefaultAsync(item => item.Id == customerId);
     if (customer is null) return Results.BadRequest(new ApiError("The confirmed buyer is unavailable. Review the vehicle buyer before continuing."));
+    var saleIdentity = SaleIdentificationRules.Identify(vehicle, customerId, await db.LoanApplications.AsNoTracking().Where(item => item.VehicleId == vehicle.Id).ToListAsync(), true);
+    if (!saleIdentity.Validation.IsValid) return Results.BadRequest(saleIdentity.Validation);
     var salesAgent = string.IsNullOrWhiteSpace(request.SalesAgentUserId) ? null : await userManager.FindByIdAsync(request.SalesAgentUserId);
     if (salesAgent is null || !(await userManager.GetRolesAsync(salesAgent)).Contains("Sales")) return Results.BadRequest(new ApiError("Select an active Broker for this sale."));
     var receivableValidation = FinanceV2Rules.ValidateReceivableCreate(
@@ -3806,7 +3875,8 @@ backOffice.MapPost("/payments/finance-sale", async (FinanceSaleRequest request, 
     var actorUserId = StaffIdentity.CurrentUserId(context);
     var payment = FinanceV2Rules.CreatePayment(request, vehicle, customerId, actorUserId, now) with
     {
-        SalesAgentName = string.IsNullOrWhiteSpace(salesAgent.DisplayName) ? salesAgent.Email : salesAgent.DisplayName
+        SalesAgentName = string.IsNullOrWhiteSpace(salesAgent.DisplayName) ? salesAgent.Email : salesAgent.DisplayName,
+        SaleKind = saleIdentity.Kind
     };
     var validation = FinanceV2Rules.ValidateSale(request, payment, vehicle);
     if (!validation.IsValid) return Results.BadRequest(validation);
@@ -3833,7 +3903,7 @@ backOffice.MapPost("/payments/finance-sale", async (FinanceSaleRequest request, 
         await transaction.RollbackAsync();
         return Results.Conflict(new ApiError("A finance sale or invoice was created for this vehicle by another request. Refresh and continue from that record."));
     }
-    return Results.Created($"/api/payments/{payment.Id}", FinanceApi.ToResponse(payment, invoice, []));
+    return Results.Created($"/api/payments/{payment.Id}", await FinanceApi.ToResponseAsync(db, payment, invoice, []));
 }).RequireAuthorization("Finance");
 
 backOffice.MapPost("/payments/{id:guid}/nett-price-override/approve", async (Guid id, AppDbContext db, HttpContext context) =>
@@ -3872,7 +3942,7 @@ backOffice.MapPost("/payments/{id:guid}/nett-price-override/approve", async (Gui
         await transaction.CommitAsync();
         var existingCollections = await db.CollectionTransactions.AsNoTracking().Include(item => item.TradeInAllocation)
             .Where(item => item.PaymentRecordId == id).OrderByDescending(item => item.CreatedAt).ToListAsync();
-        return Results.Ok(FinanceApi.ToResponse(payment, existingInvoice, existingCollections));
+        return Results.Ok(await FinanceApi.ToResponseAsync(db, payment, existingInvoice, existingCollections));
     }
 
     var issue = await FinanceApi.IssueInvoiceAsync(db, payment, actorUserId, DateTime.UtcNow);
@@ -3892,7 +3962,7 @@ backOffice.MapPost("/payments/{id:guid}/nett-price-override/approve", async (Gui
             ? Results.Conflict(new ApiError("Invoice creation conflicted with another request. Refresh and retry safely."))
             : Results.Ok(recovered);
     }
-    return Results.Ok(FinanceApi.ToResponse(issue.Payment, issue.Invoice, []));
+    return Results.Ok(await FinanceApi.ToResponseAsync(db, issue.Payment, issue.Invoice, []));
 }).RequireAuthorization("BossAdmin");
 
 backOffice.MapPost("/payments/{id:guid}/invoice", async (Guid id, AppDbContext db, HttpContext context) =>
@@ -3926,7 +3996,7 @@ backOffice.MapPost("/payments/{id:guid}/invoice", async (Guid id, AppDbContext d
     }
     var collections = await db.CollectionTransactions.AsNoTracking().Include(item => item.TradeInAllocation)
         .Where(item => item.PaymentRecordId == id).OrderByDescending(item => item.CreatedAt).ToListAsync();
-    return Results.Ok(FinanceApi.ToResponse(issue.Payment, issuedInvoice, collections));
+    return Results.Ok(await FinanceApi.ToResponseAsync(db, issue.Payment, issuedInvoice, collections));
 }).RequireAuthorization("Finance");
 
 backOffice.MapGet("/payments/{id:guid}/trade-in-options", async (Guid id, AppDbContext db) =>
@@ -3961,7 +4031,7 @@ backOffice.MapPost("/payments/{id:guid}/collections", async (Guid id, CreateColl
         }
 
         await transaction.CommitAsync();
-        return Results.Ok(FinanceApi.ToResponse(payment, invoice, collections));
+        return Results.Ok(await FinanceApi.ToResponseAsync(db, payment, invoice, collections));
     }
 
     IReadOnlyList<CollectionTransaction> referenceCollections = [];
@@ -4249,6 +4319,7 @@ backOffice.MapGet("/cash-handovers/payment-lookup", async (AppDbContext db, Http
     var customers = await db.Customers.AsNoTracking().ToListAsync();
     var invoices = await db.FinanceInvoices.AsNoTracking().ToListAsync();
     var collections = await db.CollectionTransactions.AsNoTracking().ToListAsync();
+    var reservedByVehicle = await FinanceApi.ReservedDepositsByVehicleAsync(db);
     var lookup =
         from payment in payments
         join vehicle in vehicles on payment.VehicleId equals vehicle.Id
@@ -4257,7 +4328,7 @@ backOffice.MapGet("/cash-handovers/payment-lookup", async (AppDbContext db, Http
         let invoice = invoices.FirstOrDefault(item => item.PaymentRecordId == payment.Id)
         let paymentCollections = collections.Where(item => item.PaymentRecordId == payment.Id)
         let availableAmount = payment.FinanceWorkflowVersion == 2
-            ? FinanceV2Rules.AvailableToAllocate(payment, paymentCollections)
+            ? FinanceV2Rules.AvailableToAllocate(payment, paymentCollections) - reservedByVehicle.GetValueOrDefault(payment.VehicleId)
             : payment.NettPrice
         where availableAmount > 0 &&
             (payment.FinanceWorkflowVersion != 2 ||
@@ -7208,6 +7279,13 @@ internal static class FinanceApi
 {
     public const string ActiveCollectionReferenceIndex = "UX_CollectionTransactions_ActiveMethod_NormalizedReference";
 
+    public static Task<Dictionary<Guid, decimal>> ReservedDepositsByVehicleAsync(AppDbContext db) =>
+        db.BookingDeposits.AsNoTracking()
+        .Where(deposit => deposit.Status == BookingDepositStatus.Pending || deposit.Status == BookingDepositStatus.Confirmed)
+        .GroupBy(deposit => deposit.VehicleId)
+        .Select(group => new { VehicleId = group.Key, Amount = group.Sum(deposit => deposit.Amount) })
+        .ToDictionaryAsync(row => row.VehicleId, row => row.Amount);
+
     public static bool IsUniqueViolation(DbUpdateException exception) =>
         exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation };
 
@@ -7258,10 +7336,13 @@ internal static class FinanceApi
             .Where(item => item.PaymentRecordId == paymentId)
             .OrderByDescending(item => item.CreatedAt)
             .ToListAsync();
-        return ToResponse(payment, invoice, collections);
+        return await ToResponseAsync(db, payment, invoice, collections);
     }
 
-    public static object ToResponse(PaymentRecord payment, FinanceInvoice? invoice, IReadOnlyList<CollectionTransaction> collections)
+    public static async Task<object> ToResponseAsync(AppDbContext db, PaymentRecord payment, FinanceInvoice? invoice, IReadOnlyList<CollectionTransaction> collections) =>
+        ToResponse(payment, invoice, collections, await BookingDeposits.UnlinkedAmountAsync(db, payment.VehicleId));
+
+    public static object ToResponse(PaymentRecord payment, FinanceInvoice? invoice, IReadOnlyList<CollectionTransaction> collections, decimal reservedDeposit)
     {
         var summary = FinanceV2Rules.Summarize(payment, invoice, collections);
         object? invoiceSummary = invoice is null ? null : new
@@ -7293,6 +7374,7 @@ internal static class FinanceApi
             payment.Id,
             payment.VehicleId,
             payment.CustomerId,
+            payment.SaleKind,
             payment.NettPrice,
             payment.CalculatedNettPrice,
             payment.NettPriceVariance,
@@ -7321,7 +7403,8 @@ internal static class FinanceApi
             Collections = collections,
             CollectedAmount = summary.CollectedAmount,
             BalanceAmount = summary.BalanceAmount,
-            AvailableToAllocate = summary.AvailableToAllocate,
+            AvailableToAllocate = payment.FinanceWorkflowVersion == 2 ? Math.Max(0m, summary.AvailableToAllocate - reservedDeposit) : summary.AvailableToAllocate,
+            UnlinkedDepositAmount = payment.FinanceWorkflowVersion == 2 ? reservedDeposit : 0m,
             ReceivableStatus = summary.ReceivableStatus
         };
     }
@@ -7357,8 +7440,16 @@ internal static class FinanceApi
             ]));
         }
 
-        var bookingLoanValidation = await BookingDeposits.ValidateFinancedInvoiceAsync(db, vehicle.Id, customer.Id, now);
-        if (!bookingLoanValidation.IsValid) return new FinanceInvoiceIssueResult(payment, null, bookingLoanValidation);
+        var loans = await db.LoanApplications.AsNoTracking().Where(item => item.VehicleId == vehicle.Id).ToListAsync();
+        var identity = SaleIdentificationRules.Identify(vehicle, customer.Id, loans, payment.SaleKind is not null);
+        if (!identity.Validation.IsValid) return new FinanceInvoiceIssueResult(payment, null, identity.Validation);
+        if (payment.SaleKind is not null && payment.SaleKind != identity.Kind)
+            return new FinanceInvoiceIssueResult(payment, null, new ValidationResult([new ValidationError("finance_sale_changed", "The recorded sale type has changed. Review this sale before issuing its invoice.")]));
+        if (identity.Kind == "Financed")
+        {
+            var signing = SaleIdentificationRules.ValidateSigning(loans, vehicle.Id, customer.Id, AutoCountDateRules.SingaporeAccountingDate(now));
+            if (!signing.IsValid) return new FinanceInvoiceIssueResult(payment, null, signing);
+        }
         var sequence = await db.Database.SqlQueryRaw<long>("SELECT nextval('\"FinanceInvoiceNumberSequence\"') AS \"Value\"").SingleAsync();
         var invoiceNumber = FinanceInvoiceFactory.NumberFor(now, sequence);
         var lender = await FinanceInvoiceLender.FindAtIssueAsync(db, payment, customer.Id, now);
@@ -7399,7 +7490,7 @@ internal static class FinanceApi
             collections);
         db.Entry(vehicle).CurrentValues.SetValues(updatedVehicle);
 
-        return ToResponse(updatedPayment, invoice, collections);
+        return await ToResponseAsync(db, updatedPayment, invoice, collections);
     }
 }
 

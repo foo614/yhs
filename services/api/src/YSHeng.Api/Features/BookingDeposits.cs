@@ -7,6 +7,7 @@ using YSHeng.Api.Domain;
 namespace YSHeng.Api.Features;
 
 internal sealed record LinkBookingDepositRequest(Guid PaymentRecordId, InspectionCompany? AccountingBook);
+internal sealed record CancelBookingDepositRequest(string Outcome, bool? AlreadyPosted, string Reference, string Reason);
 
 internal static class BookingDeposits
 {
@@ -14,6 +15,12 @@ internal static class BookingDeposits
 
     public static void MapRoutes(RouteGroupBuilder backOffice)
     {
+        var loanLinks = backOffice.MapGroup("/loan-booking-deposits").RequireAuthorization(policy => policy.RequireRole("BossAdmin", "Sales", "Loan"));
+        loanLinks.MapGet("/{loanId:guid}", LoanLinkOptionsAsync);
+        loanLinks.MapPost("/{loanId:guid}/{id:guid}/link", LinkFromLoanAsync);
+        var vehicleLinks = backOffice.MapGroup("/vehicle-booking-deposits").RequireAuthorization(policy => policy.RequireRole("BossAdmin", "Sales"));
+        vehicleLinks.MapGet("/{vehicleId:guid}", VehicleLinkOptionsAsync);
+        vehicleLinks.MapPost("/{vehicleId:guid}/{id:guid}/link", LinkFromVehicleAsync);
         var group = backOffice.MapGroup(Route).RequireAuthorization("CashCustody");
         group.MapGet("", async (AppDbContext db, HttpContext context, CancellationToken ct) =>
         {
@@ -26,8 +33,89 @@ internal static class BookingDeposits
         group.MapPost("/{id:guid}/confirm", ConfirmBankAsync).RequireAuthorization("BossAdmin");
         group.MapPost("/{id:guid}/link", LinkAsync).RequireAuthorization("Finance");
         group.MapPost("/{id:guid}/reverse", ReverseAsync).RequireAuthorization("BossAdmin");
+        group.MapPost("/{id:guid}/cancel", CancelAsync).RequireAuthorization("BossAdmin");
         group.MapGet("/{id:guid}/receipt/content", DownloadReceiptAsync);
         group.MapGet("/{id:guid}/evidence/content", DownloadEvidenceAsync);
+    }
+
+    private static async Task<LoanApplication?> AuthorizedLoanAsync(Guid loanId, AppDbContext db, HttpContext context, CancellationToken ct)
+    {
+        var loan = await db.LoanApplications.AsNoTracking().SingleOrDefaultAsync(item => item.Id == loanId, ct);
+        if (loan is null || loan.Status is not (LoanStatus.Draft or LoanStatus.Pending or LoanStatus.Submitted or LoanStatus.Approved or LoanStatus.Done)) return null;
+        var vehicle = await db.Vehicles.AsNoTracking().SingleOrDefaultAsync(item => item.Id == loan.VehicleId, ct);
+        if (vehicle?.CustomerId != loan.CustomerId || (vehicle.SaleKind == "Cash" && vehicle.SaleKindCustomerId == loan.CustomerId)) return null;
+        var activeLoanIds = await db.LoanApplications.AsNoTracking().Where(item => item.VehicleId == loan.VehicleId &&
+            (item.Status == LoanStatus.Draft || item.Status == LoanStatus.Pending || item.Status == LoanStatus.Submitted || item.Status == LoanStatus.Approved || item.Status == LoanStatus.Done))
+            .Select(item => item.Id).Take(2).ToListAsync(ct);
+        if (activeLoanIds.Count != 1 || activeLoanIds[0] != loan.Id) return null;
+        var actor = StaffIdentity.CurrentUserId(context);
+        if (context.User.IsInRole("BossAdmin") ||
+            (context.User.IsInRole("Loan") && loan.TakenByUserId == actor)) return loan;
+        if (context.User.IsInRole("Sales") && vehicle.SalesAgentUserId == actor) return loan;
+        return null;
+    }
+
+    private static async Task<bool> IsLoanInvoiceAsync(LoanApplication loan, Guid paymentId, AppDbContext db, CancellationToken ct)
+    {
+        var sales = await db.PaymentRecords.AsNoTracking().Where(item => item.VehicleId == loan.VehicleId && item.FinanceWorkflowVersion == 2).ToListAsync(ct);
+        if (sales.Count != 1 || sales[0].Id != paymentId || sales[0].CustomerId != loan.CustomerId || sales[0].SaleKind is not (null or "Financed")) return false;
+        var invoice = await db.FinanceInvoices.AsNoTracking().SingleOrDefaultAsync(item => item.PaymentRecordId == paymentId, ct);
+        var vehicle = await db.Vehicles.AsNoTracking().SingleOrDefaultAsync(item => item.Id == loan.VehicleId, ct);
+        if (sales[0].SaleKind is null && !await db.BankInvoices.AsNoTracking().AnyAsync(item => item.PaymentRecordId == paymentId && item.LoanId == loan.Id && item.VehicleId == loan.VehicleId && item.CustomerId == loan.CustomerId && item.IssuedAt != null, ct)) return false;
+        if (loan.SubmittedAt is { } submitted && invoice is not null && invoice.InvoiceDate < submitted) return false;
+        return invoice is not null && invoice.CustomerId == loan.CustomerId &&
+            FinanceV2Rules.ValidateCanonicalBuyer(sales[0], invoice, vehicle).IsValid && TradeInCredits.HasMatchingSalesInvoice(sales[0], invoice);
+    }
+
+    private static async Task<IResult> LoanLinkOptionsAsync(Guid loanId, AppDbContext db, HttpContext context, CancellationToken ct)
+    {
+        var loan = await AuthorizedLoanAsync(loanId, db, context, ct);
+        if (loan is null) return Results.NotFound();
+        var deposits = await db.BookingDeposits.AsNoTracking().Where(item => item.VehicleId == loan.VehicleId && item.CustomerId == loan.CustomerId && item.Status == BookingDepositStatus.Confirmed)
+            .Select(item => new { item.Id, item.Amount, item.ReceivedDate, item.AccountingBook }).ToListAsync(ct);
+        var candidates = await (from invoice in db.FinanceInvoices.AsNoTracking()
+                              join payment in db.PaymentRecords.AsNoTracking() on invoice.PaymentRecordId equals payment.Id
+                              where invoice.VehicleId == loan.VehicleId && invoice.CustomerId == loan.CustomerId && payment.VehicleId == loan.VehicleId && payment.FinanceWorkflowVersion == 2
+                              select new { paymentRecordId = payment.Id, invoice.InvoiceNumber, invoice.AccountingBook }).ToListAsync(ct);
+        var invoices = new List<object>();
+        foreach (var candidate in candidates)
+            if (await IsLoanInvoiceAsync(loan, candidate.paymentRecordId, db, ct)) invoices.Add(candidate);
+        return Results.Ok(new { deposits, invoices });
+    }
+
+    private static async Task<IResult> LinkFromLoanAsync(Guid loanId, Guid id, LinkBookingDepositRequest request, AppDbContext db, HttpContext context, CancellationToken ct)
+    {
+        var loan = await AuthorizedLoanAsync(loanId, db, context, ct);
+        if (loan is null) return Results.NotFound();
+        if (!await db.BookingDeposits.AsNoTracking().AnyAsync(item => item.Id == id && item.VehicleId == loan.VehicleId && item.CustomerId == loan.CustomerId, ct)) return Results.NotFound();
+        return await LinkCoreAsync(id, request, db, context, ct, loanId, null);
+    }
+
+    private static async Task<Vehicle?> AuthorizedCashVehicleAsync(Guid vehicleId, AppDbContext db, HttpContext context, CancellationToken ct)
+    {
+        var vehicle = await db.Vehicles.AsNoTracking().SingleOrDefaultAsync(item => item.Id == vehicleId, ct);
+        if (vehicle?.CustomerId is null || vehicle.SaleKind != "Cash" || vehicle.SaleKindCustomerId != vehicle.CustomerId) return null;
+        return context.User.IsInRole("BossAdmin") || (context.User.IsInRole("Sales") && vehicle.SalesAgentUserId == StaffIdentity.CurrentUserId(context)) ? vehicle : null;
+    }
+
+    private static async Task<IResult> VehicleLinkOptionsAsync(Guid vehicleId, AppDbContext db, HttpContext context, CancellationToken ct)
+    {
+        var vehicle = await AuthorizedCashVehicleAsync(vehicleId, db, context, ct);
+        if (vehicle is null) return Results.NotFound();
+        var deposits = await db.BookingDeposits.AsNoTracking().Where(item => item.VehicleId == vehicle.Id && item.CustomerId == vehicle.CustomerId && item.Status == BookingDepositStatus.Confirmed)
+            .Select(item => new { item.Id, item.Amount, item.ReceivedDate, item.AccountingBook }).ToListAsync(ct);
+        var invoices = await (from invoice in db.FinanceInvoices.AsNoTracking()
+                              join payment in db.PaymentRecords.AsNoTracking() on invoice.PaymentRecordId equals payment.Id
+                              where invoice.VehicleId == vehicle.Id && invoice.CustomerId == vehicle.CustomerId && payment.VehicleId == vehicle.Id && payment.FinanceWorkflowVersion == 2 && payment.SaleKind == "Cash"
+                              select new { paymentRecordId = payment.Id, invoice.InvoiceNumber, invoice.AccountingBook }).ToListAsync(ct);
+        return Results.Ok(new { deposits, invoices });
+    }
+
+    private static async Task<IResult> LinkFromVehicleAsync(Guid vehicleId, Guid id, LinkBookingDepositRequest request, AppDbContext db, HttpContext context, CancellationToken ct)
+    {
+        var vehicle = await AuthorizedCashVehicleAsync(vehicleId, db, context, ct);
+        if (vehicle is null || !await db.BookingDeposits.AsNoTracking().AnyAsync(item => item.Id == id && item.VehicleId == vehicle.Id && item.CustomerId == vehicle.CustomerId, ct)) return Results.NotFound();
+        return await LinkCoreAsync(id, request, db, context, ct, null, vehicleId);
     }
 
     private static async Task<IResult> CreateAsync(HttpRequest request, AppDbContext db, HttpContext context, CancellationToken ct)
@@ -81,7 +169,7 @@ internal static class BookingDeposits
         if (await db.FinanceInvoices.AnyAsync(item => item.VehicleId == vehicleId, ct) ||
             await db.PaymentRecords.AnyAsync(item => item.VehicleId == vehicleId && item.FinanceWorkflowVersion != 2, ct))
             return Conflict("This vehicle already has a finance sale. Record its payment through the existing collection or cash custody workflow.");
-        if (await db.BookingDeposits.AnyAsync(item => item.VehicleId == vehicleId && item.Status != BookingDepositStatus.Reversed &&
+        if (await db.BookingDeposits.AnyAsync(item => item.VehicleId == vehicleId && item.Status != BookingDepositStatus.Reversed && item.Status != BookingDepositStatus.Cancelled &&
                 (item.CustomerId != customerId || item.AccountingBook != book), ct))
             return Conflict("All active booking deposits for a vehicle must match its confirmed buyer and receiving company.");
         if (normalizedReference is not null)
@@ -220,7 +308,10 @@ internal static class BookingDeposits
         return confirmed;
     }
 
-    private static async Task<IResult> LinkAsync(Guid id, LinkBookingDepositRequest request, AppDbContext db, HttpContext context, CancellationToken ct)
+    private static Task<IResult> LinkAsync(Guid id, LinkBookingDepositRequest request, AppDbContext db, HttpContext context, CancellationToken ct) =>
+        LinkCoreAsync(id, request, db, context, ct, null, null);
+
+    private static async Task<IResult> LinkCoreAsync(Guid id, LinkBookingDepositRequest request, AppDbContext db, HttpContext context, CancellationToken ct, Guid? loanId, Guid? scopedVehicleId)
     {
         if (request.PaymentRecordId == Guid.Empty || request.AccountingBook is not { } book || !Enum.IsDefined(book))
             return Invalid("Select the issued sales invoice and verify its actual issuing company.");
@@ -228,6 +319,17 @@ internal static class BookingDeposits
         if (!vehicleId.HasValue) return Results.NotFound();
         await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, [vehicleId.Value]);
         var deposit = await db.BookingDeposits.SingleAsync(item => item.Id == id, ct);
+        if (loanId.HasValue)
+        {
+            var loan = await AuthorizedLoanAsync(loanId.Value, db, context, ct);
+            if (loan is null || loan.VehicleId != deposit.VehicleId || loan.CustomerId != deposit.CustomerId) return Results.NotFound();
+            if (!await IsLoanInvoiceAsync(loan, request.PaymentRecordId, db, ct)) return Conflict("Select the issued invoice for this active financed sale.");
+        }
+        if (scopedVehicleId.HasValue)
+        {
+            var scopedVehicle = await AuthorizedCashVehicleAsync(scopedVehicleId.Value, db, context, ct);
+            if (scopedVehicle is null || scopedVehicle.Id != deposit.VehicleId || scopedVehicle.CustomerId != deposit.CustomerId) return Results.NotFound();
+        }
         if (deposit.AccountingBook != book) return Conflict("The sales invoice and booking deposit must belong to the same issuing company.");
         if (deposit.Status == BookingDepositStatus.Linked && deposit.PaymentRecordId == request.PaymentRecordId)
             return Results.Ok(await ResponseAsync(db, deposit, ct));
@@ -239,6 +341,7 @@ internal static class BookingDeposits
         var payment = await FinanceApi.LockPaymentAsync(db, request.PaymentRecordId);
         var invoice = await db.FinanceInvoices.SingleOrDefaultAsync(item => item.PaymentRecordId == request.PaymentRecordId, ct);
         var vehicle = await FinanceApi.LockVehicleAsync(db, deposit.VehicleId);
+        if (scopedVehicleId.HasValue && payment?.SaleKind != "Cash") return Conflict("Select a cash-sale invoice for this buyer.");
         if (payment is null || payment.FinanceWorkflowVersion != 2 || !FinanceV2Rules.HasApprovedVariance(payment) ||
             invoice is null || invoice.CustomerId != deposit.CustomerId ||
             !FinanceV2Rules.ValidateCanonicalBuyer(payment, invoice, vehicle).IsValid || !TradeInCredits.HasMatchingSalesInvoice(payment, invoice))
@@ -295,6 +398,54 @@ internal static class BookingDeposits
         return Results.Ok(await ResponseAsync(db, linked, ct));
     }
 
+    private static async Task<IResult> CancelAsync(Guid id, CancelBookingDepositRequest request, AppDbContext db, HttpContext context, CancellationToken ct)
+    {
+        var outcome = request.Outcome?.Trim();
+        var reference = request.Reference?.Trim();
+        var reason = request.Reason?.Trim();
+        if (outcome is not ("Refunded" or "Forfeited") || request.AlreadyPosted is null || string.IsNullOrWhiteSpace(reference) || reference.Length > 200 ||
+            string.IsNullOrWhiteSpace(reason) || reason.Length > 500)
+            return Invalid("Select the completed refund or forfeiture and enter its reference and reason.");
+        var vehicleId = await VehicleIdAsync(db, id, ct);
+        if (!vehicleId.HasValue) return Results.NotFound();
+        await using var transaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, [vehicleId.Value]);
+        var deposit = await db.BookingDeposits.SingleAsync(item => item.Id == id, ct);
+        if (deposit.Status == BookingDepositStatus.Cancelled)
+            return deposit.CancellationOutcome == outcome && deposit.CancellationAlreadyPosted == request.AlreadyPosted &&
+                   deposit.CancellationReference == reference && deposit.CancellationReason == reason
+                ? Results.Ok(await ResponseAsync(db, deposit, ct)) : Conflict("A different cancellation was already recorded.");
+        if (deposit.Status is not (BookingDepositStatus.Confirmed or BookingDepositStatus.Linked))
+            return Conflict("Only a confirmed booking deposit can be cancelled this way.");
+        var receipt = await db.OfficialReceipts.SingleOrDefaultAsync(item => item.BookingDepositId == id, ct);
+        if (receipt is null || receipt.IsVoided) return Conflict("The original valid deposit receipt is unavailable.");
+        var actor = StaffIdentity.CurrentUserId(context);
+        var now = DateTime.UtcNow;
+        if (deposit.Status == BookingDepositStatus.Linked)
+        {
+            var payment = deposit.PaymentRecordId.HasValue ? await FinanceApi.LockPaymentAsync(db, deposit.PaymentRecordId.Value) : null;
+            var invoice = deposit.FinanceInvoiceId.HasValue ? await db.FinanceInvoices.AsNoTracking().SingleOrDefaultAsync(item => item.Id == deposit.FinanceInvoiceId, ct) : null;
+            if (payment is null || invoice is null || payment.Id != invoice.PaymentRecordId || payment.VehicleId != deposit.VehicleId ||
+                payment.CustomerId != deposit.CustomerId || invoice.VehicleId != deposit.VehicleId || invoice.CustomerId != deposit.CustomerId ||
+                payment.NettPrice < deposit.Amount) return Conflict("The linked sales invoice no longer matches this deposit.");
+            var collection = await db.CollectionTransactions.SingleOrDefaultAsync(item => item.BookingDepositId == id, ct);
+            if (collection is null || collection.Status != CollectionStatus.Reconciled || receipt.CollectionTransactionId != collection.Id ||
+                collection.PaymentRecordId != deposit.PaymentRecordId) return Conflict("The linked sales credit is unavailable.");
+            var unapplied = collection with { Status = CollectionStatus.Reversed, ReversedBy = actor, ReversedAt = now,
+                ReversalReason = $"Booking cancelled: {outcome}; {reason}", OfficialReceiptVoided = false };
+            db.Entry(collection).CurrentValues.SetValues(unapplied);
+            await FinanceApi.ApplyCollectionMutationAsync(db, unapplied);
+            ApiAudit.Add(db, context.User, "finance.bookingDepositUnapplied", nameof(CollectionTransaction), collection.Id);
+        }
+        var cancelled = deposit with { Status = BookingDepositStatus.Cancelled, CancellationOutcome = outcome,
+            CancellationAlreadyPosted = request.AlreadyPosted, CancellationReference = reference, CancellationReason = reason,
+            CancellationRecordedBy = actor, CancellationRecordedAt = now };
+        db.Entry(deposit).CurrentValues.SetValues(cancelled);
+        ApiAudit.Add(db, context.User, "bookingDeposit.cancellationRecorded", nameof(BookingDeposit), id);
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return Results.Ok(await ResponseAsync(db, cancelled, ct));
+    }
+
     private static async Task<IResult> ReverseAsync(Guid id, ReverseCollectionRequest request, AppDbContext db, HttpContext context, CancellationToken ct)
     {
         var reason = request.Reason?.Trim();
@@ -305,6 +456,7 @@ internal static class BookingDeposits
         var deposit = await db.BookingDeposits.SingleAsync(item => item.Id == id, ct);
         if (deposit.Status == BookingDepositStatus.Reversed)
             return deposit.ReversalReason == reason ? Results.Ok(await ResponseAsync(db, deposit, ct)) : Conflict("This booking deposit was already reversed.");
+        if (deposit.Status == BookingDepositStatus.Cancelled) return Conflict("This cancelled deposit retains its original receipt and cannot be reversed as an error.");
         if (deposit.Status == BookingDepositStatus.Pending && deposit.Method == CollectionMethod.Cash)
             return Conflict("Reject pending physical cash through Cash Custody to preserve its chain of custody.");
         var receipt = await db.OfficialReceipts.SingleOrDefaultAsync(item => item.BookingDepositId == id, ct);
@@ -368,7 +520,7 @@ internal static class BookingDeposits
     }
 
     public static Task<bool> HasActiveAsync(AppDbContext db, Guid vehicleId, CancellationToken ct = default) =>
-        db.BookingDeposits.AnyAsync(item => item.VehicleId == vehicleId && item.Status != BookingDepositStatus.Reversed, ct);
+        db.BookingDeposits.AnyAsync(item => item.VehicleId == vehicleId && item.Status != BookingDepositStatus.Reversed && item.Status != BookingDepositStatus.Cancelled, ct);
 
     public static async Task<ValidationResult> ValidateFinancedInvoiceAsync(AppDbContext db, Guid vehicleId, Guid customerId, DateTime utcNow)
     {
@@ -445,6 +597,7 @@ internal static class BookingDeposits
             {
                 item.Id, item.VehicleId, item.PlateNumber, item.CustomerId, item.CustomerName, item.AccountingBook,
                 item.Method, item.Amount, item.ReceivedDate, item.Reference, item.Status, item.CreatedBy, item.CreatedAt,
+                item.CancellationOutcome, item.CancellationAlreadyPosted, item.CancellationReference, item.CancellationReason, item.CancellationRecordedBy, item.CancellationRecordedAt,
                 item.ConfirmedBy, item.ConfirmedAt, item.PaymentRecordId, item.FinanceInvoiceId, item.LinkedAt,
                 item.ReversalReason, item.ReversedAt, HasEvidence = item.EvidenceDocumentId.HasValue,
                 CashHandoverId = handover?.Id, CashHandoverStatus = handover?.Status, CashReceivedBy = handover?.HandedOverToUserId,

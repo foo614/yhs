@@ -299,6 +299,12 @@ public static class SeedData
                 "ReversedAt" timestamp with time zone NULL,
                 "ReversalReason" text NULL
             );
+            ALTER TABLE "BookingDeposits" ADD COLUMN IF NOT EXISTS "CancellationOutcome" text NULL;
+            ALTER TABLE "BookingDeposits" ADD COLUMN IF NOT EXISTS "CancellationAlreadyPosted" boolean NULL;
+            ALTER TABLE "BookingDeposits" ADD COLUMN IF NOT EXISTS "CancellationReference" text NULL;
+            ALTER TABLE "BookingDeposits" ADD COLUMN IF NOT EXISTS "CancellationReason" text NULL;
+            ALTER TABLE "BookingDeposits" ADD COLUMN IF NOT EXISTS "CancellationRecordedBy" text NULL;
+            ALTER TABLE "BookingDeposits" ADD COLUMN IF NOT EXISTS "CancellationRecordedAt" timestamp with time zone NULL;
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_BookingDeposits_IdempotencyKey" ON "BookingDeposits" ("IdempotencyKey");
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_BookingDeposits_NormalizedReference" ON "BookingDeposits" ("NormalizedReference")
                 WHERE "NormalizedReference" IS NOT NULL;
@@ -479,6 +485,12 @@ public static class SeedData
         await db.Database.ExecuteSqlRawAsync("""
             ALTER TABLE "Vehicles" ADD COLUMN IF NOT EXISTS "SalesAgentUserId" text NULL;
             ALTER TABLE "Vehicles" ADD COLUMN IF NOT EXISTS "SalesAgentName" text NULL;
+            ALTER TABLE "Vehicles" ADD COLUMN IF NOT EXISTS "SaleKind" text NULL;
+            ALTER TABLE "Vehicles" ADD COLUMN IF NOT EXISTS "SaleKindCustomerId" uuid NULL;
+            ALTER TABLE "PaymentRecords" ADD COLUMN IF NOT EXISTS "SaleKind" text NULL;
+            ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "AgreementSigningBackfillReason" text NULL;
+            ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "AgreementSigningBackfillBy" text NULL;
+            ALTER TABLE "LoanApplications" ADD COLUMN IF NOT EXISTS "AgreementSigningBackfilledAt" timestamp with time zone NULL;
 
             ALTER TABLE "DocumentBlobs" ADD COLUMN IF NOT EXISTS "DeliveryScheduleId" uuid NULL;
             CREATE INDEX IF NOT EXISTS "IX_DocumentBlobs_DeliveryScheduleId" ON "DocumentBlobs" ("DeliveryScheduleId");

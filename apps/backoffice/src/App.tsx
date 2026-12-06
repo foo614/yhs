@@ -92,6 +92,8 @@ import { filterRefurbishmentRecords, hasAtMostTwoDecimalPlaces, isReceiptTotalIn
 import { filterStaffUsers, staffCreateBlockReason, staffPasswordResetBlockReason, staffUpdateBlockReason, staffWhatsAppStatusLabel, type StaffStatusFilter } from "./staff";
 import { dashboardActionWorkload, filterDashboardActions, type DashboardActionDueFilter, dashboardActionKey, dashboardAnalyticsPeriodForPreset, dashboardDrilldownFromRouteUrl, dashboardMetricTarget, dashboardPriorityEntries, dashboardReminderTarget, filterDashboardReminders, financeRiskTarget, reminderDueLabel, reminderDueTagColor, sidebarActionBadges, singaporeTodayIsoDate, type DashboardAnalyticsRangePreset, type DashboardDrilldown, type ReminderDueFilter } from "./dashboard";
 import { FinancePage, financeTabForUrl } from "./modules/finance/FinancePage";
+import { LoanBookingDepositLink } from "./modules/finance/BookingDeposits";
+import { AgreementSigningDate } from "./modules/loan/AgreementSigningDate";
 import { Customer360Page } from "./modules/customers/Customer360Page";
 import { HrAttendanceNotifications } from "./modules/hr/HrAttendanceNotifications";
 import { HrSalaryPage as HrSalaryModulePage } from "./modules/hr/HrSalaryPage";
@@ -269,6 +271,7 @@ import {
   updateSupplier,
   updateSupplierInvoice,
   updateVehicle,
+  registerCashSale,
   createLoanBuyerIntake,
   uploadHrMedicalCertificate,
   uploadVehicleDocument,
@@ -1451,6 +1454,7 @@ export default function App() {
               paymentVouchers={paymentVouchers}
               canApproveVehicles={canApproveVehicles(currentRoles)}
               canPrepareSettlement={currentRoles.includes("BossAdmin")}
+              canLinkBookingDeposit={(vehicle) => currentRoles.includes("BossAdmin") || (currentRoles.includes("Sales") && vehicle.salesAgentUserId === currentUser?.id)}
               dashboardFocus={dashboardDrilldown.vehicleFocus}
               dashboardAnalyticsPeriod={dashboardDrilldown.analyticsPeriod}
               onClearDashboardFocus={() => navigateTo("/vehicles")}
@@ -1481,6 +1485,7 @@ export default function App() {
                 }
               }}
               onUpdate={(vehicle) => runUpdate(() => updateVehicle(vehicle), (record) => setVehicles((items) => replaceById(items, record)), "Vehicle updated")}
+              onRegisterCashSale={(vehicle) => runUpdate(() => registerCashSale(vehicle.id, vehicle.customerId!), (record) => setVehicles((items) => replaceById(items, record)), "Cash sale registered")}
               onStartLoan={handleStartVehicleLoan}
               onOpenCustomer={(customerId) => navigateTo(`/customer-360?customerId=${customerId}`)}
               onCreateCustomer={(customer) => runCreate(() => createCustomer(customer), (record) => setCustomers((items) => [record, ...items]), "Customer created")}
@@ -1535,6 +1540,7 @@ export default function App() {
               onCreate={(loan) => runCreate(() => createLoan(loan), (record) => setLoans((items) => [record, ...items]), "Loan submitted")}
               onTake={(loanId) => runUpdate(() => takeLoan(loanId), (record) => setLoans((items) => replaceById(items, record)), "Loan case taken")}
               onUpdate={(loan) => runUpdate(() => updateLoan(loan), (record) => setLoans((items) => replaceById(items, record)), "Loan updated")}
+              onAgreementSigningDateRecorded={(record) => setLoans((items) => items.map((loan) => loan.id === record.id ? { ...loan, agreementSignedAt: record.agreementSignedAt } : loan))}
               onRefresh={() => loadBackOfficeData(currentUser?.isAuthenticated ? currentRoles : undefined)}
               onDecide={(loanId, status, rejectionReason) => runUpdate(
                 () => decideLoan(loanId, status, rejectionReason),
@@ -4007,6 +4013,7 @@ export function LoanPage({
   onBackToList,
   onTake,
   onUpdate,
+  onAgreementSigningDateRecorded,
   onRefresh,
   onDecide,
   onUploadDocument
@@ -4025,6 +4032,7 @@ export function LoanPage({
   onCreate: (loan: LoanApplication) => void;
   onTake: (loanId: string) => Promise<void> | void;
   onUpdate: (loan: LoanApplication) => Promise<void> | void;
+  onAgreementSigningDateRecorded: (loan: LoanApplication) => void;
   onRefresh: () => Promise<void>;
   onDecide: (loanId: string, status: LoanDecisionStatus, rejectionReason?: string) => Promise<void>;
   onUploadDocument: (vehicleId: string, file: File, category: DocumentCategory, onProgress: UploadProgressHandler, owner: DocumentUploadOwner) => Promise<void>;
@@ -4461,7 +4469,7 @@ export function LoanPage({
         <Button onClick={onBackToList}>Back to Loan List</Button>
         {documentChecksError && <DocumentLoadFailureNotice message="Loan document checks could not be loaded" description={documentChecksError} onRetry={() => setDocumentReloadKey((value) => value + 1)} />}
         {documentChecksLoading && <Typography.Text type="secondary">Checking loan documents…</Typography.Text>}
-        <ProCard title={`Loan Details / 贷款详情 - ${plateFor(vehicles, selectedLoan.vehicleId)}`}>
+        <ProCard title={`Loan Details / 贷款详情 - ${plateFor(vehicles, selectedLoan.vehicleId)}`} extra={<LoanBookingDepositLink loanId={selectedLoan.id} />}>
           <Descriptions size="small" layout="vertical" column={{ xs: 1, sm: 2, xl: 3 }}>
             <Descriptions.Item label="Car Plate / 车牌">{plateFor(vehicles, selectedLoan.vehicleId)}</Descriptions.Item>
             <Descriptions.Item label="Customer / 客户">{contactFor(customers, selectedLoan.customerId)}</Descriptions.Item>
@@ -4538,7 +4546,7 @@ export function LoanPage({
                   <Descriptions.Item label="Windscreen / 挡风玻璃保险">{selectedLoan.windscreenCovered == null ? "-" : selectedLoan.windscreenCovered ? "Yes / 是" : "No / 否"}</Descriptions.Item>
                   {selectedLoan.windscreenCovered === true && <Descriptions.Item label="Windscreen cover / 挡风玻璃保险">{selectedLoan.windscreenCover == null ? "-" : `RM ${selectedLoan.windscreenCover.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`}</Descriptions.Item>}
                   <Descriptions.Item label="Warranty insurance / 保修保险">{selectedLoan.warrantyInsuranceSelected == null ? "-" : selectedLoan.warrantyInsuranceSelected ? "Yes / 有" : "No / 无"}</Descriptions.Item>
-                  <Descriptions.Item label="Agreement signed / 签约日期">{selectedLoan.agreementSignedAt ? formatDisplayDate(selectedLoan.agreementSignedAt) : "-"}</Descriptions.Item>
+                  <Descriptions.Item label="Agreement signed / 签约日期">{selectedLoan.agreementSignedAt ? formatDisplayDate(selectedLoan.agreementSignedAt) : <Space wrap><span>-</span>{isBossAdmin && selectedLoan.status === "Done" && <AgreementSigningDate key={selectedLoan.id} loan={selectedLoan} onSaved={onAgreementSigningDateRecorded} />}</Space>}</Descriptions.Item>
                   <Descriptions.Item label="LOU terms / LOU 条款" span={3}>{selectedLoan.loanTerms || "-"}</Descriptions.Item>
                 </Descriptions>
               }]} />

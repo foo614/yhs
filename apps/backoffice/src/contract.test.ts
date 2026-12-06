@@ -79,6 +79,11 @@ describe("backoffice API contract types", () => {
       expect(source).toContain('"' + prefix + '"');
       for (const match of source.matchAll(/group\.Map(?:Get|Post)\("([^"]*)"/g)) backendRoutes.add(normalizeRoute("/api" + prefix + match[1]));
     }
+    const deposits = readFileSync(join(root, "services", "api", "src", "YSHeng.Api", "Features", "BookingDeposits.cs"), "utf8");
+    for (const group of deposits.matchAll(/var (\w+) = backOffice\.MapGroup\("([^"]+)"\)/g)) {
+      const routePattern = new RegExp(group[1] + '\\.Map(?:Get|Post)\\("([^"]*)"', "g");
+      for (const route of deposits.matchAll(routePattern)) backendRoutes.add(normalizeRoute("/api" + group[2] + route[1]));
+    }
     expect(program).toContain("hr.MapLoanCommissionClaims()");
     const loanClaims = readFileSync(join(root, "services", "api", "src", "YSHeng.Api", "Features", "HrLoanCommissionClaims.cs"), "utf8");
     for (const route of extractBackendRoutes(loanClaims)) backendRoutes.add(route);

@@ -174,9 +174,9 @@ public sealed class ApiDocumentationTests
         var program = File.ReadAllText(Path.Combine(root, "services", "api", "src", "YSHeng.Api", "Program.cs"));
         var apiDocumentation = File.ReadAllText(Path.Combine(root, "docs", "API.md"));
 
-        var createRoute = program[
-            program.IndexOf("backOffice.MapPost(\"/loans\"", StringComparison.Ordinal)..
-            program.IndexOf("backOffice.MapPost(\"/loans/{id:guid}/decision\"", StringComparison.Ordinal)];
+        var createStart = program.IndexOf("backOffice.MapPost(\"/loans\"", StringComparison.Ordinal);
+        var createEnd = program.IndexOf("backOffice.Map", createStart + 1, StringComparison.Ordinal);
+        var createRoute = program[createStart..createEnd];
         var decisionRoute = program[
             program.IndexOf("backOffice.MapPost(\"/loans/{id:guid}/decision\"", StringComparison.Ordinal)..
             program.IndexOf("backOffice.MapPut(\"/loans/{id:guid}\"", StringComparison.Ordinal)];
@@ -372,6 +372,12 @@ public sealed class ApiDocumentationTests
             Assert.Contains($"\"{prefix}\"", source);
             foreach (Match match in Regex.Matches(source, @"group\.Map(?:Get|Post)\(""(?<path>[^""]*)"""))
                 mappedRoutes.Add(NormalizeRoute($"/api{prefix}{match.Groups["path"].Value}"));
+        }
+        var depositSource = File.ReadAllText(Path.Combine(root, "services", "api", "src", "YSHeng.Api", "Features", "BookingDeposits.cs"));
+        foreach (Match group in Regex.Matches(depositSource, @"var (\w+) = backOffice\.MapGroup\(""([^""]+)""\)"))
+        {
+            foreach (Match route in Regex.Matches(depositSource, group.Groups[1].Value + @"\.Map(?:Get|Post)\(""([^""]*)"""))
+                mappedRoutes.Add(NormalizeRoute("/api" + group.Groups[2].Value + route.Groups[1].Value));
         }
         Assert.Contains("hr.MapLoanCommissionClaims()", program);
         var loanClaims = File.ReadAllText(Path.Combine(root, "services", "api", "src", "YSHeng.Api", "Features", "HrLoanCommissionClaims.cs"));
