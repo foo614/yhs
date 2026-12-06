@@ -100,4 +100,4 @@ See the [deployment runbook](docs/DEPLOYMENT_RUNBOOK.md) for environment setup, 
 
 ## License
 
-The repository does not currently declare an open-source license. Add an explicit license or proprietary-use notice before distributing the code outside the project team.
+See [the repository license notice](LICENSE) for licensing and third-party terms.

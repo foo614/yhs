@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability privately
+    url: https://github.com/foo614/yhs/security/advisories/new
+    about: Send suspected security issues to maintainers in a private advisory.
