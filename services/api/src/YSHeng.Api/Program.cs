@@ -832,6 +832,9 @@ backOffice.MapPut("/vehicles/{id:guid}", async (Guid id, Vehicle update, AppDbCo
     var existingVehicle = await db.Vehicles.FirstOrDefaultAsync(item => item.Id == id);
     if (existingVehicle is null) return Results.NotFound();
     var existingSnapshot = existingVehicle with { };
+    if ((existingSnapshot.CustomerId != update.CustomerId || existingSnapshot.PlateNumber != update.PlateNumber ||
+         existingSnapshot.StockOwner != update.StockOwner) && await BookingDeposits.HasActiveAsync(db, id))
+        return Results.Conflict(new ApiError("Reverse the active booking deposit before changing its confirmed buyer, plate or stock owner."));
     if ((existingSnapshot.OwnerId != update.OwnerId || existingSnapshot.PurchaseSource != update.PurchaseSource ||
          existingSnapshot.StockOwner != update.StockOwner || existingSnapshot.PlateNumber != update.PlateNumber) &&
         await TradeInCredits.HasActiveReservationsAsync(db, id))
@@ -871,7 +874,7 @@ backOffice.MapPut("/vehicles/{id:guid}", async (Guid id, Vehicle update, AppDbCo
     {
         ModifiedPurchasePrice = update.ModifiedPurchasePrice ?? existingSnapshot.ModifiedPurchasePrice
     });
-    var cashHandover = await db.CashHandovers.AsNoTracking().FirstOrDefaultAsync(item => item.VehicleId == id);
+    var cashHandover = await db.CashHandovers.AsNoTracking().FirstOrDefaultAsync(item => item.VehicleId == id && item.BookingDepositId == null);
     var cashCustomerLockValidation = CashCustodyRules.ValidateVehicleUpdate(existingSnapshot, update, cashHandover);
     if (!cashCustomerLockValidation.IsValid) return Results.BadRequest(cashCustomerLockValidation);
     var sellingPriceChanged = VehicleApprovalRules.IsSellingPriceChange(existingSnapshot, update);
@@ -2282,6 +2285,7 @@ backOffice.MapPost("/loans/{id:guid}/take", async (Guid id, AppDbContext db, Htt
     return Results.Ok(LoanDecisionRules.WithCreationHistory(responseLoan, creationHistory));
 }).RequireAuthorization("Loans");
 backOffice.MapLoanBankWorkflow();
+backOffice.MapBankInvoices();
 backOffice.MapPendingDocumentReviews();
 backOffice.MapPost("/loans/{id:guid}/decision", async (Guid id, LoanDecisionRequest request, AppDbContext db, HttpContext context) =>
 {
@@ -2930,6 +2934,8 @@ backOffice.MapPost("/deliveries/{id:guid}/correct-buyer", async (Guid id, Delive
     if (!terminalValidation.IsValid) return Results.BadRequest(terminalValidation);
     var vehicle = await db.Vehicles.FirstOrDefaultAsync(item => item.Id == delivery.VehicleId);
     if (vehicle is null) return Results.BadRequest(new ValidationResult([new ValidationError("vehicle_not_found", "Delivery vehicle no longer exists.")]));
+    if (vehicle.CustomerId != request.CustomerId && await BookingDeposits.HasActiveAsync(db, vehicle.Id))
+        return Results.Conflict(new ApiError("Reverse the active booking deposit before changing its confirmed buyer."));
     if (!await db.Customers.AsNoTracking().AnyAsync(customer => customer.Id == request.CustomerId))
     {
         return Results.BadRequest(new ValidationResult([new ValidationError("customer_not_found", "Selected buyer does not exist.")]));
@@ -3608,6 +3614,8 @@ backOffice.MapPost("/payments", async (PaymentRecord payment, AppDbContext db, H
         FinanceWorkflowVersion = 1
     };
     await using var paymentTransaction = await DeliveryConcurrencyLock.BeginVehiclesAsync(db, [payment.VehicleId]);
+    if (await BookingDeposits.HasActiveAsync(db, payment.VehicleId))
+        return Results.Conflict(new ApiError("Complete a Finance V2 sale to apply the existing booking deposit."));
     var deliveries = await db.DeliverySchedules.AsNoTracking().ToListAsync();
     payment = payment with { OutstationDeliveryDate = DeliveryMutationRules.AuthoritativeOutstationDate(payment.VehicleId, deliveries) };
     var vehicles = await db.Vehicles.AsNoTracking().ToListAsync();
@@ -3925,7 +3933,13 @@ backOffice.MapPost("/payments/{id:guid}/collections", async (Guid id, CreateColl
     var normalizedReference = FinanceV2Rules.NormalizeReference(request.Reference);
     if (normalizedReference is not null && Enum.IsDefined(typeof(CollectionMethod), request.Method))
     {
-        await FinanceApi.LockCollectionReferenceAsync(db, request.Method, normalizedReference);
+        if (request.Method is CollectionMethod.BookingDeposit or CollectionMethod.BankTransfer)
+        {
+            await BookingDeposits.LockBankReferenceAsync(db, normalizedReference);
+            if (await BookingDeposits.ReferenceUsedAsync(db, normalizedReference))
+                return Results.Conflict(new ApiError("This transaction reference already belongs to a booking deposit."));
+        }
+        if (request.Method != CollectionMethod.BankTransfer) await FinanceApi.LockCollectionReferenceAsync(db, request.Method, normalizedReference);
         referenceCollections = await db.CollectionTransactions.AsNoTracking()
             .Where(item => item.Status != CollectionStatus.Reversed && item.Method == request.Method && item.NormalizedReference == normalizedReference)
             .ToListAsync();
@@ -3933,6 +3947,9 @@ backOffice.MapPost("/payments/{id:guid}/collections", async (Guid id, CreateColl
 
     var validation = FinanceV2Rules.ValidateCollectionCreate(payment, invoice, keyedRequest, collections, referenceCollections);
     if (!validation.IsValid) return Results.BadRequest(validation);
+    var reserved = await BookingDeposits.UnlinkedAmountAsync(db, payment.VehicleId);
+    if (reserved > 0 && request.Amount > FinanceV2Rules.AvailableToAllocate(payment, collections) - reserved)
+        return Results.Conflict(new ApiError("An unapplied booking deposit reserves part of this invoice. Apply or review the booking before collecting more."));
 
     var collection = FinanceV2Rules.CreateCollection(id, keyedRequest, StaffIdentity.CurrentUserId(context), DateTime.UtcNow);
     if (collection.TradeInVehicleId is { } tradeInVehicleId)
@@ -4094,6 +4111,8 @@ backOffice.MapPost("/collection-transactions/{id:guid}/reverse", async (Guid id,
     var payment = await FinanceApi.LockPaymentAsync(db, collection.PaymentRecordId);
     if (payment is null || payment.VehicleId != links.SalesVehicleId || collection.TradeInVehicleId != links.TradeInVehicleId)
         return Results.Conflict(new ApiError("The collection links changed while reversal was starting. Try again."));
+    if (collection.BookingDepositId.HasValue)
+        return Results.Conflict(new ApiError("Reverse the booking deposit from its original booking to restore the invoice balance and void its receipt."));
     if (collection.TradeInVehicleId.HasValue && collection.Status == CollectionStatus.Reversed &&
         request.Reason?.Trim() == collection.ReversalReason)
         return Results.Ok(await FinanceApi.ReloadResponseAsync(db, payment.Id));
@@ -4147,14 +4166,18 @@ backOffice.MapPost("/collection-transactions/{id:guid}/reverse", async (Guid id,
     return Results.Ok(aggregate);
 }).RequireAuthorization("BossAdmin");
 
-backOffice.MapGet("/collection-transactions/{id:guid}/official-receipt/content", async (Guid id, AppDbContext db) =>
+backOffice.MapGet("/collection-transactions/{id:guid}/official-receipt/content", async (Guid id, AppDbContext db, HttpContext context) =>
 {
     var receipt = await db.OfficialReceipts.AsNoTracking().FirstOrDefaultAsync(item => item.CollectionTransactionId == id);
-    return receipt is null
-        ? Results.NotFound()
-        : receipt.IsVoided
-            ? Results.Conflict(new ApiError("This official receipt is void and cannot be downloaded as a valid paid receipt."))
-            : Results.File(receipt.Content, receipt.ContentMimeType, $"{receipt.ReceiptNumber}.pdf");
+    if (receipt is null) return Results.NotFound();
+    if (receipt.IsVoided) return Results.Conflict(new ApiError("This official receipt is void and cannot be downloaded as a valid paid receipt."));
+    if (receipt.BookingDepositId.HasValue)
+    {
+        ApiAudit.Add(db, context.User, "bookingDeposit.receiptDownloaded", nameof(OfficialReceipt), receipt.Id);
+        await db.SaveChangesAsync();
+        context.Response.Headers.CacheControl = "no-store";
+    }
+    return Results.File(receipt.Content, receipt.ContentMimeType, $"{receipt.ReceiptNumber}.pdf");
 }).RequireAuthorization("Finance");
 
 
@@ -4169,11 +4192,13 @@ backOffice.MapGet("/cash-handovers", async (AppDbContext db, HttpContext context
     return Results.Ok(await CashCustodyApi.ToRegisterItemsAsync(db, handovers, userManager));
 }).RequireAuthorization("CashCustody");
 
+BookingDeposits.MapRoutes(backOffice);
+
 backOffice.MapGet("/cash-handovers/payment-lookup", async (AppDbContext db, HttpContext context) =>
 {
     var legacyHandoverPaymentIds = await db.CashHandovers.AsNoTracking()
-        .Where(handover => handover.CollectionTransactionId == null)
-        .Select(handover => handover.PaymentRecordId)
+        .Where(handover => handover.CollectionTransactionId == null && handover.PaymentRecordId.HasValue)
+        .Select(handover => handover.PaymentRecordId!.Value)
         .ToListAsync();
     var payments = await db.PaymentRecords.AsNoTracking()
         .Where(payment => payment.Status != PaymentStatus.Reconciled &&
@@ -4253,6 +4278,9 @@ backOffice.MapPost("/cash-handovers", async (CashHandoverCreateRequest request, 
 
     var validation = CashCustodyRules.ValidateCreate(request, payment, vehicle, invoice, collections);
     if (!validation.IsValid) return Results.BadRequest(validation);
+    var reserved = await BookingDeposits.UnlinkedAmountAsync(db, payment.VehicleId);
+    if (reserved > 0 && request.Amount > FinanceV2Rules.AvailableToAllocate(payment, collections) - reserved)
+        return Results.Conflict(new ApiError("An unapplied booking deposit reserves part of this invoice. Apply or review the booking before collecting more."));
     if (payment.FinanceWorkflowVersion != 2 && await db.CashHandovers.AsNoTracking().AnyAsync(item => item.PaymentRecordId == request.PaymentRecordId && item.CollectionTransactionId == null))
     {
         return Results.Conflict(new ApiError("A cash handover already exists for this payment."));
@@ -4355,7 +4383,17 @@ backOffice.MapPost("/cash-handovers/{id:guid}/accept", async (Guid id, AppDbCont
     var validation = CashCustodyRules.ValidateAccept(handover, actorUserId);
     if (!validation.IsValid) return Results.BadRequest(validation);
 
-    var payment = await FinanceApi.LockPaymentAsync(db, handover.PaymentRecordId);
+    if (handover.BookingDepositId.HasValue)
+    {
+        if (!context.User.IsInRole("BossAdmin")) return Results.Forbid();
+        var accepted = await BookingDeposits.StageCashAcceptanceAsync(db, handover, context, context.RequestAborted);
+        if (accepted is null) return Results.Conflict(new ApiError("The booking, buyer, or identity evidence no longer matches the cash custody record."));
+        await db.SaveChangesAsync();
+        await transaction.CommitAsync();
+        return Results.Ok(await CashCustodyApi.ToRegisterItemAsync(db, accepted, userManager));
+    }
+
+    var payment = handover.PaymentRecordId is { } paymentId ? await FinanceApi.LockPaymentAsync(db, paymentId) : null;
     var vehicle = await FinanceApi.LockVehicleAsync(db, handover.VehicleId);
     var customer = await db.Customers.AsNoTracking().FirstOrDefaultAsync(item => item.Id == handover.CustomerId);
     if (payment is null || vehicle is null || customer is null) return Results.BadRequest(new ApiError("Cash handover references an unavailable payment, vehicle, or customer."));
@@ -4419,12 +4457,21 @@ backOffice.MapPost("/cash-handovers/{id:guid}/reject", async (Guid id, CashHando
     var validation = CashCustodyRules.ValidateReject(handover, actorUserId, request.Reason);
     if (!validation.IsValid) return Results.BadRequest(validation);
 
-    var payment = await FinanceApi.LockPaymentAsync(db, handover.PaymentRecordId);
-    if (payment is null) return Results.BadRequest(new ApiError("Cash handover references an unavailable payment."));
-    await FinanceApi.LockVehicleAsync(db, payment.VehicleId);
-    var collection = handover.CollectionTransactionId is { } collectionId ? await FinanceApi.LockCollectionAsync(db, collectionId) : null;
-    var transactionValidation = CashCustodyRules.ValidateRejectTransaction(handover, payment, collection);
-    if (!transactionValidation.IsValid) return Results.BadRequest(transactionValidation);
+    CollectionTransaction? collection = null;
+    if (handover.BookingDepositId.HasValue)
+    {
+        if (!await BookingDeposits.StageCashRejectionAsync(db, handover, request.Reason.Trim(), context, context.RequestAborted))
+            return Results.Conflict(new ApiError("This cash handover does not match an active pending booking deposit."));
+    }
+    else
+    {
+        var payment = handover.PaymentRecordId is { } paymentId ? await FinanceApi.LockPaymentAsync(db, paymentId) : null;
+        if (payment is null) return Results.BadRequest(new ApiError("Cash handover references an unavailable payment."));
+        await FinanceApi.LockVehicleAsync(db, payment.VehicleId);
+        collection = handover.CollectionTransactionId is { } collectionId ? await FinanceApi.LockCollectionAsync(db, collectionId) : null;
+        var transactionValidation = CashCustodyRules.ValidateRejectTransaction(handover, payment, collection);
+        if (!transactionValidation.IsValid) return Results.BadRequest(transactionValidation);
+    }
 
     var now = DateTime.UtcNow;
     var updated = handover with
@@ -4456,7 +4503,15 @@ backOffice.MapGet("/cash-handovers/{id:guid}/official-receipt/content", async (G
     if (!context.User.IsInRole("BossAdmin") && !context.User.IsInRole("Finance") && handover.CollectedByUserId != StaffIdentity.CurrentUserId(context)) return Results.Forbid();
 
     var receipt = await db.OfficialReceipts.AsNoTracking().FirstOrDefaultAsync(item => item.Id == handover.OfficialReceiptId.Value);
-    return receipt is null ? Results.NotFound() : Results.File(receipt.Content, receipt.ContentMimeType, $"{receipt.ReceiptNumber}.pdf");
+    if (receipt is null) return Results.NotFound();
+    if (receipt.IsVoided) return Results.Conflict(new ApiError("This official receipt was voided."));
+    if (handover.BookingDepositId.HasValue)
+    {
+        ApiAudit.Add(db, context.User, "bookingDeposit.receiptDownloaded", nameof(OfficialReceipt), receipt.Id);
+        await db.SaveChangesAsync();
+        context.Response.Headers.CacheControl = "no-store";
+    }
+    return Results.File(receipt.Content, receipt.ContentMimeType, $"{receipt.ReceiptNumber}.pdf");
 }).RequireAuthorization("CashCustody");
 
 backOffice.MapGet("/finance-invoices/{invoiceId:guid}/content", async (Guid invoiceId, AppDbContext db, HttpContext context) =>
@@ -6903,7 +6958,7 @@ backOffice.MapGet("/dashboard/summary", async (AppDbContext db, AiUsageQuotaServ
         context.User.IsInRole("BossAdmin")));
 }).RequireAuthorization("Dashboard");
 
-backOffice.MapGet("/dashboard/reminders", async (AppDbContext db, string? type, string? due, CancellationToken cancellationToken) =>
+backOffice.MapGet("/dashboard/reminders", async (AppDbContext db, HttpContext context, string? type, string? due, CancellationToken cancellationToken) =>
 {
     var today = BusinessClock.Today();
     if (!ReminderInbox.IsValidDueFilter(due))
@@ -6921,6 +6976,8 @@ backOffice.MapGet("/dashboard/reminders", async (AppDbContext db, string? type, 
         await db.PaymentVouchers.AsNoTracking().ToListAsync(),
         await db.Vehicles.AsNoTracking().ToListAsync(),
         today);
+    if (context.User.IsInRole("BossAdmin"))
+        reminders = reminders.Concat(await BankInvoices.RemindersAsync(db, DateOnly.MaxValue, cancellationToken)).ToArray();
     return Results.Ok(ReminderInbox.Filter(reminders, type, due, today));
 }).RequireAuthorization("Dashboard");
 
@@ -6941,7 +6998,8 @@ backOffice.MapGet("/priority-actions", async (AppDbContext db, HttpContext conte
         await db.HrLeaveRequests.AsNoTracking().ToListAsync(),
         await db.Vehicles.AsNoTracking().ToListAsync(),
         today,
-        StaffIdentity.CurrentUserId(context)));
+        StaffIdentity.CurrentUserId(context),
+        context.User.IsInRole("BossAdmin") ? await BankInvoices.RemindersAsync(db, today, cancellationToken) : null));
 }).RequireAuthorization("BackOffice");
 
 backOffice.MapGet("/loans/{id:guid}/document-check", async (Guid id, AppDbContext db, HttpContext context) =>
@@ -7009,12 +7067,14 @@ else
     await SeedData.EnsureSupplierOperationalStatusSchemaAsync(app);
     await SeedData.EnsureOwnerPurchaseInvoiceSchemaAsync(app);
     await SeedData.EnsureTradeInCreditSchemaAsync(app);
+    await SeedData.EnsureBookingDepositSchemaAsync(app);
     await SeedData.EnsureLoanWorkflowSchemaAsync(app);
     await SeedData.EnsureVehiclePricingSchemaAsync(app);
     await SeedData.EnsureVehicleIntakeTimestampSchemaAsync(app);
 }
 
 await InsuranceSchema.EnsureAsync(app);
+await BankInvoiceSchema.EnsureAsync(app);
 await FacebookReelAnalytics.EnsureSchemaAsync(app);
 await SeedData.EnsureWhatsAppSchemaAsync(app);
 await WhatsAppWorkflowEvents.EnsureSchemaAsync(app);
@@ -7146,6 +7206,7 @@ internal static class FinanceApi
             invoice.VehicleDescription,
             invoice.InvoiceNumber,
             invoice.InvoiceDate,
+            invoice.AccountingBook,
             invoice.Amount,
             invoice.SalesPrice,
             invoice.InterestAdditionalCharges,
@@ -7225,6 +7286,8 @@ internal static class FinanceApi
             ]));
         }
 
+        var bookingLoanValidation = await BookingDeposits.ValidateFinancedInvoiceAsync(db, vehicle.Id, customer.Id, now);
+        if (!bookingLoanValidation.IsValid) return new FinanceInvoiceIssueResult(payment, null, bookingLoanValidation);
         var sequence = await db.Database.SqlQueryRaw<long>("SELECT nextval('\"FinanceInvoiceNumberSequence\"') AS \"Value\"").SingleAsync();
         var invoiceNumber = FinanceInvoiceFactory.NumberFor(now, sequence);
         var invoice = FinanceInvoiceFactory.Create(payment, vehicle, customer, invoiceNumber, actorUserId, now);
@@ -7282,7 +7345,7 @@ internal static class CashCustodyApi
         UserManager<AppUser> userManager)
     {
         if (handovers.Count == 0) return [];
-        var paymentIds = handovers.Select(item => item.PaymentRecordId).Distinct().ToList();
+        var paymentIds = handovers.Where(item => item.PaymentRecordId.HasValue).Select(item => item.PaymentRecordId!.Value).Distinct().ToList();
         var collectionIds = handovers.Where(item => item.CollectionTransactionId.HasValue).Select(item => item.CollectionTransactionId!.Value).Distinct().ToList();
         var vehicleIds = handovers.Select(item => item.VehicleId).Distinct().ToList();
         var customerIds = handovers.Select(item => item.CustomerId).Distinct().ToList();
@@ -7310,7 +7373,7 @@ internal static class CashCustodyApi
 
         return handovers.Select(handover => CashHandoverRegisterFactory.Create(
             handover,
-            payments.GetValueOrDefault(handover.PaymentRecordId),
+            handover.PaymentRecordId is { } paymentId ? payments.GetValueOrDefault(paymentId) : null,
             handover.CollectionTransactionId is { } collectionId ? collections.GetValueOrDefault(collectionId) : null,
             vehicles.GetValueOrDefault(handover.VehicleId),
             customers.GetValueOrDefault(handover.CustomerId),

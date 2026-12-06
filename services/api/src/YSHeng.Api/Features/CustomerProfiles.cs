@@ -286,12 +286,12 @@ public static class CustomerProfileFactory
                 ? profileInvoices.Select(invoice => new CustomerProfileInvoice(invoice.Id, invoice.PaymentRecordId, invoice.VehicleId, invoice.InvoiceNumber, invoice.InvoiceDate, invoice.Amount)).ToList()
                 : [],
             canViewFinance
-                ? receipts.Where(receipt =>
+                ? receipts.Where(receipt => receipt.PaymentRecordId.HasValue &&
                         ((receipt.CashHandoverId is { } handoverId &&
                           handoverIds.Contains(handoverId) &&
                           handoverById[handoverId].PaymentRecordId == receipt.PaymentRecordId) ||
                          (receipt.CollectionTransactionId is { } collectionId &&
-                          profilePaymentIds.Contains(receipt.PaymentRecordId) &&
+                          profilePaymentIds.Contains(receipt.PaymentRecordId.Value) &&
                           profileCollectionIds.Contains(collectionId) &&
                           collectionById[collectionId].PaymentRecordId == receipt.PaymentRecordId)))
                     .OrderByDescending(receipt => receipt.CreatedAt)
@@ -299,7 +299,7 @@ public static class CustomerProfileFactory
                         receipt.CashHandoverId,
                         receipt.CollectionTransactionId,
                         receipt.Id,
-                        receipt.PaymentRecordId,
+                        receipt.PaymentRecordId!.Value,
                         receipt.ReceiptNumber,
                         receipt.Amount,
                         receipt.CreatedAt,

@@ -16,6 +16,7 @@ public enum DeliveryStage { PlanDelivery, PrepareCar, ClearDocuments, Handover, 
 public enum PaymentStatus { Pending, Approved, Disbursed, Reconciled }
 public enum CollectionStatus { Pending, Reconciled, Reversed }
 public enum CollectionMethod { BookingDeposit, DownPayment, BankTransfer, BankDisbursement, Cheque, Card, TradeInCredit, Other, Cash }
+public enum BookingDepositStatus { Pending, Confirmed, Linked, Reversed }
 public enum FinancingStatus { NotApplicable, Pending, Approved, Disbursed }
 public enum ReceivableStatus { Draft, WaitingForApproval, ReadyToCollect, PartiallyPaid, Paid, AttentionNeeded }
 public enum PaymentVoucherStatus { Pending, Approved, Paid }
@@ -717,6 +718,7 @@ public sealed record PaymentRecord
 public sealed record FinanceInvoice
 {
     public Guid Id { get; init; } = Guid.NewGuid();
+    public InspectionCompany? AccountingBook { get; init; }
     public Guid PaymentRecordId { get; init; }
     public Guid VehicleId { get; init; }
     public Guid CustomerId { get; init; }
@@ -859,7 +861,8 @@ public sealed record ClassifyLegacyPaymentVoucherRequest(bool? PaysVehicleSeller
 public sealed record CashHandover
 {
     public Guid Id { get; init; } = Guid.NewGuid();
-    public Guid PaymentRecordId { get; init; }
+    public Guid? PaymentRecordId { get; init; }
+    public Guid? BookingDepositId { get; init; }
     public Guid? CollectionTransactionId { get; init; }
     public Guid VehicleId { get; init; }
     public Guid CustomerId { get; init; }
@@ -889,7 +892,8 @@ public sealed record OfficialReceipt
     public Guid? CollectionTransactionId { get; init; }
     public Guid? FinanceInvoiceId { get; init; }
     public Guid? EvidenceDocumentId { get; init; }
-    public Guid PaymentRecordId { get; init; }
+    public Guid? PaymentRecordId { get; init; }
+    public Guid? BookingDepositId { get; init; }
     public string ReceiptNumber { get; init; } = "";
     public decimal Amount { get; init; }
     public byte[] Content { get; init; } = [];
@@ -906,6 +910,7 @@ public sealed record CollectionTransaction
 {
     public Guid Id { get; init; } = Guid.NewGuid();
     public Guid PaymentRecordId { get; init; }
+    public Guid? BookingDepositId { get; init; }
     public Guid IdempotencyKey { get; init; } = Guid.NewGuid();
     [JsonIgnore]
     public string IdempotencyFingerprint { get; init; } = "";
@@ -933,6 +938,36 @@ public sealed record CollectionTransaction
     public Guid? OfficialReceiptId { get; init; }
     public string? OfficialReceiptNumber { get; init; }
     public bool OfficialReceiptVoided { get; init; }
+}
+
+public sealed record BookingDeposit
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public Guid VehicleId { get; init; }
+    public Guid CustomerId { get; init; }
+    public string PlateNumber { get; init; } = "";
+    public string CustomerName { get; init; } = "";
+    public InspectionCompany AccountingBook { get; init; }
+    public CollectionMethod Method { get; init; }
+    public BookingDepositStatus Status { get; init; } = BookingDepositStatus.Pending;
+    public decimal Amount { get; init; }
+    public DateOnly ReceivedDate { get; init; }
+    public string? Reference { get; init; }
+    public string? NormalizedReference { get; init; }
+    public Guid IdempotencyKey { get; init; }
+    public Guid BuyerEvidenceDocumentId { get; init; }
+    public Guid? EvidenceDocumentId { get; init; }
+    public string CreatedBy { get; init; } = "";
+    public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
+    public string? ConfirmedBy { get; init; }
+    public DateTime? ConfirmedAt { get; init; }
+    public Guid? PaymentRecordId { get; init; }
+    public Guid? FinanceInvoiceId { get; init; }
+    public string? LinkedBy { get; init; }
+    public DateTime? LinkedAt { get; init; }
+    public string? ReversedBy { get; init; }
+    public DateTime? ReversedAt { get; init; }
+    public string? ReversalReason { get; init; }
 }
 
 public sealed record TradeInAllocation

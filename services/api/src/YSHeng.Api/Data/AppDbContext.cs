@@ -39,7 +39,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
     public DbSet<DeliveryAccountingCharge> DeliveryAccountingCharges => Set<DeliveryAccountingCharge>();
     public DbSet<PaymentRecord> PaymentRecords => Set<PaymentRecord>();
     public DbSet<FinanceInvoice> FinanceInvoices => Set<FinanceInvoice>();
+    public DbSet<BankInvoice> BankInvoices => Set<BankInvoice>();
     public DbSet<CollectionTransaction> CollectionTransactions => Set<CollectionTransaction>();
+    public DbSet<BookingDeposit> BookingDeposits => Set<BookingDeposit>();
     public DbSet<TradeInAllocation> TradeInAllocations => Set<TradeInAllocation>();
     public DbSet<SettlementReminder> SettlementReminders => Set<SettlementReminder>();
     public DbSet<DailySpend> DailySpends => Set<DailySpend>();
@@ -95,6 +97,16 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
+        builder.Entity<BankInvoice>(entity =>
+        {
+            entity.Property(item => item.Version).IsConcurrencyToken();
+            entity.HasIndex(item => item.LoanId).IsUnique();
+            entity.HasIndex(item => item.InvoiceNumber).IsUnique();
+            entity.HasOne<LoanApplication>().WithMany().HasForeignKey(item => item.LoanId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Vehicle>().WithMany().HasForeignKey(item => item.VehicleId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Customer>().WithMany().HasForeignKey(item => item.CustomerId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<PaymentRecord>().WithMany().HasForeignKey(item => item.PaymentRecordId).OnDelete(DeleteBehavior.Restrict);
+        });
         builder.Entity<HrLoanCommissionClaim>().HasIndex(item => item.LoanId).IsUnique().HasFilter("\"Status\" <> 2");
         builder.Entity<HrLoanCommissionClaim>().HasIndex(item => new { item.PayPeriodId, item.StaffUserId });
         builder.Entity<InsuranceCase>().Property(x => x.Version).IsConcurrencyToken();
@@ -238,6 +250,14 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
             .IsUnique();
         builder.Entity<CollectionTransaction>().HasIndex(collection => new { collection.Status, collection.ReceivedDate });
         builder.Entity<CollectionTransaction>().HasIndex(collection => collection.Reference);
+        builder.Entity<BookingDeposit>().HasIndex(deposit => deposit.IdempotencyKey).IsUnique();
+        builder.Entity<BookingDeposit>().HasIndex(deposit => deposit.NormalizedReference)
+            .HasFilter("\"NormalizedReference\" IS NOT NULL").IsUnique();
+        builder.Entity<BookingDeposit>().HasIndex(deposit => new { deposit.VehicleId, deposit.Status });
+        builder.Entity<CollectionTransaction>().HasIndex(collection => collection.BookingDepositId)
+            .HasFilter("\"BookingDepositId\" IS NOT NULL").IsUnique();
+        builder.Entity<CollectionTransaction>().HasOne<BookingDeposit>().WithMany()
+            .HasForeignKey(collection => collection.BookingDepositId).OnDelete(DeleteBehavior.Restrict);
         builder.Entity<CollectionTransaction>().HasIndex(collection => collection.TradeInVehicleId)
             .HasFilter("\"TradeInVehicleId\" IS NOT NULL");
         builder.Entity<TradeInAllocation>().HasOne<CollectionTransaction>().WithOne(collection => collection.TradeInAllocation)
@@ -261,11 +281,19 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
             .HasFilter("\"CollectionTransactionId\" IS NOT NULL")
             .IsUnique();
         builder.Entity<CashHandover>().HasIndex(handover => new { handover.Status, handover.CollectedAt });
+        builder.Entity<CashHandover>().HasIndex(handover => handover.BookingDepositId)
+            .HasFilter("\"BookingDepositId\" IS NOT NULL").IsUnique();
+        builder.Entity<CashHandover>().HasOne<BookingDeposit>().WithMany()
+            .HasForeignKey(handover => handover.BookingDepositId).OnDelete(DeleteBehavior.Restrict);
         builder.Entity<CashHandover>().Property(handover => handover.Version).IsConcurrencyToken();
         builder.Entity<OfficialReceipt>().Property(receipt => receipt.Content).HasColumnType("bytea");
         builder.Entity<OfficialReceipt>().HasIndex(receipt => receipt.CashHandoverId).HasFilter("\"CashHandoverId\" IS NOT NULL").IsUnique();
         builder.Entity<OfficialReceipt>().HasIndex(receipt => receipt.CollectionTransactionId).HasFilter("\"CollectionTransactionId\" IS NOT NULL").IsUnique();
         builder.Entity<OfficialReceipt>().HasIndex(receipt => receipt.ReceiptNumber).IsUnique();
+        builder.Entity<OfficialReceipt>().HasIndex(receipt => receipt.BookingDepositId)
+            .HasFilter("\"BookingDepositId\" IS NOT NULL").IsUnique();
+        builder.Entity<OfficialReceipt>().HasOne<BookingDeposit>().WithMany()
+            .HasForeignKey(receipt => receipt.BookingDepositId).OnDelete(DeleteBehavior.Restrict);
         builder.Entity<HrAttendanceRecord>().HasIndex(record => new { record.StaffUserId, record.AttendanceDate });
         builder.Entity<HrAttendanceQrChallenge>().HasIndex(challenge => challenge.ExpiresAt);
         builder.Entity<HrAttendanceQrRedemption>().HasIndex(redemption => new { redemption.ChallengeId, redemption.StaffUserId, redemption.Action }).IsUnique();
