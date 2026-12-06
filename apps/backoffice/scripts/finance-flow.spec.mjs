@@ -593,3 +593,79 @@ for (const width of [375, 1440]) {
     expect(writes).toEqual(["/api/booking-deposits/booking-test/confirm", "/api/booking-deposits/booking-test/link", "/api/bank-invoices", "/api/bank-invoices/bank-test/issue", "/api/bank-invoices/bank-test/post"]);
   });
 }
+
+
+test("verified missing seller bank debt replaces only the selected record after confirmation", async ({ page, context }) => {
+  test.setTimeout(60_000);
+  const vehicle = { id: "qa-debt-vehicle", plateNumber: "QA1234", year: 2020, make: "Honda", model: "City" };
+  const otherVehicle = { id: "qa-other-vehicle", plateNumber: "QA5678", year: 2021, make: "Toyota", model: "Vios" };
+  const records = [
+    { id: "old-empty", vehicleId: vehicle.id, direction: "PaySeller", amount: 300, bankDebtAmount: null, deadline: "2026-12-08", isPaid: false },
+    { id: "old-known", vehicleId: otherVehicle.id, direction: "PaySeller", amount: 800, bankDebtAmount: 700, deadline: "2026-12-09", isPaid: false }
+  ];
+  const writes = [];
+  await context.addInitScript(() => {
+    for (const path of ["/finance", "/"]) localStorage.setItem(
+      `ysheng:module-guide:v2:${encodeURIComponent("qa-boss:BossAdmin")}:${encodeURIComponent(path)}`, "seen");
+  });
+  await context.route("**/api/**", route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (request.method() === "POST" && url.pathname === "/api/bank-settlements") {
+      const input = request.postDataJSON();
+      writes.push(input);
+      records.find(record => record.id === input.replacesSettlementId).supersededById = "new-bank";
+      const created = { id: "new-bank", vehicleId: input.vehicleId, direction: "PayBank", amount: input.bankDebtAmount,
+        bankDebtAmount: input.bankDebtAmount, bankName: input.bankName, bankAccountNumber: input.bankAccountNumber,
+        deadline: input.deadline, isPaid: false };
+      records.push(created);
+      return route.fulfill({ status: 201, json: created });
+    }
+    if (request.method() !== "GET") return route.fulfill({ status: 422, json: { message: "Unexpected synthetic write." } });
+    if (url.pathname === "/api/auth/me") return route.fulfill({ json: { id: "qa-boss", name: "QA Boss", roles: ["BossAdmin"], isAuthenticated: true } });
+    if (url.pathname === "/api/vehicle-lookup") return route.fulfill({ json: [vehicle, otherVehicle] });
+    if (url.pathname === "/api/priority-actions") return route.fulfill({ json: [{
+      type: "SettlementDue", title: "QA pending seller", target: "Finance", vehicleId: vehicle.id,
+      sourceType: "SettlementReminder", sourceId: "old-empty", dueDate: "2026-12-01", subject: vehicle.plateNumber, amount: 300
+    }] });
+    if (url.pathname === "/api/settlement-reminders") return route.fulfill({ json: records });
+    return route.fulfill({ json: fixtureTemplate[url.pathname] ?? [] });
+  });
+
+  await page.addLocatorHandler(page.locator(".ant-tour-close"), () => page.locator(".ant-tour-close").click());
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open QA pending seller" }).filter({ visible: true }).click();
+  await expect(page).toHaveURL(/settlementId=old-empty/);
+  let dialog = page.getByRole("dialog", { name: /Review and replace seller settlement/ });
+  await expect(dialog.getByText(/300\.00/)).toBeVisible();
+  await expect(dialog.getByRole("spinbutton", { name: /Bank-confirmed debt/ })).toHaveValue("");
+  await dialog.getByRole("button", { name: /Confirm replacement/ }).click();
+  expect(writes).toHaveLength(0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  expect(writes).toHaveLength(0);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/finance?tab=settlements&settlementId=old-empty");
+  dialog = page.getByRole("dialog", { name: /Review and replace seller settlement/ });
+  await dialog.getByRole("spinbutton", { name: /Bank-confirmed debt/ }).fill("250");
+  await dialog.getByRole("combobox", { name: /Bank name/ }).fill("QA Bank");
+  await dialog.getByRole("textbox", { name: /Bank account number/ }).fill("123456");
+  await dialog.getByRole("button", { name: /Confirm replacement/ }).click();
+  await expect(dialog).toBeHidden();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({
+    vehicleId: vehicle.id, replacesSettlementId: "old-empty", bankDebtAmount: 250, confirmUnrecordedBankDebt: true
+  });
+  const newBankRow = page.locator("tr").filter({ hasText: vehicle.plateNumber }).filter({ hasText: "250.00" });
+  await expect(newBankRow).toBeVisible();
+
+  await page.goto("/finance?tab=settlements&settlementId=old-empty");
+  dialog = page.getByRole("dialog", { name: /Settlement details/ });
+  await expect(dialog.getByText(/replaced by a bank settlement/)).toBeVisible();
+  await expect(dialog.getByText(/300\.00/)).toBeVisible();
+  await page.goto("/finance?tab=settlements&settlementId=old-known");
+  dialog = page.getByRole("dialog", { name: /Review and replace seller settlement/ });
+  await expect(dialog.getByRole("spinbutton", { name: /Outstanding bank debt/ })).toHaveValue("700.00");
+  expect(writes).toHaveLength(1);
+});
