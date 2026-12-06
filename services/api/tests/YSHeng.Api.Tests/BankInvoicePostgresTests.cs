@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using SkiaSharp;
 using Xunit;
 using YSHeng.Api.Data;
 using YSHeng.Api.Domain;
@@ -94,12 +95,29 @@ public sealed class BankInvoicePostgresTests
         {
             for (var part = 1; part <= 2; part++)
             {
-                using var collectionResponse = await boss.PostAsJsonAsync($"/api/payments/{paymentId}/collections", new CreateCollectionRequest(5000m, CollectionMethod.BankTransfer, $"SYN-{vehicle.PlateNumber}-{part}", today, null, FinancingStatus.NotApplicable, Guid.NewGuid()));
+                var disbursement = vehicle.Id == financed.Id && part == 2;
+                using var collectionResponse = await boss.PostAsJsonAsync($"/api/payments/{paymentId}/collections", new CreateCollectionRequest(5000m, disbursement ? CollectionMethod.BankDisbursement : CollectionMethod.BankTransfer, $"SYN-{vehicle.PlateNumber}-{part}", today, null, disbursement ? FinancingStatus.Pending : FinancingStatus.NotApplicable, Guid.NewGuid()));
                 Assert.Equal(HttpStatusCode.Created, collectionResponse.StatusCode);
                 var aggregate = await collectionResponse.Content.ReadFromJsonAsync<JsonElement>();
                 var collectionId = aggregate.GetProperty("collections").EnumerateArray().Single(item => item.GetProperty("reference").GetString() == $"SYN-{vehicle.PlateNumber}-{part}").GetProperty("id").GetGuid();
-                db.DocumentBlobs.Add(new DocumentBlob { VehicleId = vehicle.Id, PaymentRecordId = paymentId, CollectionTransactionId = collectionId, Category = FileCategory.PaymentReceipt, FileName = "synthetic.pdf", MimeType = "application/pdf", Content = "%PDF-1.4 synthetic"u8.ToArray() });
-                await db.SaveChangesAsync();
+                using var bitmap = new SKBitmap(2, 2);
+                using var encoded = bitmap.Encode(SKEncodedImageFormat.Jpeg, 90);
+                using var form = new MultipartFormDataContent();
+                using var file = new ByteArrayContent(encoded.ToArray());
+                file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
+                form.Add(file, "file", "synthetic.jpg");
+                using var upload = await boss.PostAsync($"/api/vehicles/{vehicle.Id}/documents?category=PaymentReceipt&paymentRecordId={paymentId}&collectionTransactionId={collectionId}", form);
+                Assert.True(upload.IsSuccessStatusCode, await upload.Content.ReadAsStringAsync());
+                if (disbursement)
+                {
+                    using var premature = await boss.PostAsync($"/api/collection-transactions/{collectionId}/reconcile", null);
+                    Assert.Equal(HttpStatusCode.BadRequest, premature.StatusCode);
+                    Assert.Contains("collection_not_disbursed", await premature.Content.ReadAsStringAsync());
+                    using var approved = await boss.PostAsJsonAsync($"/api/collection-transactions/{collectionId}/financing-status", new UpdateFinancingStatusRequest(FinancingStatus.Approved));
+                    Assert.True(approved.IsSuccessStatusCode, await approved.Content.ReadAsStringAsync());
+                    using var disbursed = await boss.PostAsJsonAsync($"/api/collection-transactions/{collectionId}/financing-status", new UpdateFinancingStatusRequest(FinancingStatus.Disbursed));
+                    Assert.True(disbursed.IsSuccessStatusCode, await disbursed.Content.ReadAsStringAsync());
+                }
                 using var reconciled = await boss.PostAsync($"/api/collection-transactions/{collectionId}/reconcile", null);
                 Assert.Equal(HttpStatusCode.OK, reconciled.StatusCode);
                 var result = await reconciled.Content.ReadFromJsonAsync<JsonElement>();
