@@ -696,6 +696,8 @@ export function FinancePage({
   const currentTradeInLoad = tradeInLoad?.paymentId === tradeInPaymentId && tradeInLoad?.reloadKey === tradeInReloadKey ? tradeInLoad : undefined;
   const tradeInOptions = currentTradeInLoad?.options;
   const selectedTradeIn = tradeInOptions?.find((option) => option.tradeInVehicleId === tradeInVehicleId);
+  const saleBook = selectedTradeIn?.salesAccountingBook ?? salesAccountingBook;
+  const purchaseBook = selectedTradeIn?.purchaseAccountingBook ?? purchaseAccountingBook;
   const availableCollectionAmount = selectedCollectionPayment?.availableToAllocate ?? selectedCollectionPayment?.balanceAmount ?? selectedCollectionPayment?.nettPrice ?? 0;
 
   useEffect(() => {
@@ -1110,8 +1112,8 @@ export function FinancePage({
       method: values.method,
       ...(values.method === "TradeInCredit" ? {
         tradeInVehicleId: values.tradeInVehicleId,
-        salesAccountingBook: values.salesAccountingBook,
-        purchaseAccountingBook: values.purchaseAccountingBook
+        salesAccountingBook: selectedTradeIn?.salesAccountingBook ?? values.salesAccountingBook,
+        purchaseAccountingBook: selectedTradeIn?.purchaseAccountingBook ?? values.purchaseAccountingBook
       } : {}),
       financingStatus: values.method === "BankDisbursement" ? values.financingStatus : "NotApplicable",
       reference: values.reference?.trim() || undefined,
@@ -2318,13 +2320,13 @@ export function FinancePage({
                 </Form.Item>
                 {selectedTradeIn && <>
                   <Typography.Paragraph type="secondary">Use the book for each invoice. The client example uses YS Heng Automotive Sdn Bhd for both. / 请按每张发票所属账套选择。客户示例的两张发票均使用 YS Heng Automotive Sdn Bhd。</Typography.Paragraph>
-                  <Form.Item name="salesAccountingBook" label="Sales invoice book / 销售发票账套" preserve={false} rules={[{ required: true, message: "Confirm the book on the sales invoice. / 请确认销售发票所属账套。" }]}>
+                  <Form.Item name="salesAccountingBook" initialValue={selectedTradeIn.salesAccountingBook} label="Sales invoice book / 销售发票账套" preserve={false} rules={[{ required: true, message: "Confirm the book on the sales invoice. / 请确认销售发票所属账套。" }]}>
                     <Select options={tradeInAccountingBooks} disabled={Boolean(selectedTradeIn.salesAccountingBook)} />
                   </Form.Item>
-                  <Form.Item name="purchaseAccountingBook" label="Old-car purchase invoice book / 旧车收车发票账套" preserve={false} rules={[{ required: true, message: "Confirm the book on the purchase invoice. / 请确认收车发票所属账套。" }]}>
+                  <Form.Item name="purchaseAccountingBook" initialValue={selectedTradeIn.purchaseAccountingBook} label="Old-car purchase invoice book / 旧车收车发票账套" preserve={false} rules={[{ required: true, message: "Confirm the book on the purchase invoice. / 请确认收车发票所属账套。" }]}>
                     <Select options={tradeInAccountingBooks} disabled={Boolean(selectedTradeIn.purchaseAccountingBook)} />
                   </Form.Item>
-                  {salesAccountingBook && purchaseAccountingBook && salesAccountingBook !== purchaseAccountingBook &&
+                  {saleBook && purchaseBook && saleBook !== purchaseBook &&
                     <Alert type="info" showIcon title="Cross-company offset / 跨公司抵扣" />}
                 </>}
               </>}
