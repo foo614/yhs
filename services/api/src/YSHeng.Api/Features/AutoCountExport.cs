@@ -36,7 +36,7 @@ public sealed record AutoCountExportInput(
 public static partial class AutoCountExcel
 {
     private const string RemarkHeader = "Remark";
-    private const string MappingVersion = "native-paste-2026-10-02";
+    private const string MappingVersion = "native-paste-2026-12-06";
 
     public static byte[] Export(AutoCountExportInput input)
     {
@@ -212,15 +212,20 @@ public static partial class AutoCountExcel
                     !decimal.TryParse(line["Amount"], NumberStyles.Number, CultureInfo.InvariantCulture, out var amount) ||
                     decimal.Round(quantity * price - discount, 2, MidpointRounding.AwayFromZero) != amount))
                     problems.Add("明细 quantity / unit price / discount 跟金额不一致或不完整。");
-                var name = problems.Count == 0 ? $"{(sales ? "SI" : header["SourceType"] == "SupplierInvoice" ? "RI" : "PI")}_{++sequence:D4}" : "";
+                var repair = !sales && header["SourceType"] == "SupplierInvoice";
+                var name = problems.Count == 0 ? $"{(sales ? "SI" : repair ? "RI" : "PI")}_{++sequence:D4}" : "";
                 Sheet? document = null;
                 if (problems.Count == 0)
                 {
+                    if (repair) header["DocumentDescription"] = header["CarPlate"];
                     document = ClipboardDocument(name, sales, header, invoiceLines);
                     documents.Add(document);
                 }
                 var review = sales ? "填 DebtorCode（客户编号）" : "核对 CreditorCode（供应商编号）；空白就填客户账套的 code";
-                review += "、Location、ItemCode、UOM、AccNo（这笔钱记进哪个 account）和 TaxCode。DocNo 用 <<New>>，原 invoice no 留在 Remark1 / Remark2，车牌在 Remark3。Purchase 的 Supplier Invoice No. / Supplier D/O No. 没有通过整张 paste 带入；请从 PasteGuide 最后两栏单格 copy/paste 到画面对应栏位，空白就核对原单。Paste 后再 check 金额和 AccNo；更换 customer / supplier 可能重设价格和 account。不要重复录入。";
+                review += "、Location、ItemCode、UOM、AccNo（这笔钱记进哪个 account）和 TaxCode。DocNo 用 <<New>>，原 invoice no 留在 Remark1 / Remark2，车牌保留在 Remark3。";
+                if (repair) review += "维修单的车牌会带入 AutoCount 的 Car Plate No.。";
+                if (!sales) review += "整张 paste 后，请从 PasteGuide 的 SupplierInvoiceNumber / SupplierDONumber 各复制单格并贴到 AutoCount 对应栏位，空白就核对原单。";
+                review += "Paste 后再 check 金额和 AccNo；更换 customer / supplier 可能重设价格和 account。不要重复录入。";
                 guide.Add(new[] { name, sales ? "Sales > Invoice" : "Purchase Invoice", header["InvoiceNumber"], header["CarPlate"], header["Amount"], header["LineTotal"], header["Difference"],
                     problems.Count == 0 ? "ReviewRequired" : "BlockedForPaste", document is null ? "" : $"A1:{ColumnName(document.Rows[document.HeaderRow].Count)}{document.Rows.Count}",
                     problems.Count == 0 ? review : string.Join(" ", problems), header["SourceId"], sales ? "" : header["SupplierInvoiceNumber"], sales ? "" : header["SupplierDONumber"] });

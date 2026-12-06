@@ -823,6 +823,7 @@ public sealed class AutoCountExportTests
         var first = NativeRows(archive, guide.Single(row => row["InvoiceNumber"] == "TEST-REPAIR")["Sheet"]);
         Assert.Equal("TEST-REPAIR", guide.Single(row => row["InvoiceNumber"] == "TEST-REPAIR")["SupplierInvoiceNumber"]);
         Assert.Equal("", first.Single(row => row.Count == 2 && row[0] == "RefDocNo")[1]);
+        Assert.Equal(input.Vehicles.Single().PlateNumber, first.Single(row => row.Count == 2 && row[0] == "Description")[1]);
         Assert.Equal("001-TEST", first.Single(row => row.Count == 2 && row[0] == "CreditorCode")[1]);
         Assert.Equal("21/09/2026", first.Single(row => row.Count == 2 && row[0] == "Date")[1]);
         Assert.Equal("<<New>>", first.Single(row => row.Count == 2 && row[0] == "DocNo")[1]);
@@ -867,6 +868,7 @@ public sealed class AutoCountExportTests
             Assert.Equal(pair.Invoice.InvoiceNumber, entry["SupplierInvoiceNumber"]);
             Assert.Equal("ReviewRequired", entry["ReviewStatus"]);
             var sheet = NativeRows(archive, entry["Sheet"]);
+            Assert.Equal(pair.Plate, sheet.Single(row => row.Count == 2 && row[0] == "Description")[1]);
             Assert.Equal(pair.Plate, sheet.Single(row => row.Count == 2 && row[0] == "Remark3")[1]);
             Assert.Equal(original, sheet.Single(row => row.Count == 2 && row[0] == "Remark4")[1]);
             var header = sheet.FindIndex(row => row.Count > 2 && row[0] == "ItemCode");
