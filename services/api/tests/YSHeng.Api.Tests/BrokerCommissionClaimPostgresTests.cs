@@ -38,6 +38,7 @@ public sealed class BrokerCommissionClaimPostgresTests
             using var other = await LoginAsync(app, "two@claims.example.test");
             using var finance = await LoginAsync(app, "finance@claims.example.test");
             await CheckRosterSwapAsync(app, boss, broker, other, brokerId, otherId);
+            await CheckAnnualRosterAsync(boss);
             await CheckGradeAsync(boss, broker, finance, other, brokerId, financeId, otherId);
             var vehicle = new Vehicle { PlateNumber = "TEST-CLAIM-1", Make = "Synthetic", Model = "Demo", Year = 2025, Status = VehicleStatus.Sold, SalesAgentUserId = brokerId, SellingPrice = 50_000 };
             var previouslyCreditedVehicle = vehicle with { Id = Guid.NewGuid(), PlateNumber = "TEST-CREDITED-OTHER" };
@@ -147,6 +148,27 @@ public sealed class BrokerCommissionClaimPostgresTests
         {
             await using var drop = new NpgsqlCommand($"DROP DATABASE \"{dbName}\" WITH (FORCE)", adminConnection);
             await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    private static async Task CheckAnnualRosterAsync(HttpClient boss)
+    {
+        const string endpoint = "/api/hr/work-schedules/generate";
+        foreach (var (start, end) in new[]
+        {
+            (new DateOnly(2095, 3, 1), new DateOnly(2096, 2, 29)),
+            (new DateOnly(2096, 2, 29), new DateOnly(2097, 2, 28))
+        })
+        {
+            var tooLong = await boss.PostAsJsonAsync(endpoint, new { startDate = start, endDate = end.AddDays(1) });
+            Assert.Equal(HttpStatusCode.BadRequest, tooLong.StatusCode);
+            var range = new { startDate = start, endDate = end };
+            var generated = await boss.PostAsJsonAsync(endpoint, range);
+            generated.EnsureSuccessStatusCode();
+            Assert.True((await generated.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("created").GetInt32() > 0);
+            var repeated = await boss.PostAsJsonAsync(endpoint, range);
+            repeated.EnsureSuccessStatusCode();
+            Assert.Equal(0, (await repeated.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("created").GetInt32());
         }
     }
 

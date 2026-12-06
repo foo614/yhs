@@ -434,6 +434,14 @@ public static class DepartmentAccess
 
 public static class HrRosterRules
 {
+    public static bool IsValidRange(DateOnly start, DateOnly end)
+    {
+        if (start == default || end < start || end.Year > 2100) return false;
+        // A roster starting on leap day can include 28 February the following year.
+        var anniversary = new DateOnly(start.Year + 1, start.Month, 1).AddDays(start.Day - 1);
+        return end < anniversary;
+    }
+
     public static DateOnly WeekStart(DateOnly date) => date.AddDays(-((int)date.DayOfWeek + 6) % 7);
 
     public static (IReadOnlyList<(string StaffId, DateOnly Date)> Generated, IReadOnlyList<DateOnly> UncoveredDates) Generate(
