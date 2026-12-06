@@ -3942,6 +3942,44 @@ button .navActionBadge .navActionBadgeUrgent {
   margin-top: 12px;
 }
 
+.vehicleDocumentSection .moduleEyebrow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.vehicleDocumentParty .ant-form-item {
+  margin-bottom: 10px;
+}
+
+.vehiclePartyDetails {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr));
+  gap: 10px 16px;
+  margin: 0 0 12px;
+}
+
+.vehiclePartyDetailsWide {
+  grid-column: 1 / -1;
+}
+
+.vehiclePartyDetails dt {
+  font-size: 12px;
+  color: rgba(0, 0, 0, .65);
+}
+
+.vehiclePartyDetails dd {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .vehicleDocumentOwnershipTabs .ant-tabs-tab span {
+    display: block;
+    font-size: 12px;
+  }
+}
+
 .vehicleDocumentTable {
   margin-top: 14px;
 }
