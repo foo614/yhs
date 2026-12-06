@@ -55,6 +55,11 @@ describe("dashboard reminder helpers", () => {
     })).toBe("/finance?tab=debt&vehicleId=vehicle%201&attention=open");
     expect(dashboardReminderTarget({ type: "DailySpendDue", vehicleId: "vehicle-1" })).toBe("/finance?tab=daily&attention=dueSoon");
     expect(priorityActionTarget({ type: "SettlementDue", target: "Finance" })).toBe("/finance?tab=settlements&attention=due");
+    expect(priorityActionTarget({ type: "SettlementDue", target: "Finance", vehicleId: "same-vehicle", sourceType: "SettlementReminder", sourceId: "specific-id" })).toBe("/finance?tab=settlements&settlementId=specific-id");
+    expect(priorityActionTarget({ type: "RepairWorkInProgress", target: "Repairs", vehicleId: "same-vehicle", sourceType: "RepairJob", sourceId: "repair-two" })).toBe("/repairs?repairId=repair-two");
+    expect(priorityActionTarget({ type: "LeaveApproval", target: "HrSalary", sourceType: "HrLeaveRequest", sourceId: "leave-two" })).toBe("/hr-salary?leaveId=leave-two");
+    expect(dashboardReminderTarget({ type: "SettlementCollectionDue", sourceType: "SettlementReminder", sourceId: "id with space" })).toBe("/finance?tab=settlements&settlementId=id%20with%20space");
+    expect(dashboardDrilldownFromRouteUrl("/finance?tab=settlements&settlementId=specific-id").settlementId).toBe("specific-id");
     expect(priorityActionTarget({ type: "PaymentVoucherFollowUp", target: "Finance" })).toBe("/finance?tab=vouchers&attention=open");
     expect(priorityActionTarget({ type: "DailySpendDue", target: "Finance" })).toBe("/finance?tab=daily&attention=dueSoon");
   });
@@ -143,7 +148,7 @@ describe("dashboard reminder helpers", () => {
     );
     expect(entries).toHaveLength(1);
     expect(entries[0].source).toBe("action");
-    expect(entries[0].target).toBe("/finance?tab=settlements&vehicleId=vehicle-1&attention=due");
+    expect(entries[0].target).toBe("/finance?tab=settlements&settlementId=settlement-1");
   });
 
   it("keeps different follow-ups on the same payment and uses safe legacy destinations", () => {

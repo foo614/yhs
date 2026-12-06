@@ -8,6 +8,7 @@ export type DashboardAnalyticsRangePreset = "ThisMonth" | "LastMonth" | "YearToD
 export type DashboardVehicleFocus = "stock" | "sold" | "fresh" | "watch" | "aging" | "profit";
 
 export type DashboardDrilldown = {
+  settlementId?: string;
   vehicleFocus?: DashboardVehicleFocus;
   vehicleId?: string;
   loanStatus?: "Pending";
@@ -191,7 +192,7 @@ export function dashboardActionWorkload(entries: DashboardPriorityEntry[]) {
 
 function actionTargetSpecificity(target: string) {
   const params = new URLSearchParams(target.split("?")[1]);
-  if (params.has("loanId") || params.has("deliveryId")) return 3;
+  if (["loanId", "deliveryId", "settlementId", "repairId", "leaveId"].some(key => params.has(key))) return 3;
   if (params.has("vehicleId")) return 2;
   return target.includes("?") ? 1 : 0;
 }
@@ -199,7 +200,7 @@ function actionTargetSpecificity(target: string) {
 export function sidebarActionBadges(reminders: DashboardReminder[], priorityActions: PriorityActionItem[], today = todayIsoDate()) {
   return dashboardPriorityEntries(reminders, priorityActions, today).reduce<Record<string, { count: number; urgent: boolean; target: string }>>((badges, entry) => {
     const path = entry.target.split("?", 1)[0];
-    const opensModuleList = path === "/finance" || path === "/loans";
+    const opensModuleList = ["/finance", "/loans", "/repairs", "/hr-salary"].includes(path);
     const target = opensModuleList ? path : entry.target;
     const current = badges[path] ?? { count: 0, urgent: false, target };
 
@@ -229,6 +230,7 @@ export function dashboardReminderTarget(reminder: ActionRecordIdentity & Pick<Da
       return vehicleId ? `/delivery?vehicleId=${encodeURIComponent(vehicleId)}` : "/delivery";
     case "SettlementDue":
     case "SettlementCollectionDue":
+      if (reminder.sourceType === "SettlementReminder" && hasSource) return `/finance?tab=settlements&settlementId=${encodeURIComponent(sourceId)}`;
       return `/finance?tab=settlements${vehicleQuery}&attention=due`;
     case "PaymentBankFollowUp":
     case "PaymentStatusFollowUp":
@@ -251,6 +253,8 @@ export function financeRiskTarget(label: string) {
 }
 
 export function priorityActionTarget(action: Pick<PriorityActionItem, "type" | "target" | "vehicleId" | "sourceType" | "sourceId">) {
+  const id = action.sourceId?.trim();
+  const hasId = id && id !== "00000000-0000-0000-0000-000000000000";
   switch (action.type) {
     case "LoanFollowUp":
     case "DeliveryPreparation":
@@ -267,9 +271,9 @@ export function priorityActionTarget(action: Pick<PriorityActionItem, "type" | "
     case "LeadFollowUp":
       return "/leads";
     case "RepairWorkInProgress":
-      return "/repairs";
+      return hasId && action.sourceType === "RepairJob" ? `/repairs?repairId=${encodeURIComponent(id)}` : "/repairs";
     case "LeaveApproval":
-      return "/hr-salary";
+      return hasId && action.sourceType === "HrLeaveRequest" ? `/hr-salary?leaveId=${encodeURIComponent(id)}` : "/hr-salary";
     default:
       return {
         Loans: "/loans?status=Pending",
@@ -296,7 +300,8 @@ export function dashboardDrilldownFromRouteUrl(routeUrl: string): DashboardDrill
   const to = params.get("to") || undefined;
   const analyticsPeriod = from && to ? { from, to } : undefined;
 
-  return { vehicleFocus, vehicleId, loanStatus, attention, analyticsPeriod };
+  const settlementId = params.get("settlementId") || undefined;
+  return { vehicleFocus, vehicleId, loanStatus, attention, analyticsPeriod, settlementId };
 }
 
 function dashboardPeriodTarget(target: string, analyticsPeriod?: DashboardAnalyticsPeriod) {
