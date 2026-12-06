@@ -24,6 +24,65 @@ public sealed class WhatsAppOutboxTests
     private const long Now = 1800000000;
 
     [Fact]
+    public async Task Monthly_staff_alert_uses_verified_loan_and_boss_recipients_once_and_rechecks_the_balance()
+    {
+        await using var fixture = await Fixture.Create();
+        await using var db = fixture.Open();
+        var ct = CancellationToken.None;
+        var assistant = StaffAssistant(testMode: false);
+        var options = StaffDispatch();
+        var time = new DateTimeOffset(2027, 2, 28, 2, 50, 0, TimeSpan.Zero);
+        var now = time.ToUnixTimeSeconds();
+        await DebtRecoveryReminderScheduleStore.UpdateAsync(db, new(31, 650), "admin", time.AddDays(-6), ct);
+        foreach (var role in new[] { "Loan", "BossAdmin", "Sales" })
+            db.Roles.Add(new IdentityRole(role) { Id = role, NormalizedName = role.ToUpperInvariant() });
+        foreach (var (id, role, phone) in new[] { ("loan", "Loan", "60123456001"), ("both", "BossAdmin", "60123456002"), ("sales", "Sales", "60123456003") })
+        {
+            db.Users.Add(new AppUser { Id = id, UserName = id, SecurityStamp = "stamp" });
+            db.UserRoles.Add(new IdentityUserRole<string> { UserId = id, RoleId = role });
+            db.WhatsAppStaffBindings.Add(new WhatsAppStaffBinding { StaffUserId = id, Recipient = phone, PhoneNumberId = options.PhoneNumberId,
+                SecurityStampHash = WhatsAppStaffBindings.Hash("stamp"), VerifiedAt = now - 3600 });
+        }
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = "both", RoleId = "Loan" });
+        var customer = new Customer { Name = "PRIVATE CUSTOMER", Phone = Recipient };
+        var car = new Vehicle { PlateNumber = "TEST301", CustomerId = customer.Id };
+        var payment = new PaymentRecord { VehicleId = car.Id, CustomerId = customer.Id, NettPrice = 1000m, FinanceWorkflowVersion = 2 };
+        var unlinked = new DebtRecoveryCase { VehicleId = car.Id, CustomerId = customer.Id, BalanceAmount = 500m };
+        db.AddRange(customer, car, payment, unlinked, new DebtRecoveryCase { VehicleId = car.Id, CustomerId = customer.Id,
+            PaymentRecordId = payment.Id, BalanceAmount = 1000m },
+            new FinanceInvoice { PaymentRecordId = payment.Id, CustomerId = customer.Id, VehicleId = car.Id, Amount = 1000m, CreatedAt = time.UtcDateTime.AddDays(-3) });
+        await db.SaveChangesAsync();
+        await WhatsAppDebtRecoveryStaff.EnqueueAsync(db, options, assistant, now - 1, ct);
+        Assert.Empty(await db.WhatsAppOutbox.ToArrayAsync());
+        await WhatsAppDebtRecoveryStaff.EnqueueAsync(db, options, assistant, now, ct);
+        await using var next = fixture.Open();
+        await WhatsAppDebtRecoveryStaff.EnqueueAsync(next, options, assistant, now + 1, ct);
+        var rows = await next.WhatsAppOutbox.AsNoTracking().ToArrayAsync();
+        Assert.Equal(4, rows.Length);
+        Assert.Equal(new[] { "both", "loan" }, rows.Select(x => x.StaffUserId).Distinct().Order().ToArray());
+        db.CollectionTransactions.Add(new CollectionTransaction { PaymentRecordId = payment.Id, Amount = 100m,
+            Status = CollectionStatus.Reconciled, ReconciledAt = time.UtcDateTime.AddSeconds(1) });
+        db.Entry(unlinked).CurrentValues.SetValues(unlinked with { Status = DebtRecoveryStatus.Closed, BalanceAmount = 0 });
+        db.UserRoles.Remove(await db.UserRoles.SingleAsync(r => r.UserId == "loan"));
+        await db.SaveChangesAsync();
+        var sent = new List<WhatsAppOutbox>();
+        for (var i = 0; i < rows.Length; i++)
+            Assert.True(await WhatsAppNotificationDispatcher.DispatchOneAsync(next, options, (row, _) =>
+            {
+                sent.Add(row);
+                return Task.FromResult(new WhatsAppSendResult("Accepted", "synthetic-id"));
+            }, now + 2, assistant: assistant, refreshStaff: WhatsAppStaffNotifications.RefreshAsync));
+        var accepted = Assert.Single(sent);
+        Assert.Equal("both", accepted.StaffUserId);
+        Assert.Equal("staff_notice_v1", accepted.TemplateVersion);
+        Assert.Contains("Paid this month: RM100.00", accepted.TemplateReference);
+        Assert.Contains("Remaining balance: RM900.00", accepted.TemplateReference);
+        Assert.DoesNotContain("PRIVATE", accepted.TemplateReference);
+        Assert.Equal(3, await next.WhatsAppOutbox.CountAsync(r => r.State == "Suppressed"));
+    }
+
+
+    [Fact]
     public async Task Monthly_group_reminder_uses_Malaysia_date_fresh_amounts_and_a_durable_case_key()
     {
         await using var fixture = await Fixture.Create();

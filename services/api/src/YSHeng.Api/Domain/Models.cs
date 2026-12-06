@@ -1471,6 +1471,14 @@ public sealed record WhatsAppOutbox
     public string? FailureReason { get; init; }
 }
 
+public sealed record DebtRecoveryReminderSchedule
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public DateOnly EffectiveMonth { get; init; }
+    public int DayOfMonth { get; init; } = 25;
+    public int LocalMinuteOfDay { get; init; } = 9 * 60;
+}
+
 public sealed record WhatsAppStockListingPreferences
 {
     public Guid Id { get; init; }

@@ -35,6 +35,7 @@ public static class WhatsAppStaffNotifications
         if (WhatsAppLeaveSubmission.IsSubmission(item)) return await WhatsAppLeaveSubmission.RefreshAsync(db, item, now, pendingLeave, ct);
         string? body = item.MessageKind switch
         {
+            WhatsAppDebtRecoveryStaff.MessageKind => await WhatsAppDebtRecoveryStaff.RefreshAsync(db, item, now, ct),
             "InsuranceReminder" => await WhatsAppInsurance.RefreshReminderAsync(db, item, now, ct),
             "InspectionReminder" => await WhatsAppInspectionReminders.RefreshAsync(db, item, now, ct),
             "CalendarTasks" => await WhatsAppCalendarTasks.RefreshAsync(db, item, now, ct),
@@ -82,6 +83,7 @@ public static class WhatsAppStaffNotifications
         .ToOffset(TimeSpan.FromHours(8)).DateTime);
 
     public static bool RoleAllowed(string category, IEnumerable<string> roles) =>
+        category == WhatsAppDebtRecoveryStaff.MessageKind ? roles.Any(WhatsAppDebtRecoveryStaff.AllowedRole) :
         AllowedRoles.TryGetValue(category, out var allowed) && roles.Intersect(allowed, StringComparer.Ordinal).Any();
 
     public static async Task<WhatsAppOutbox?> StageAsync(AppDbContext db, WhatsAppAssistantOptions assistant,
@@ -256,7 +258,7 @@ public static class WhatsAppStaffNotifications
         WhatsAppDispatchOptions? dispatch = null, WhatsAppAssistantOptions? assistant = null)
     {
         if (page is < 1 or > 10000 || from > to || (from.HasValue && to.HasValue && to.Value.DayNumber - from.Value.DayNumber > 365) ||
-            (category is not null && category != "StaffInvitation" && !AllowedRoles.ContainsKey(category)) ||
+            (category is not null && category != "StaffInvitation" && category != WhatsAppDebtRecoveryStaff.MessageKind && !AllowedRoles.ContainsKey(category)) ||
             (status is not null && status is not ("Queued" or "Sending" or "Accepted" or "Sent" or "Delivered" or "Read" or "Failed" or "Suppressed" or "DeadLetter" or "RetryScheduled" or "UnknownOutcome")) ||
             staffUserId?.Length > 128) throw new ArgumentException("Invalid history filter.");
         var query = db.WhatsAppOutbox.AsNoTracking().Where(item => item.Audience == "Staff" ||
@@ -322,13 +324,13 @@ public static class WhatsAppStaffNotifications
             if (row.ExpiresAt <= now) return "This reminder has expired and will not be sent.";
             if (row.Audience == "Staff")
             {
-                if (policies.GetValueOrDefault(row.MessageKind)?.Enabled != true)
+                if (row.MessageKind != WhatsAppDebtRecoveryStaff.MessageKind && policies.GetValueOrDefault(row.MessageKind)?.Enabled != true)
                     return "This reminder category is off. Ask an admin to review reminder settings.";
                 if (row.StaffBindingId is null || !bindings.TryGetValue(row.StaffBindingId.Value, out var binding) ||
                     row.StaffUserId is null || !users.TryGetValue(row.StaffUserId, out var user) ||
                     !WhatsAppStaffBindings.IsCurrent(assistant, binding, user, roles[user.Id], now) ||
                     binding.StaffUserId != row.StaffUserId || binding.Recipient != row.Recipient ||
-                    !RoleAllowed(row.MessageKind, [row.RequiredStaffRole]) || !roles[user.Id].Contains(row.RequiredStaffRole) ||
+                    !RoleAllowed(row.MessageKind, [row.RequiredStaffRole]) || (row.MessageKind == WhatsAppDebtRecoveryStaff.MessageKind ? !roles[user.Id].Any(WhatsAppDebtRecoveryStaff.AllowedRole) : !roles[user.Id].Contains(row.RequiredStaffRole)) ||
                     binding.PhoneNumberId != dispatch.PhoneNumberId)
                     return "The recipient connection or required role has changed. Check My WhatsApp and staff access.";
                 if (!dispatch.StaffSenderReady)
@@ -356,7 +358,7 @@ public static class WhatsAppStaffNotifications
                     attendance ??= await WhatsAppHrNotifications.LoadAttendanceAsync(db, LocalDate(now), now, ct);
                 else if (row.MessageKind == "LeaveApproval")
                     pendingLeave ??= await WhatsAppHrNotifications.LoadPendingLeaveFactsAsync(db, ct);
-                if (await RefreshAsync(db, row, now, ct, policies[row.MessageKind], dueSources, attendance, pendingLeave) is null)
+                if (await RefreshAsync(db, row, now, ct, policies.GetValueOrDefault(row.MessageKind), dueSources, attendance, pendingLeave) is null)
                     return "The current business facts no longer allow this reminder. It will be suppressed without sending.";
             }
             if (row.Audience == "Enrollment" && !await WhatsAppStaffInvitation.EligibleAsync(db, row, assistant, dispatch, now, ct))

@@ -91,7 +91,7 @@ export function SelectedDayEvents({
   );
 }
 
-export function OperationsCalendar({ onOpenDelivery, compact = false, canManageTasks = false, canViewDebt = false, staffUsers = [] }: { onOpenDelivery?: (deliveryId: string) => void; compact?: boolean; canManageTasks?: boolean; canViewDebt?: boolean; staffUsers?: StaffUser[] }) {
+export function OperationsCalendar({ onOpenDelivery, compact = false, canManageTasks = false, canViewDebt = false, canOpenDebtCase = false, staffUsers = [] }: { onOpenDelivery?: (deliveryId: string) => void; compact?: boolean; canManageTasks?: boolean; canViewDebt?: boolean; canOpenDebtCase?: boolean; staffUsers?: StaffUser[] }) {
   const screens = Grid.useBreakpoint();
   const isMobile = !screens.md;
   const [monthExpanded, setMonthExpanded] = useState(compact);
@@ -117,26 +117,37 @@ export function OperationsCalendar({ onOpenDelivery, compact = false, canManageT
       return;
     }
     let active = true;
-    setDebtMonth(undefined);
+    let reminderTimer: number | undefined;
+    const invalidate = () => setDebtRefresh(value => value + 1);
     getDebtReminderMonth(month)
-      .then(data => { if (active) setDebtMonth({ month, data }); })
+      .then(data => {
+        if (!active) return;
+        setDebtMonth({ month, data });
+        const scheduledAt = Date.parse(`${data.reminderDate}T00:00:00+08:00`) + data.localMinuteOfDay * 60_000;
+        const delay = scheduledAt - Date.now();
+        if (data.availability === "NotYetAvailable" && delay > 0 && delay < 86_400_000) {
+          reminderTimer = window.setTimeout(invalidate, delay);
+        }
+      })
       .catch(() => { if (active) setDebtMonth({ month, error: "Debt reminders could not load / 欠款提醒加载失败" }); });
     const now = new Date();
     const nextMidnight = Date.parse(`${singaporeTodayIsoDate(now)}T00:00:00+08:00`) + 86_400_000;
-    const invalidate = () => setDebtRefresh(value => value + 1);
     const timer = window.setTimeout(invalidate, nextMidnight - now.getTime());
     const onVisible = () => { if (document.visibilityState === "visible") invalidate(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       active = false;
       window.clearTimeout(timer);
+      window.clearTimeout(reminderTimer);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [canViewDebt, month, refresh, debtRefresh]);
 
   const selectCalendarDate = (next: dayjs.Dayjs) => {
     setDate(next);
-    if (canViewDebt && next.date() === 25) setDebtRefresh(value => value + 1);
+    if (canViewDebt && next.format("YYYY-MM-DD") === debtMonth?.data?.reminderDate) {
+      setDebtRefresh(value => value + 1);
+    }
   };
   useEffect(() => {
     let active = true;
@@ -158,13 +169,12 @@ export function OperationsCalendar({ onOpenDelivery, compact = false, canManageT
   const selected = eventsOnDate(events, date.format("YYYY-MM-DD"));
   const currentDebt = canViewDebt && debtMonth?.month === month ? debtMonth : undefined;
   const debtCount = currentDebt?.data?.reminders.length ?? 0;
-  const isReminderDay = canViewDebt && date.date() === 25;
+  const reminderDate = currentDebt?.data?.reminderDate;
+  const isReminderDay = date.format("YYYY-MM-DD") === reminderDate;
   const agendaCount = selected.length + (isReminderDay ? debtCount : 0);
   const agenda = <>
     {loading ? <Skeleton active paragraph={{ rows: 2 }} /> : !error && (selected.length > 0 || !isReminderDay) && <SelectedDayEvents events={selected} onOpenDelivery={onOpenDelivery} />}
-    {isReminderDay && (currentDebt?.data ? <DebtReminderAgenda data={currentDebt.data} /> : currentDebt?.error
-      ? <Alert type="warning" showIcon message={currentDebt.error} action={<Button onClick={() => setRefresh(value => value + 1)}>Retry</Button>} />
-      : <Skeleton active paragraph={{ rows: 1 }} />)}
+    {isReminderDay && currentDebt?.data && <DebtReminderAgenda data={currentDebt.data} canOpenCase={canOpenDebtCase} />}
   </>;
   const monthCollapsed = (compact || isMobile) && !monthExpanded;
   const navigateMonth = (direction: -1 | 1) => {
@@ -216,20 +226,23 @@ export function OperationsCalendar({ onOpenDelivery, compact = false, canManageT
       {(compact || isMobile) && <Button className="operationsCalendarToggle" aria-expanded={monthExpanded} aria-controls="operations-month-grid" onClick={() => setMonthExpanded(value => !value)}>{monthExpanded ? "Hide month / 收起月历" : "Show month / 展开月历"}</Button>}
     </div>
     {error && <Alert type="error" showIcon message="Calendar unavailable" description={error} />}
-    {!isReminderDay && currentDebt?.error && <Alert type="warning" showIcon message={currentDebt.error} action={<Button onClick={() => setRefresh(value => value + 1)}>Retry</Button>} />}
+    {currentDebt?.error && <Alert type="warning" showIcon message={currentDebt.error} action={<Button onClick={() => setRefresh(value => value + 1)}>Retry</Button>} />}
      {compact && <div className="operationsCalendarLegend"><span><span className="operationsCalendarLegendDelivery" aria-hidden="true" />Delivery / 出车</span><span><span className="operationsCalendarLegendBusy" aria-hidden="true" />Staff busy / 员工忙碌</span><span><span className="operationsCalendarLegendHoliday" aria-hidden="true" />Public holiday / 公共假期</span>{canViewDebt && <span><span className="operationsCalendarLegendDebt" aria-hidden="true" />Debt follow-up / 欠款跟进</span>}<span>Numbers show events that day / 数字为当天安排数量</span></div>}
     <Spin spinning={loading}>
       <div className="operationsCalendarLayout" ref={calendarRegionRef} tabIndex={-1} aria-label="Operations calendar">
         <div id="operations-month-grid" hidden={monthCollapsed}><Calendar fullscreen={false} value={date} onSelect={(nextDate, info) => { selectCalendarDate(nextDate); if (shouldOpenCalendarDayDrawer(info.source, isMobile)) setMobileDayDrawerOpen(true); }} headerRender={() => <Space wrap className="operationsCalendarToolbar"><Button aria-label="Previous month" onClick={() => navigateMonth(-1)}>‹</Button><DatePicker picker="month" format="MMMM YYYY" allowClear={false} value={date} onChange={value => { if (value) { setDate(value); setMobileDayDrawerOpen(false); } }} /><Button aria-label="Next month" onClick={() => navigateMonth(1)}>›</Button><Button onClick={() => { selectCalendarDate(dayjs()); setMobileDayDrawerOpen(false); }}>Today</Button></Space>} cellRender={(value, info) => {
           if (info.type !== "date") return null;
-          const dateEvents = eventsOnDate(events, value.format("YYYY-MM-DD"));
-          const debtCases = value.date() === 25 && value.format("YYYY-MM") === month ? debtCount : 0;
+          const dateKey = value.format("YYYY-MM-DD");
+          const dateEvents = eventsOnDate(events, dateKey);
+          const hasDebtReminder = dateKey === reminderDate && currentDebt?.data?.availability !== "Unavailable";
+          const debtCases = hasDebtReminder ? debtCount : 0;
           const count = dateEvents.length + debtCases;
-          if (count === 0) return null;
+          if (count === 0 && !hasDebtReminder) return null;
           const kinds = operationsCalendarCellKinds(dateEvents);
-           return <span className="operationsCalendarCellState" role="img" aria-label={compact ? `${count} events: ${kinds.delivery} deliveries, ${kinds.busy} staff busy, ${kinds.holiday} public holidays${debtCases ? `, ${debtCases} debt follow-ups` : ""}` : `${count} events`}>
-            {compact && <span className="operationsCalendarCellCount">{count}</span>}
-            {debtCases > 0 && <span className="operationsCalendarCellCue operationsCalendarCellCueDebt" aria-hidden="true" />}
+          const eventLabel = compact ? `${count} events: ${kinds.delivery} deliveries, ${kinds.busy} staff busy, ${kinds.holiday} public holidays` : `${count} events`;
+          return <span className="operationsCalendarCellState" role="img" aria-label={hasDebtReminder ? `${eventLabel}, debt follow-up scheduled` : eventLabel}>
+            {compact && count > 0 && <span className="operationsCalendarCellCount">{count}</span>}
+            {hasDebtReminder && <span className="operationsCalendarCellCue operationsCalendarCellCueDebt" aria-hidden="true" />}
             {kinds.delivery > 0 && <span className="operationsCalendarCellCue operationsCalendarCellCueDelivery" aria-hidden="true" />}
             {kinds.busy > 0 && <span className="operationsCalendarCellCue operationsCalendarCellCueBusy" aria-hidden="true" />}
             {kinds.holiday > 0 && <span className="operationsCalendarCellCue operationsCalendarCellCueHoliday" aria-hidden="true" />}

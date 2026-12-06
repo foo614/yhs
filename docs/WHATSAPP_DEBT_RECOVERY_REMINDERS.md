@@ -1,34 +1,13 @@
-# Staff WhatsApp debt recovery reminders
+# Monthly staff WhatsApp repayment reminders
 
-From 09:00 Malaysia time on the 25th, the WhatsApp worker queues one reminder per outstanding debt recovery case for the configured staff group. It reads the same case balances as the Dashboard calendar and refreshes the figures before submitting each message. An untracked or unverified repayment amount displays as **Unavailable**. A case cleared before submission is suppressed. The reminder contains the vehicle plate and amounts. Customer names, phone numbers, finance identifiers and notes stay in the portal.
+Boss Admin sets the day of the month and time under Settings → Staff WhatsApp → Reminder settings. The default is the 25th at 09:00 Malaysia time. In shorter months, the last calendar day is used. After a monthly run is queued, schedule edits apply from the next month. Choosing a time that has already passed this month also applies the change from next month. The settings response reports the effective month.
 
-Each case gets one queue entry per month. The worker shares the WhatsApp daily attempt limit. Explicit provider rate rejections may be retried on the 25th. An ambiguous provider result is held for reconciliation. A missed or expired run is not sent on a different day. Replacing the destination does not retarget already queued messages.
+Dashboard Calendar shows the cases on the effective reminder date. From the configured time that day, the background worker sends an individual staff notification for each open case with an outstanding balance to verified Loan and Boss Admin users. A staff member with both roles receives a single notification per case and month.
 
-## Provider requirements
+For example, when RM100 has been repaid this month against a RM1,000 balance, both channels show RM100.00 paid and RM900.00 remaining. When a case has no verified repayment history, the monthly figure displays as unavailable. Before submission the sender checks the recipient's current access and recalculates the amounts. Clearing the case suppresses a pending message.
 
-The feature is off by default. Before activation, verify the business has Meta Groups API eligibility and the Cloud API sender owns the intended invite-only, API-created group. Meta limits groups to eight participants. Limit membership to authorized finance staff and review it when access changes. An existing group created in the WhatsApp app cannot be used as the destination. [Meta Groups API](https://developers.facebook.com/documentation/business-messaging/whatsapp/groups)
+## Delivery
 
-Meta requires an approved template for business-initiated messages. Its policy restricts debt collection and does not identify a staff-only exception. Confirm with Meta that the exact internal bookkeeping use and message are permitted before enabling delivery. [WhatsApp Business Messaging Policy](https://business.whatsapp.com/policy)
+The worker reuses the existing staff WhatsApp sender, the approved English staff notice template (`staff_notice_v1` in the Portal configuration), staff phone bindings, dispatch history and daily attempt limit. Messages go directly to each eligible staff member's linked WhatsApp number. The monthly scheduler does not require a Meta group ID. Customer names, contact details, invoice numbers and notes stay in the Portal.
 
-Use the existing approved WhatsApp sender, signed webhook and a positive daily attempt limit. The application settings for this group are:
-
-| Setting | Value |
-| --- | --- |
-| `WhatsApp:DebtRecoveryGroup:Enabled` | `true` only after verifying eligibility, group membership and template approval |
-| `WhatsApp:DebtRecoveryGroup:Id` | The target ID returned by the Meta Groups API |
-| `WhatsApp:DebtRecoveryGroup:Template:Key` | `staff_debt_recovery_monthly_v1` |
-| `WhatsApp:DebtRecoveryGroup:Template:Name` | `staff_debt_recovery_monthly_v1` |
-| `WhatsApp:DebtRecoveryGroup:Template:Language` | `en_US` |
-| `WhatsApp:DebtRecoveryGroup:Template:Approved` | `true` after Meta approval |
-| `WhatsApp:DebtRecoveryGroup:Template:ApprovalEvidence` | Reference for the approved template |
-| `WhatsApp:DebtRecoveryGroup:Template:BodyText` | The exact approved body below |
-
-Use a text body only, with positional parameters and no header or buttons:
-
-```text
-Internal repayment follow-up for vehicle {{1}} ({{2}}). Paid this month: {{3}}. Remaining balance: {{4}}. Review the case in YS Heng Hub.
-```
-
-The template parameters represent the vehicle plate, month, amount paid and remaining balance. For example, a RM1,000 balance with RM100 repaid this month displays **RM100.00** paid and **RM900.00** remaining. [Meta group messaging documentation](https://developers.facebook.com/documentation/business-messaging/whatsapp/groups/groups-messaging)
-
-For production Compose, use `WHATSAPP_DEBT_RECOVERY_GROUP_ID` for the verified staff group and `WHATSAPP_DEBT_RECOVERY_GROUP_TEMPLATE_APPROVAL_EVIDENCE` for the approval reference. Set `WHATSAPP_DEBT_RECOVERY_GROUP_TEMPLATE_APPROVED=true` when the template above is approved. Switch on dispatch with `WHATSAPP_DEBT_RECOVERY_GROUP_ENABLED=true`. Both flags default to false. The production overlay passes these settings to the API. The Dashboard calendar works independently.
+The worker may retry an explicit rate rejection until midnight on the scheduled day. It holds ambiguous provider results for reconciliation. Dashboard Calendar works independently of WhatsApp delivery.

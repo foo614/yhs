@@ -1942,7 +1942,7 @@ export function resendStaffWhatsAppInvitation(staffUserId?: string): Promise<{ m
 export type StaffWhatsAppPolicyCategory =
   "OutstandingDigest" | "AttendanceSummary" | "LeaveApproval" | "OcrUsage" |
   "VehicleEvent" | "DeliveryEvent" | "FinanceEvent" | "CompanyNews" | "CalendarTasks" | "InspectionReminder" | "InsuranceReminder";
-export type StaffWhatsAppHistoryCategory = StaffWhatsAppPolicyCategory | "StaffInvitation";
+export type StaffWhatsAppHistoryCategory = StaffWhatsAppPolicyCategory | "StaffInvitation" | "DebtRecoveryMonthly";
 export type StaffWhatsAppPolicy = {
   category: StaffWhatsAppPolicyCategory;
   enabled: boolean;
@@ -2466,6 +2466,23 @@ export async function getDebtRecoveries(): Promise<DebtRecoveryCase[]> {
   return request<DebtRecoveryCase[]>("/api/debt-recoveries");
 }
 
+export type DebtRecoveryReminderSchedule = {
+  dayOfMonth: number;
+  localMinuteOfDay: number;
+  effectiveMonth: string | null;
+};
+
+export function getDebtRecoveryReminderSchedule() {
+  return request<DebtRecoveryReminderSchedule>("/api/settings/debt-recovery-reminder-schedule");
+}
+
+export function updateDebtRecoveryReminderSchedule(input: Pick<DebtRecoveryReminderSchedule, "dayOfMonth" | "localMinuteOfDay">) {
+  return request<DebtRecoveryReminderSchedule>("/api/settings/debt-recovery-reminder-schedule", {
+    method: "PUT",
+    body: JSON.stringify(input)
+  });
+}
+
 export type DebtRecoveryMonthlyReminder = {
   debtRecoveryId: string;
   vehicleId: string;
@@ -2477,6 +2494,8 @@ export type DebtRecoveryMonthlyReminder = {
 
 export type DebtReminderMonth = {
   availability: "Available" | "NotYetAvailable" | "Unavailable";
+  reminderDate: string;
+  localMinuteOfDay: number;
   reminders: DebtRecoveryMonthlyReminder[];
 };
 

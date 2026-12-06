@@ -7,7 +7,8 @@ export const routes = (process.env.RESPONSIVE_ROUTES ?? "dashboard,vehicles,repa
 export const widths = (process.env.RESPONSIVE_WIDTHS ?? "360,390,720,721,767,768,820,1024,1025,1440").split(",").map(Number);
 const vehicle = { id: "test-vehicle", plateNumber: "TEST1234", make: "Toyota", model: "Corolla Cross Hybrid Premium", year: 2024, stockOwner: "YSHeng", customerId: "test-customer", status: "Available", isPublic: false, purchasePrice: 80000, sellingPrice: 98000, additionalCharges: 0, refurbishmentTotal: 0, commissionTotal: 0, bossConfirmed: true };
 const fixtures = {
-  "/api/debt-recoveries/monthly-reminders": { availability: "Available", reminders: [] },
+  "/api/debt-recoveries/monthly-reminders": { availability: "Available", localMinuteOfDay: 570, reminders: [] },
+  "/api/settings/debt-recovery-reminder-schedule": { dayOfMonth: 18, localMinuteOfDay: 570, effectiveMonth: "2026-09" },
   "/api/dashboard/updates": {
     news: Array.from({ length: 7 }, (_, index) => ({
       id: `news-${index}`, kind: "NewStock", plate: `STOCK${index + 1}`, title: "Synthetic vehicle",
@@ -181,6 +182,7 @@ for (const [id, state, waitingReason] of [
   ...fixtures["/api/whatsapp/staff/history"].items[1], id, state, waitingReason
 });
 fixtures["/api/whatsapp/staff/history"].total = fixtures["/api/whatsapp/staff/history"].items.length;
+fixtures["/api/whatsapp/staff/history"].items[0].category = "DebtRecoveryMonthly";
 fixtures["/api/dashboard/collection-ageing"] = {
   asOfDate: "2026-09-01", timeZone: "Asia/Singapore", totalAmount: 15000, totalCount: 2,
   buckets: ["NotYetDue", "Overdue1To7", "Overdue8To30", "OverdueOver30", "UnknownDueDate"].map(key => ({ key, amount: key === "UnknownDueDate" ? 15000 : 0, count: key === "UnknownDueDate" ? 2 : 0 }))
@@ -262,6 +264,11 @@ await context.route("**/api/**", async route => {
   const request = route.request();
   const url = new URL(request.url());
   const path = url.pathname === "/api/hr/availability-calendar" ? url.pathname + url.search : url.pathname;
+  if (path === "/api/debt-recoveries/monthly-reminders" && request.method() === "GET") {
+    const reminderDate = `${url.searchParams.get("month")}-18`;
+    await route.fulfill({ json: { ...fixtures[path], reminderDate } });
+    return;
+  }
   if (path === "/api/hr/dashboard" && request.method() === "GET") {
     const dashboard = fixtures[path];
     const from = url.searchParams.get("from");
@@ -1668,6 +1675,7 @@ try {
             await closeOverlay();
           }
           await page.getByRole("tab", { name: "Reminder settings", exact: true }).click();
+          await page.getByLabel(/Day of month/).waitFor();
           await page.getByText("Recipient and data checks", { exact: true }).waitFor();
           await inspect("whatsapp-reminder-diagnostics", width);
           await page.getByRole("button", { name: "Edit settings", exact: true }).first().click();

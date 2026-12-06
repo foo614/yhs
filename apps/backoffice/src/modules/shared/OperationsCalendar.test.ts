@@ -13,9 +13,12 @@ describe("shared operations calendar", () => {
   it("includes deliveries and availability on the selected day", () => { expect(eventsOnDate(events, "2026-09-06")).toEqual(events); });
   it("shows a partial payment and its remaining balance together, and distinguishes unknown payments from zero", () => {
     const base = { debtRecoveryId: "case-1", vehicleId: "car-1", vehiclePlate: "TEST 1", dueDate: "2026-12-25", outstandingAmount: 900 };
-    const render = (monthlyRepaidAmount: number | null) => renderToStaticMarkup(createElement(DebtReminderAgenda, {
-      data: { availability: "Available", reminders: [{ ...base, monthlyRepaidAmount }] }
+    const render = (monthlyRepaidAmount: number | null, canOpenCase = false) => renderToStaticMarkup(createElement(DebtReminderAgenda, {
+      canOpenCase,
+      data: { availability: "Available", reminderDate: base.dueDate, localMinuteOfDay: 540, reminders: [{ ...base, monthlyRepaidAmount }] }
     }));
+    expect(render(100)).not.toContain("/finance?");
+    expect(render(100, true)).toContain("/finance?");
     expect(render(100)).toContain("RM 100.00");
     expect(render(100)).toContain("RM 900.00");
     expect(render(0)).toContain("RM 0.00");

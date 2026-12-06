@@ -80,6 +80,7 @@ builder.Services.AddAuthorization(options =>
     options.AddPolicy("LoanCreate", policy => policy.RequireRole("BossAdmin", "Loan", "Sales"));
     options.AddPolicy("Deliveries", policy => policy.RequireRole("BossAdmin", "Delivery"));
     options.AddPolicy("Finance", policy => policy.RequireRole("BossAdmin", "Finance"));
+    options.AddPolicy("DebtRecoveryReminderRead", policy => policy.RequireRole("BossAdmin", "Finance", "Loan"));
     options.AddPolicy("HrSalary", policy => policy.RequireRole(DepartmentAccess.HrManagers));
     options.AddPolicy("Sales", policy => policy.RequireRole("BossAdmin", "Sales"));
     options.AddPolicy("CashCustody", policy => policy.RequireRole("BossAdmin", "Sales", "Finance"));
@@ -5019,17 +5020,34 @@ backOffice.MapPut("/broker-commissions/{id:guid}", async (Guid id, BrokerCommiss
 
 backOffice.MapGet("/debt-recoveries", async (AppDbContext db, CancellationToken cancellationToken) =>
     await DebtRecoveryReminderQuery.LoadCasesAsync(db, cancellationToken)).RequireAuthorization("Finance");
+backOffice.MapGet("/settings/debt-recovery-reminder-schedule", async (AppDbContext db, HttpContext context, CancellationToken ct) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    return Results.Ok(await DebtRecoveryReminderScheduleStore.ReadAsync(db, ct));
+}).RequireAuthorization("BossAdmin");
+backOffice.MapPut("/settings/debt-recovery-reminder-schedule", async (DebtRecoveryReminderScheduleInput request,
+    AppDbContext db, HttpContext context, CancellationToken ct) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    var saved = await DebtRecoveryReminderScheduleStore.UpdateAsync(db, request,
+        AuditTrail.ActorFrom(context.User), DateTimeOffset.UtcNow, ct);
+    return saved is null
+        ? Results.BadRequest(new ApiError("Choose a day from 1 to 31 and a valid Malaysia time."))
+        : Results.Ok(saved);
+}).RequireAuthorization("BossAdmin");
 backOffice.MapGet("/debt-recoveries/monthly-reminders", async (string? month, AppDbContext db, HttpContext context, CancellationToken cancellationToken) =>
 {
     if (!DebtRecoveryReminderQuery.TryParseMonth(month, out var date))
         return Results.BadRequest(new ApiError("Month must use YYYY-MM."));
 
     var now = DateTimeOffset.UtcNow;
-    var availability = DebtRecoveryReminderQuery.Availability(date, now);
-    var reminders = await DebtRecoveryReminderQuery.LoadAsync(db, date, now, cancellationToken);
+    var schedule = await DebtRecoveryReminderScheduleStore.ForMonthAsync(db, date, cancellationToken);
+    var reminderDate = DebtRecoveryReminderScheduleStore.DueDate(schedule, date);
+    var availability = DebtRecoveryReminderQuery.Availability(reminderDate, now);
+    var reminders = await DebtRecoveryReminderQuery.LoadAsync(db, date, now, cancellationToken, schedule: schedule);
     context.Response.Headers.CacheControl = "no-store";
-    return Results.Ok(new { availability, reminders });
-}).RequireAuthorization("Finance");
+    return Results.Ok(new { availability, reminders, reminderDate, localMinuteOfDay = schedule.LocalMinuteOfDay });
+}).RequireAuthorization("DebtRecoveryReminderRead");
 
 backOffice.MapPost("/debt-recoveries", async (DebtRecoveryCase debt, AppDbContext db, HttpContext context, CancellationToken cancellationToken) =>
 {

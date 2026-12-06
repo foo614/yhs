@@ -77,6 +77,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<WhatsAppConsent> WhatsAppConsents => Set<WhatsAppConsent>();
     public DbSet<WhatsAppOutbox> WhatsAppOutbox => Set<WhatsAppOutbox>();
+    public DbSet<DebtRecoveryReminderSchedule> DebtRecoveryReminderSchedules => Set<DebtRecoveryReminderSchedule>();
     public DbSet<WhatsAppStockListingPreferences> WhatsAppStockListingPreferences => Set<WhatsAppStockListingPreferences>();
     public DbSet<WhatsAppStaffNotificationPolicy> WhatsAppStaffNotificationPolicies => Set<WhatsAppStaffNotificationPolicy>();
     public DbSet<WhatsAppWorkflowEvent> WhatsAppWorkflowEvents => Set<WhatsAppWorkflowEvent>();
@@ -143,6 +144,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
         builder.Entity<WhatsAppDispatchBudgetSetting>().Property(item => item.Key).HasMaxLength(32);
         builder.Entity<WhatsAppConsent>().HasKey(item => item.Recipient);
         builder.Entity<WhatsAppConsent>().Property(item => item.Recipient).HasMaxLength(15);
+        builder.Entity<DebtRecoveryReminderSchedule>().HasIndex(schedule => schedule.EffectiveMonth).IsUnique();
         builder.Entity<WhatsAppOutbox>().HasIndex(item => item.IdempotencyKey).IsUnique();
         builder.Entity<WhatsAppOutbox>().HasIndex(item => item.ProviderMessageId).IsUnique();
         builder.Entity<WhatsAppOutbox>().HasIndex(item => new { item.State, item.NextAttemptAt });
