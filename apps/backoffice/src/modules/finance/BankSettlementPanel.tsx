@@ -97,7 +97,14 @@ export function BankSettlementPanel({ records, vehicles, canManage, refresh }: {
         catch (e) { setError(humanizeApiError(e, "Could not save bank settlement.")); }
         finally { setBusy(false); }
       }}>
-        <Form.Item name="vehicleId" label="Car plate" rules={[{ required: true }]}><Select disabled={Boolean(source || editing)} showSearch optionFilterProp="label" options={vehicles.map(v => ({ value: v.id, label: v.plateNumber }))} /></Form.Item>
+        <Form.Item name="vehicleId" label="Vehicle / 车辆" rules={[{ required: true }]}>
+          <Select disabled={Boolean(source || editing)} showSearch optionFilterProp="label"
+            placeholder="Search plate, make or model / 搜索车牌、品牌或车型"
+            options={vehicles.map(vehicle => ({
+              value: vehicle.id,
+              label: [vehicle.plateNumber, [vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(" ")].filter(Boolean).join(" · ")
+            }))} />
+        </Form.Item>
         <Form.Item name="bankDebtAmount" label="Outstanding bank debt" rules={[{ required: true }]}><InputNumber disabled={Boolean(source)} min={0.01} precision={2} className="fullWidth" /></Form.Item>
         <Form.Item name="deadline" label="Settlement deadline" rules={[{ required: true }]}><DatePicker disabled={Boolean(source)} format="DD MMM YYYY" className="fullWidth" /></Form.Item>
         <Form.Item name="bankName" label="Bank name" rules={[{ required: true, whitespace: true, max: 200 }]}><AutoComplete options={banks.map(value => ({ value }))} filterOption={(input, option) => String(option?.value).toLowerCase().includes(input.toLowerCase())} /></Form.Item>
