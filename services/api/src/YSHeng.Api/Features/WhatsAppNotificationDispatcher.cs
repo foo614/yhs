@@ -292,8 +292,8 @@ public sealed class WhatsAppNotificationWorker(IServiceScopeFactory scopes, What
                 var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 if (now >= nextDebtScanAt)
                 {
-                    await WhatsAppDebtRecoveryStaff.EnqueueAsync(db, options, assistant, now, stoppingToken);
                     nextDebtScanAt = now - now % 60 + 60;
+                    await WhatsAppDebtRecoveryStaff.EnqueueAsync(db, options, assistant, now, stoppingToken);
                 }
                 await WhatsAppNotificationDispatcher.DispatchOneAsync(db, options,
                     (dispatchOptions, row, token) => row.MessageKind == WhatsAppDebtRecoveryStaff.MessageKind &&
