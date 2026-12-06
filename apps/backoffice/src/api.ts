@@ -1296,6 +1296,20 @@ export type RepairReceiptWithItems = {
   items: RepairReceiptItem[];
 };
 
+export type RepairReceiptListItem = {
+  id: string;
+  sourceReceiptId?: string | null;
+  supplierName?: string | null;
+  invoiceNumber?: string | null;
+  invoiceDate?: string | null;
+  totalAmount?: number | null;
+  createdAt: string;
+  document?: { id: string; vehicleId: string; fileName: string; mimeType: string } | null;
+  allocations: { receiptId: string; repairId: string; vehicleId: string; plateNumber?: string | null; invoiceNumber?: string | null; amount?: number | null; items: RepairReceiptItem[] }[];
+  ocrJobs: OcrJob[];
+  warnings: string[];
+};
+
 export type CreateRepairWithReceiptResponse = {
   repair: RepairJob;
   invoice: SupplierInvoice;
@@ -3305,6 +3319,10 @@ export async function confirmRepairReceipt(repairId: string, receipt: ConfirmRep
 
 export async function getRepairReceipts(repairId: string): Promise<RepairReceiptWithItems[]> {
   return request<RepairReceiptWithItems[]>(`/api/repairs/${repairId}/receipts`);
+}
+
+export async function getRepairReceiptList(repairId: string): Promise<RepairReceiptListItem[]> {
+  return request<RepairReceiptListItem[]>(`/api/repairs/${encodeURIComponent(repairId)}/receipt-list`);
 }
 
 export async function createLoan(loan: LoanApplication): Promise<LoanApplication> {

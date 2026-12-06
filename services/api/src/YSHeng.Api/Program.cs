@@ -3328,6 +3328,8 @@ backOffice.MapGet("/repairs/{id:guid}/receipts", async (Guid id, AppDbContext db
     return Results.Ok(receipts.Select(receipt => new { Receipt = receipt, Items = items.Where(item => item.RepairReceiptId == receipt.Id).ToList() }));
 }).RequireAuthorization("Repairs");
 
+backOffice.MapGet("/repairs/{id:guid}/receipt-list", RepairReceiptList.ReadAsync).RequireAuthorization("Repairs");
+
 backOffice.MapPost("/repairs/{id:guid}/receipts/confirm", async (Guid id, ConfirmRepairReceiptRequest request, AppDbContext db, HttpContext context) =>
 {
     var initialRepair = await db.RepairJobs.AsNoTracking().FirstOrDefaultAsync(item => item.Id == id);

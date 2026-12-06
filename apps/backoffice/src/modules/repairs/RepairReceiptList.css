@@ -1,0 +1,22 @@
+.repairReceiptSummary {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-items: center;
+}
+
+.repairReceiptSummary > div { min-width: 0; overflow-wrap: anywhere; }
+.repairReceiptSummary span { display: block; color: #667975; font-size: 12px; }
+.repairReceiptDetails { display: grid; gap: 20px; }
+.repairReceiptDetails h4 { margin: 0 0 8px; }
+.repairReceiptAllocation { border: 1px solid #e1e9e6; border-radius: 6px; padding: 12px; margin-bottom: 8px; }
+.repairReceiptAllocationHeading, .repairReceiptLines li { display: flex; justify-content: space-between; gap: 12px; }
+.repairReceiptLines { list-style: none; padding: 0; margin: 8px 0 0; }
+.repairReceiptLines li { padding: 4px 0; }
+.repairReceiptLineMeta { display: block; color: #667975; }
+.repairReceiptRawText { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+@media (max-width: 600px) {
+  .repairReceiptSummary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .repairReceiptSummary > div:first-child { grid-column: 1 / -1; }
+}

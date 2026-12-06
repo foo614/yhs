@@ -190,6 +190,7 @@ export function OcrUploadReview({
   existingValues,
   uploadOwner,
   onUploaded,
+  onAnalysisSettled,
   onCompleted,
   onManualApply,
   onApply
@@ -208,6 +209,7 @@ export function OcrUploadReview({
   existingValues?: OcrReviewValues;
   uploadOwner?: DocumentUploadOwner;
   onUploaded?: () => void;
+  onAnalysisSettled?: () => void;
   onCompleted?: () => void | Promise<void>;
   /** LOU-only fallback. The uploaded document remains the source evidence while staff enter values manually. */
   onManualApply?: (values: OcrReviewValues, documentId: string) => void | Promise<void>;
@@ -356,6 +358,7 @@ export function OcrUploadReview({
       message.error(humanizeApiError(error, "OCR upload failed. Please check the file and try again."));
     } finally {
       if (isCurrent()) {
+        if (uploadedDocumentIdForFallback) onAnalysisSettled?.();
         requestBusy.current = false;
         setBusy(false);
       }

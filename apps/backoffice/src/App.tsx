@@ -88,7 +88,7 @@ import {
   type LeadVehicleGroup,
   type LeadLinkFilter
 } from "./leads";
-import { filterRefurbishmentRecords, hasAtMostTwoDecimalPlaces, isReceiptTotalInputText, isRepairCostFinal, isSupplierUsable, receiptTotalFromInput, repairApprovalThreshold, repairCreateBlockReason, repairDocumentCategories, supplierInvoiceAgingStatus, supplierInvoiceCreateBlockReason, supplierInvoiceDateBlockReason, type RefurbishmentFilters, type RefurbishmentRecord } from "./repairs";
+import { filterRefurbishmentRecords, hasAtMostTwoDecimalPlaces, isReceiptTotalInputText, isRepairCostFinal, isSupplierUsable, receiptTotalFromInput, repairApprovalThreshold, repairCreateBlockReason, supplierInvoiceAgingStatus, supplierInvoiceCreateBlockReason, supplierInvoiceDateBlockReason, type RefurbishmentFilters, type RefurbishmentRecord } from "./repairs";
 import { filterStaffUsers, staffCreateBlockReason, staffPasswordResetBlockReason, staffUpdateBlockReason, staffWhatsAppStatusLabel, type StaffStatusFilter } from "./staff";
 import { dashboardActionWorkload, filterDashboardActions, type DashboardActionDueFilter, dashboardActionKey, dashboardAnalyticsPeriodForPreset, dashboardDrilldownFromRouteUrl, dashboardMetricTarget, dashboardPriorityEntries, dashboardReminderTarget, filterDashboardReminders, financeRiskTarget, reminderDueLabel, reminderDueTagColor, sidebarActionBadges, singaporeTodayIsoDate, type DashboardAnalyticsRangePreset, type DashboardDrilldown, type ReminderDueFilter } from "./dashboard";
 import { FinancePage, financeTabForUrl } from "./modules/finance/FinancePage";
@@ -106,6 +106,7 @@ import { DocumentUploadChecklist } from "./modules/shared/DocumentUploadChecklis
 import { DocumentPreviewDrawer, documentPreviewKind, type DocumentPreviewSource } from "./modules/shared/DocumentPreviewDrawer";
 import { PreviewDocumentUpload } from "./modules/shared/PreviewDocumentUpload";
 import { OcrUploadReview, type OcrReviewValues } from "./modules/shared/OcrUploadReview";
+import { RepairReceiptList } from "./modules/repairs/RepairReceiptList";
 import { RepairReceiptBatchForm } from "./modules/repairs/RepairReceiptBatchForm";
 import { ModuleGuideExperience } from "./modules/shared/ModuleGuideExperience";
 import { OperationsProTable as Table, operationsKeywordFromFields } from "./modules/shared/OperationsProTable";
@@ -207,7 +208,7 @@ import {
   getPurchaseInvoices,
   generatePurchaseInvoice,
   getRepairs,
-  getRepairReceipts,
+  getRepairReceiptList,
   getSettlementDrafts,
   getSettlementReminders,
   getStaffUsers,
@@ -332,7 +333,7 @@ import {
   type OcrJob,
   type RepairJob,
   type RepairReceiptItemInput,
-  type RepairReceiptWithItems,
+  type RepairReceiptListItem,
   type ResetStaffPasswordRequest,
   type SettlementDraft,
   type SettlementReminder,
@@ -1515,7 +1516,7 @@ export default function App() {
               onUpdateRepair={(repair) => runUpdate(() => updateRepair(repair), (record) => setRepairs((items) => replaceById(items, record)), "Repair task updated")}
               onConfirmReceipt={(repairId, receipt) => confirmRepairReceipt(repairId, receipt)}
               onApproveRepair={(repairId, notes) => runUpdate(() => approveRepair(repairId, notes, repairs.find(repair => repair.id === repairId)?.cost), (record) => setRepairs((items) => replaceById(items, record)), "Repair approved")}
-              onUploadDocument={(vehicleId, file, category) => runUpload(() => uploadVehicleDocument(vehicleId, file, category), "Repair document uploaded")}
+              onReviewOcr={(repairId, jobId) => navigateTo(`/repairs?repairId=${encodeURIComponent(repairId)}&ocrJobId=${encodeURIComponent(jobId)}`)}
             />
           )}
           {pathname === "/loans" && (
@@ -3471,7 +3472,7 @@ function RepairPage({
   onConfirmReceipt,
   onApproveRepair,
   onRefreshRepairRecords,
-  onUploadDocument
+  onReviewOcr
 }: {
   initialRepairId?: string;
   onCloseTarget: () => void;
@@ -3486,7 +3487,7 @@ function RepairPage({
   onConfirmReceipt: (repairId: string, receipt: ConfirmRepairReceiptRequest) => Promise<unknown>;
   onApproveRepair: (repairId: string, notes?: string) => Promise<void>;
   onRefreshRepairRecords: () => Promise<void>;
-  onUploadDocument: (vehicleId: string, file: File, category: DocumentCategory) => Promise<void>;
+  onReviewOcr: (repairId: string, jobId: string) => void;
 }) {
   const [uploadRepairId, setUploadRepairId] = useState(initialRepairId ?? "");
   const [editSupplierInvoiceId, setEditSupplierInvoiceId] = useState("");
@@ -3501,10 +3502,8 @@ function RepairPage({
   const [repairBatchSaving, setRepairBatchSaving] = useState(false);
   const [supplierCreateForm] = Form.useForm();
   const [documentReloadKey, setDocumentReloadKey] = useState(0);
-  const [repairDocuments, setRepairDocuments] = useState<VehicleDocument[]>([]);
-  const [repairDocumentsLoading, setRepairDocumentsLoading] = useState(false);
-  const [repairDocumentsError, setRepairDocumentsError] = useState("");
-  const [repairReceipts, setRepairReceipts] = useState<RepairReceiptWithItems[]>([]);
+  const [receiptList, setReceiptList] = useState<{ repairId: string; items: RepairReceiptListItem[] }>();
+  const [receiptListError, setReceiptListError] = useState<{ repairId: string; message: string }>();
   const selectedRepair = repairs.find((repair) => repair.id === uploadRepairId);
   const selectedSupplierInvoice = supplierInvoices.find((invoice) => invoice.id === editSupplierInvoiceId);
   const vehicleOptions = vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.plateNumber }));
@@ -3548,49 +3547,21 @@ function RepairPage({
 
   useEffect(() => { void reloadSupplierMaster(); }, [reloadSupplierMaster]);
 
+  const selectedRepairId = selectedRepair?.id;
   useEffect(() => {
     let active = true;
-    if (!selectedRepair) {
-      setRepairReceipts([]);
-      return () => { active = false; };
+    setReceiptListError(undefined);
+    if (selectedRepairId) {
+      void getRepairReceiptList(selectedRepairId)
+        .then(items => { if (active) setReceiptList({ repairId: selectedRepairId, items }); })
+        .catch(error => {
+          if (active) setReceiptListError({ repairId: selectedRepairId, message: humanizeApiError(error, "Unable to load repair receipts.") });
+        });
+    } else {
+      setReceiptList(undefined);
     }
-    void getRepairReceipts(selectedRepair.id)
-      .then((receipts) => { if (active) setRepairReceipts(receipts); })
-      .catch(() => { if (active) setRepairReceipts([]); });
     return () => { active = false; };
-  }, [selectedRepair?.id, documentReloadKey]);
-
-  useEffect(() => {
-    let active = true;
-    if (!selectedRepair) {
-      setRepairDocuments([]);
-      setRepairDocumentsLoading(false);
-      setRepairDocumentsError("");
-      return () => {
-        active = false;
-      };
-    }
-
-    setRepairDocumentsLoading(true);
-    setRepairDocumentsError("");
-    void getVehicleDocumentsStrict(selectedRepair.vehicleId, "Unable to load repair documents")
-      .then((documents) => {
-        if (active) setRepairDocuments(documents.filter((document) => document.repairJobId === selectedRepair.id));
-      })
-      .catch((error) => {
-        if (active) {
-          setRepairDocuments([]);
-          setRepairDocumentsError(humanizeApiError(error, "Unable to load repair documents."));
-        }
-      })
-      .finally(() => {
-        if (active) setRepairDocumentsLoading(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [documentReloadKey, selectedRepair?.id, selectedRepair?.vehicleId]);
+  }, [selectedRepairId, documentReloadKey]);
 
   const selectSupplierInvoice = (invoiceId: string) => {
     setEditSupplierInvoiceId(invoiceId);
@@ -3653,7 +3624,11 @@ function RepairPage({
       action={<Button onClick={onCloseTarget}>Back to Repair List</Button>} />;
   }
   if (selectedRepair) {
-    const hasBatchReceipt = repairReceipts.some(({ receipt }) => Boolean(receipt.sourceRepairReceiptId));
+    const items = receiptList?.repairId === selectedRepair.id ? receiptList.items : undefined;
+    const receiptError = receiptListError?.repairId === selectedRepair.id ? receiptListError.message : undefined;
+    const hasBatchReceipt = items?.some(item => Boolean(item.sourceReceiptId));
+    const lockAllocationFields = !items || Boolean(receiptError) || hasBatchReceipt;
+    const refreshReceipts = () => setDocumentReloadKey(value => value + 1);
     return (
       <Space direction="vertical" size={16} className="fullWidth">
         <Button onClick={() => initialRepairId ? onCloseTarget() : setUploadRepairId("")}>Back to Repair List</Button>
@@ -3703,9 +3678,9 @@ function RepairPage({
               await onUpdateRepair(repair);
             }}
           >
-            <Form.Item name="vehicleId" label="Car Plate" rules={[{ required: true }]}><Select disabled={hasBatchReceipt} showSearch optionFilterProp="label" options={vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.plateNumber }))} /></Form.Item>
+            <Form.Item name="vehicleId" label="Car Plate" rules={[{ required: true }]}><Select disabled={lockAllocationFields} showSearch optionFilterProp="label" options={vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.plateNumber }))} /></Form.Item>
             <Form.Item name="whatToDo" label="Repair title / 整备标题" rules={[{ required: true }]}><Input placeholder="Example: Windscreen replacement" /></Form.Item>
-            <Form.Item name="cost" label="Cost / 费用 (RM)"><InputNumber disabled={hasBatchReceipt} className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
+            <Form.Item name="cost" label="Cost / 费用 (RM)"><InputNumber disabled={lockAllocationFields} className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
             <Form.Item name="assignedTo" label="Repair owner / 负责人"><Input placeholder="Staff or workshop name" /></Form.Item>
             <Form.Item name="startedOn" label="Started on / 开始日期"><DatePicker className="fullWidth" format="YYYY-MM-DD" /></Form.Item>
             <Form.Item name="expectedCompletionDate" label="Expected completion / 预计完成"><DatePicker className="fullWidth" format="YYYY-MM-DD" /></Form.Item>
@@ -3717,80 +3692,47 @@ function RepairPage({
             <Form.Item className="formActions"><Button type="primary" htmlType="submit">Update Repair</Button></Form.Item>
           </Form>
         </ProCard>
-        <ProCard title={<>Repair Documents / 整备文件<FieldHelp label="Repair receipt file guidance">Use a clear JPG, PNG, or WebP photo for OCR. PDFs remain available through the document upload workflow.</FieldHelp></>}>
-          <Space direction="vertical" size={12} className="fullWidth">
-            {repairDocumentsError && <DocumentLoadFailureNotice message="Repair documents could not be loaded" description={repairDocumentsError} onRetry={() => setDocumentReloadKey((value) => value + 1)} />}
-            {repairDocumentsLoading && <Typography.Text type="secondary">Loading repair documents…</Typography.Text>}
-            <DocumentUploadChecklist
-              title="Required repair document / 必需整备文件"
-              description="Attach the supplier invoice to this repair record before the refurbishment cost is finalised."
-              items={repairDocumentCategories.map((category) => {
-                const isPresent = repairDocuments.some((document) => document.category === category);
-                return {
-                  label: documentCategoryLabel(category),
-                  isPresent,
-                  action: hasBatchReceipt ? undefined : (
-                    <OcrUploadReview
-                      vehicleId={selectedRepair.vehicleId}
-                      resumeJobId={resumeOcrJobId}
-                      category={category}
-                      compact
-                      commitAfterApply
-                      uploadOwner={{ repairJobId: selectedRepair.id }}
-                      buttonLabel={isPresent ? "Upload another repair invoice" : "Upload repair invoice"}
-                      applyLabel="Review and use repair details"
-                      existingValues={{
-                        vehicleId: selectedRepair.vehicleId,
-                        amount: selectedRepair.cost
-                      }}
-                      fields={[
-                        { name: "vehicleId", label: "Car Plate", type: "select", options: vehicleOptions },
-                        { name: "supplierName", label: "Supplier" },
-                        { name: "invoiceNumber", label: "Invoice" },
-                        { name: "plateNumberOnInvoice", label: "Plate on Supplier Invoice" },
-                        { name: "amount", label: "Receipt total / 收据总额 (RM)", type: "number" },
-                      ]}
-                      onUploaded={() => setDocumentReloadKey((value) => value + 1)}
-                      onApply={async (values, job) => {
-                        const draft = repairReceiptDraftFromOcr(values, job);
-                        const items = draft.items;
-                        if (items.some((item) => !item.description)) {
-                          throw new Error("Add a repair item description before confirming this receipt.");
-                        }
-                        await onConfirmReceipt(selectedRepair.id, draft);
-                        setDocumentReloadKey((value) => value + 1);
-                        message.success(`${items.length} repair item${items.length === 1 ? "" : "s"} saved under this receipt.`);
-                      }}
-                    />
-                  )
-                };
-              })}
-            />
-            <ModuleDocumentList
-              vehicleId={selectedRepair.vehicleId}
-              categories={repairDocumentCategories}
-              repairJobId={selectedRepair.id}
-              reloadKey={documentReloadKey}
-              enablePreview
-            />
-            <Typography.Text strong>Confirmed receipt items / 已确认收据项目</Typography.Text>
-            <Table
-              size="small"
-              rowKey="id"
-              columns={[
-                { title: "Receipt / 收据", render: (_, row) => row.invoiceNumber || row.supplierName || "Receipt" },
-                { title: "Item / 项目", dataIndex: "description" },
-                { title: "Qty / 数量", dataIndex: "quantity", render: (value) => value || "-" },
-                { title: "Unit / 单位", dataIndex: "unit", render: (value) => value || "-" },
-                { title: "Unit price / 单价", dataIndex: "unitPrice", render: (value) => value === undefined || value === null ? "-" : formatMoney(Number(value)) },
-                { title: "Line amount / 项目金额", dataIndex: "amount", render: (value) => formatMoney(Number(value ?? 0)) }
-              ]}
-              dataSource={repairReceipts.flatMap(({ receipt, items }) => items.map((item) => ({ ...item, invoiceNumber: receipt.invoiceNumber, supplierName: receipt.supplierName })))}
-              pagination={tablePagination(8)}
-              scroll={{ x: 1040 }}
-              locale={{ emptyText: "No receipt items confirmed for this repair yet." }}
-            />
-          </Space>
+        <ProCard title="Repair receipts / 维修收据">
+          {receiptError && <DocumentLoadFailureNotice message="Repair receipts could not be loaded" description={receiptError} onRetry={refreshReceipts} />}
+          {!items && !receiptError && <Typography.Text type="secondary">Loading receipts… / 正在读取收据</Typography.Text>}
+          {items && <RepairReceiptList key={selectedRepair.id} repairId={selectedRepair.id} items={items}
+            onReviewOcr={hasBatchReceipt ? undefined : jobId => onReviewOcr(selectedRepair.id, jobId)}
+            uploadAction={!hasBatchReceipt && (
+              <OcrUploadReview
+                vehicleId={selectedRepair.vehicleId}
+                resumeJobId={resumeOcrJobId}
+                category="RepairInvoice"
+                compact
+                commitAfterApply
+                uploadOwner={{ repairJobId: selectedRepair.id }}
+                buttonLabel="Upload repair receipt / 上传维修收据"
+                applyLabel="Review and use repair details"
+                existingValues={{
+                  vehicleId: selectedRepair.vehicleId,
+                  amount: selectedRepair.cost
+                }}
+                fields={[
+                  { name: "vehicleId", label: "Car Plate", type: "select", options: vehicleOptions },
+                  { name: "supplierName", label: "Supplier" },
+                  { name: "invoiceNumber", label: "Invoice" },
+                  { name: "plateNumberOnInvoice", label: "Plate on Supplier Invoice" },
+                  { name: "amount", label: "Receipt total / 收据总额 (RM)", type: "number" },
+                ]}
+                onUploaded={refreshReceipts}
+                onAnalysisSettled={refreshReceipts}
+                onCompleted={refreshReceipts}
+                onApply={async (values, job) => {
+                  const draft = repairReceiptDraftFromOcr(values, job);
+                  const items = draft.items;
+                  if (items.some((item) => !item.description)) {
+                    throw new Error("Add a repair item description before confirming this receipt.");
+                  }
+                  await onConfirmReceipt(selectedRepair.id, draft);
+                  message.success(`${items.length} repair item${items.length === 1 ? "" : "s"} saved under this receipt.`);
+                }}
+              />
+            )}
+          />}
         </ProCard>
       </Space>
     );

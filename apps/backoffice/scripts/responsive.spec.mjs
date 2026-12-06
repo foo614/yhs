@@ -1,6 +1,6 @@
-import { test } from "playwright/test";
+import { test, expect } from "playwright/test";
 import path from "node:path";
-import { runResponsiveWidth, widths } from "./responsive-check.mjs";
+import { fixtureTemplate, routes, runResponsiveWidth, widths } from "./responsive-check.mjs";
 
 test.describe.configure({ mode: "parallel" });
 
@@ -19,3 +19,84 @@ for (const width of widths) {
     });
   });
 }
+
+
+test("repair receipt preserves split totals and keeps OCR open after the first upload", async ({ page, context }) => {
+  test.skip(!routes.includes("repairs"));
+  test.setTimeout(60_000);
+  const vehicle = { id: "qa-receipt-vehicle", plateNumber: "QA1234", year: 2020, make: "Honda", model: "City" };
+  const repair = { id: "qa-receipt-repair", vehicleId: vehicle.id, whatToDo: "Synthetic repair", cost: 80, checklistDone: false, approvalStatus: "Pending" };
+  const document = { id: "qa-document", vehicleId: vehicle.id, fileName: "qa.png", mimeType: "image/png" };
+  const job = { id: "qa-ocr", documentId: document.id, category: "RepairInvoice", status: "NeedsReview", progress: 100,
+    result: { fields: { invoiceNumber: "QA-001", amount: "80" }, lineItems: [], rawText: "", warnings: [], confidence: 0.9, fieldConfidence: {} },
+    warnings: [], createdAt: "2026-12-04T00:00:00Z", reviewDecision: "Pending" };
+  const receipts = [{ id: "source-1", sourceReceiptId: "source-1", supplierName: "QA Workshop", invoiceNumber: "QA-001",
+    invoiceDate: "2026-12-04", totalAmount: 190, createdAt: "2026-12-04T00:00:00Z", warnings: [], document,
+    allocations: [
+      { receiptId: "allocation-1", repairId: repair.id, vehicleId: vehicle.id, plateNumber: "QA1234", invoiceNumber: "QA-001(1)", amount: 80,
+        items: [{ id: "line-1", repairReceiptId: "allocation-1", description: "Brake pad", quantity: "2", unit: "pc", unitPrice: 40, amount: 80, sortOrder: 0 }] },
+      { receiptId: "allocation-2", repairId: "other-repair", vehicleId: "other", plateNumber: "QA5678", invoiceNumber: "QA-001(2)", amount: 110,
+        items: [{ id: "line-2", repairReceiptId: "allocation-2", description: "Tyres", amount: 110, sortOrder: 0 }] }
+    ], ocrJobs: [] }];
+  let list = receipts;
+  let uploadCount = 0;
+  await context.addInitScript(() => localStorage.setItem(
+    `ysheng:module-guide:v2:${encodeURIComponent("qa-boss:BossAdmin")}:${encodeURIComponent("/repairs")}`, "seen"));
+  await context.route("**/api/**", async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.pathname === "/api/auth/me") return route.fulfill({ json: { id: "qa-boss", name: "QA Boss", roles: ["BossAdmin"], isAuthenticated: true } });
+    if (url.pathname === "/api/vehicle-lookup") return route.fulfill({ json: [vehicle] });
+    if (url.pathname === "/api/repairs") return route.fulfill({ json: [repair] });
+    if (url.pathname === `/api/repairs/${repair.id}/receipt-list`) return route.fulfill({ json: list });
+    if (url.pathname === `/api/vehicles/${vehicle.id}/documents` && request.method() === "POST") {
+      uploadCount++;
+      list = [{ id: "document:qa-document", createdAt: job.createdAt, document, allocations: [], ocrJobs: [], warnings: [] }];
+      return route.fulfill({ status: 201, json: { ...document, category: "RepairInvoice" } });
+    }
+    if (url.pathname === `/api/documents/${document.id}/ocr-jobs` && request.method() === "POST") {
+      await new Promise(resolve => setTimeout(resolve, 300));
+      return route.fulfill({ status: 201, json: job });
+    }
+    if (url.pathname === `/api/ocr-jobs/${job.id}`) return route.fulfill({ json: job });
+    if (url.pathname === `/api/vehicles/${vehicle.id}/documents/${document.id}/content`) {
+      return route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XlX8AAAAASUVORK5CYII=", "base64") });
+    }
+    if (request.method() !== "GET") return route.fulfill({ status: 422, json: { message: "Unexpected synthetic mutation." } });
+    return route.fulfill({ json: fixtureTemplate[url.pathname] ?? [] });
+  });
+  await page.addLocatorHandler(page.locator(".ant-tour-close"), () => page.locator(".ant-tour-close").click());
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`/repairs?repairId=${repair.id}`);
+    const listView = page.locator(".repairReceiptList");
+    await expect(listView.getByText("QA-001", { exact: true })).toBeVisible();
+    await expect(listView.getByText("Confirmed / 已确认")).toBeVisible();
+    await expect(listView.getByText("RM 190.00")).toBeVisible();
+    await expect(listView.getByText("RM 80.00")).toBeVisible();
+    await listView.getByText("QA-001", { exact: true }).click();
+    for (const value of ["QA1234", "QA5678", "Brake pad", "Tyres"]) {
+      await expect(listView.getByText(value)).toBeVisible();
+    }
+    await expect(listView.getByText(/QA-001\(1\)/)).toBeVisible();
+    await expect(listView.getByText(/QA-001\(2\)/)).toBeVisible();
+    await expect(listView.getByText(/2 · pc · RM 40.00/)).toBeVisible();
+    await listView.getByRole("button", { name: "Preview" }).click();
+    const preview = page.getByRole("dialog", { name: /Document preview/ });
+    await expect(preview.getByRole("img", { name: "Preview of qa.png" })).toBeVisible();
+    await preview.getByRole("button", { name: /Close/ }).first().click();
+    const downloaded = page.waitForEvent("download");
+    await listView.getByRole("button", { name: "Download" }).click();
+    expect((await downloaded).suggestedFilename()).toBe("qa.png");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  }
+
+  list = [];
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto(`/repairs?repairId=${repair.id}`);
+  await expect(page.getByRole("button", { name: /Upload repair receipt/ })).toBeVisible();
+  await page.locator("input[type=file]").first().setInputFiles({ name: "qa.png", mimeType: "image/png", buffer: Buffer.from("synthetic") });
+  await expect(page.getByText("Check the details we found")).toBeVisible();
+  await expect(page.locator(".repairReceiptList").getByText("qa.png", { exact: true })).toBeVisible();
+  expect(uploadCount).toBe(1);
+});
