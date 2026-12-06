@@ -106,6 +106,99 @@ public sealed class BankInvoicePostgresTests
             .Single(row => row.GetProperty("paymentRecordId").GetGuid() == payment.Id).GetProperty("statusDate").GetString());
     }
 
+    [BankInvoicePostgresFact]
+    public async Task Sales_exports_keep_issued_lender_and_never_use_approval_reference_or_another_buyer()
+    {
+        var connection = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("WHATSAPP_TEST_POSTGRES")) { Pooling = false };
+        Assert.Contains(connection.Host, new[] { "127.0.0.1", "localhost" });
+        Assert.Equal("whatsapp_ci", connection.Database);
+        var database = "invoice_lender_test_" + Guid.NewGuid().ToString("N");
+        await using (var admin = new NpgsqlConnection(connection.ConnectionString))
+        {
+            await admin.OpenAsync();
+            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\"", admin);
+            await create.ExecuteNonQueryAsync();
+        }
+        connection.Database = database;
+        await using var factory = new BankInvoiceFactory(connection.ConnectionString);
+        using var boss = factory.CreateClient();
+        await LoginAsync(boss, "bank-copy-admin@example.test");
+
+        var buyer = new Customer { Name = "Synthetic export buyer", Phone = "0100004672" };
+        var otherBuyer = new Customer { Name = "Synthetic non-matching buyer", Phone = "0100004673" };
+        var financed = new Vehicle
+        {
+            PlateNumber = "QA4672", CustomerId = buyer.Id, SellingPrice = 20_000m, BossConfirmed = true,
+            SalesAgentName = "Test Assigned Agent", SalesAgentUserId = "test-agent-id"
+        };
+        var cash = financed with { Id = Guid.NewGuid(), PlateNumber = "QA4673", SalesAgentName = null, SalesAgentUserId = null };
+        var legacy = financed with { Id = Guid.NewGuid(), PlateNumber = "QA4674" };
+        var payment = new PaymentRecord
+        {
+            FinanceWorkflowVersion = 2, VehicleId = financed.Id, CustomerId = buyer.Id,
+            LoanBankReference = "APPROVAL-12345", SalesPrice = 20_000m, CalculatedNettPrice = 20_000m, NettPrice = 20_000m
+        };
+        var cashPayment = payment with { Id = Guid.NewGuid(), VehicleId = cash.Id };
+        var legacyPayment = payment with { Id = Guid.NewGuid(), VehicleId = legacy.Id };
+        var loan = new LoanApplication { VehicleId = financed.Id, CustomerId = buyer.Id, Status = LoanStatus.Approved };
+        var otherLoan = loan with { Id = Guid.NewGuid(), VehicleId = cash.Id, CustomerId = otherBuyer.Id };
+        var linkedLoan = loan with { Id = Guid.NewGuid(), VehicleId = legacy.Id };
+        var selected = new LoanBankOption
+        {
+            LoanApplicationId = loan.Id, Status = LoanBankOptionStatus.Approved, IsSelected = true,
+            BankName = "Synthetic Selected Bank", LoanAmount = 18_000m
+        };
+        var now = DateTime.UtcNow;
+        var legacyInvoice = new FinanceInvoice
+        {
+            PaymentRecordId = legacyPayment.Id, VehicleId = legacy.Id, CustomerId = buyer.Id,
+            InvoiceNumber = "SI-LEGACY-LENDER", VehiclePlateNumber = legacy.PlateNumber,
+            InvoiceDate = AutoCountDateRules.SingaporeAccountingDate(now), CreatedAt = now,
+            SalesPrice = 20_000m, Amount = 20_000m, LoanBankReference = "LEGACY-REFERENCE"
+        };
+        var issuedBankInvoice = new BankInvoice
+        {
+            PaymentRecordId = legacyPayment.Id, VehicleId = legacy.Id, CustomerId = buyer.Id, LoanId = linkedLoan.Id,
+            BankName = "Synthetic Linked Bank", LoanAmount = 17_000m, IssuedAt = now.AddHours(-1)
+        };
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.AddRange(buyer, otherBuyer, financed, cash, legacy, payment, cashPayment, legacyPayment,
+            loan, otherLoan, linkedLoan, selected, legacyInvoice, issuedBankInvoice,
+            selected with { Id = Guid.NewGuid(), LoanApplicationId = otherLoan.Id, BankName = "Wrong Buyer Bank" });
+        await db.SaveChangesAsync();
+
+        foreach (var receivable in new[] { payment, cashPayment })
+        {
+            using var issue = await boss.PostAsync($"/api/payments/{receivable.Id}/invoice", null);
+            Assert.Equal(HttpStatusCode.OK, issue.StatusCode);
+        }
+        var saved = await db.FinanceInvoices.AsNoTracking()
+            .Where(invoice => invoice.PaymentRecordId == payment.Id || invoice.PaymentRecordId == cashPayment.Id)
+            .ToDictionaryAsync(invoice => invoice.PaymentRecordId);
+        Assert.Equal("Synthetic Selected Bank", saved[payment.Id].LoanBankName);
+        Assert.Equal("Test Assigned Agent", saved[payment.Id].SalesAgentName);
+        Assert.Equal("test-agent-id", saved[payment.Id].SalesAgentUserId);
+        Assert.Contains("Sales agent: Test Assigned Agent", System.Text.Encoding.ASCII.GetString(saved[payment.Id].Content));
+        Assert.Null(saved[cashPayment.Id].LoanBankName);
+
+        db.Entry(selected).CurrentValues.SetValues(selected with { BankName = "Amended Later Bank" });
+        db.Entry(financed).CurrentValues.SetValues(financed with { SalesAgentName = "Reassigned later" });
+        await db.SaveChangesAsync();
+
+        using var exported = new System.IO.Compression.ZipArchive(
+            new MemoryStream(await boss.GetByteArrayAsync("/api/payments/export-autocount")),
+            System.IO.Compression.ZipArchiveMode.Read);
+        var headers = AutoCountExportTests.Rows(exported, "SalesInvoices")
+            .Where(row => row["CarPlate"] is "QA4672" or "QA4673" or "QA4674")
+            .ToDictionary(row => row["CarPlate"]);
+        Assert.Equal("Synthetic Selected Bank", headers["QA4672"]["LoanBankName"]);
+        Assert.Equal("Test Assigned Agent", headers["QA4672"]["SalesAgent"]);
+        Assert.Equal("", headers["QA4673"]["SalesAgent"]);
+        Assert.Equal("", headers["QA4673"]["LoanBankName"]);
+        Assert.Equal("Synthetic Linked Bank", headers["QA4674"]["LoanBankName"]);
+        Assert.Equal("APPROVAL-12345", headers["QA4672"]["LoanBankReference"]);
+    }
     private static CollectionTransaction Collection(Guid paymentId, DateOnly date, decimal amount) => new()
     {
         PaymentRecordId = paymentId, Method = CollectionMethod.BankDisbursement,

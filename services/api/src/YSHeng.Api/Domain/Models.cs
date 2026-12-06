@@ -729,6 +729,7 @@ public sealed record FinanceInvoice
     public string? SalesAgentUserId { get; init; }
     public string? SalesAgentName { get; init; }
     public string? LoanBankReference { get; init; }
+    public string? LoanBankName { get; init; }
     public string VehiclePlateNumber { get; init; } = "";
     public string VehicleDescription { get; init; } = "";
     public string InvoiceNumber { get; init; } = "";

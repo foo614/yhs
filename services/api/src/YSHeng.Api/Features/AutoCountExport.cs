@@ -36,7 +36,7 @@ public sealed record AutoCountExportInput(
 public static partial class AutoCountExcel
 {
     private const string RemarkHeader = "Remark";
-    private const string MappingVersion = "native-paste-2026-12-06";
+    private const string MappingVersion = "native-paste-2026-12-06.2";
 
     public static byte[] Export(AutoCountExportInput input)
     {
@@ -187,8 +187,8 @@ public static partial class AutoCountExcel
                 .ToDictionary(cell => cell.header, cell => cell.value)).ToList();
         var guide = new List<IReadOnlyList<string>>
         {
-            new[] { "Sheet", "DocumentType", "InvoiceNumber", "CarPlate", "Amount", "LineTotal", "Difference", "ReviewStatus", "CopyRange", "BeforePaste", "SourceId", "SupplierInvoiceNumber", "SupplierDONumber" },
-            new[] { "", "Instructions", "", "", "", "", "", "", "", "先在 Excel 填好客户账套的 code。打开对应 Purchase Invoice / Sales > Invoice 的空白 New draft；只 copy 指定工作表的 CopyRange，Edit > Paste Whole Document，只 paste 一次。重试就 Cancel、不保存，再开 New；重复 paste 会追加明细。Auto Price Rule 提示选 No，保留 Excel 金额。采购另外 copy 本表 SupplierInvoiceNumber / SupplierDONumber 单格到画面同名栏位。核对后由财务决定 Save。先 check 是否已经录入。Payments / Collections 用另外的流程。", "", "", "" }
+            new[] { "Sheet", "DocumentType", "InvoiceNumber", "CarPlate", "Amount", "LineTotal", "Difference", "ReviewStatus", "CopyRange", "BeforePaste", "SourceId", "SupplierInvoiceNumber", "SupplierDONumber", "VehicleClassification", "SalesClassificationRange" },
+            new[] { "", "Instructions", "", "", "", "", "", "", "", "先在 Excel 填好客户账套的 code。打开对应 Purchase Invoice / Sales > Invoice 的空白 New draft；只 copy 指定工作表的 CopyRange，Edit > Paste Whole Document，只 paste 一次。重试就 Cancel、不保存，再开 New；重复 paste 会追加明细。Auto Price Rule 提示选 No，保留 Excel 金额。采购另外 copy 本表 SupplierInvoiceNumber / SupplierDONumber 单格到画面同名栏位。核对后由财务决定 Save。先 check 是否已经录入。Payments / Collections 用另外的流程。", "", "", "", "", "" }
         };
         var documents = new List<Sheet>();
         foreach (var sales in new[] { false, true })
@@ -215,20 +215,31 @@ public static partial class AutoCountExcel
                 var repair = !sales && header["SourceType"] == "SupplierInvoice";
                 var name = problems.Count == 0 ? $"{(sales ? "SI" : repair ? "RI" : "PI")}_{++sequence:D4}" : "";
                 Sheet? document = null;
+                var vehicleClassification = "";
+                var salesClassificationRange = "";
                 if (problems.Count == 0)
                 {
-                    if (repair) header["DocumentDescription"] = header["CarPlate"];
+                    header["DocumentDescription"] = header["CarPlate"];
+                    if (!repair) header["CreditTerm"] = "C.O.D.";
                     document = ClipboardDocument(name, sales, header, invoiceLines);
                     documents.Add(document);
+                    if (sales)
+                    {
+                        vehicleClassification = invoiceLines[0]["ClassificationCode"];
+                        var firstClassificationRow = lines.IndexOf(invoiceLines[0]) + 2;
+                        salesClassificationRange = $"SalesLines!K{firstClassificationRow}:K{firstClassificationRow + invoiceLines.Count - 1}";
+                    }
                 }
                 var review = sales ? "填 DebtorCode（客户编号）" : "核对 CreditorCode（供应商编号）；空白就填客户账套的 code";
                 review += "、Location、ItemCode、UOM、AccNo（这笔钱记进哪个 account）和 TaxCode。DocNo 用 <<New>>，原 invoice no 留在 Remark1 / Remark2，车牌保留在 Remark3。";
-                if (repair) review += "维修单的车牌会带入 AutoCount 的 Car Plate No.。";
+                review += "车牌会带入 AutoCount 的 Car Plate No.。";
+                if (!repair) review += "核对付款条件 C.O.D.。";
+                if (sales) review += "核对贷款银行及 AutoCount 的 SalesAgent 编号。整张 paste 后，将本表 VehicleClassification 填到车价明细的 Classification 栏。保险、路税及其他明细请按 SalesClassificationRange 核对或填写。";
                 if (!sales) review += "整张 paste 后，请从 PasteGuide 的 SupplierInvoiceNumber / SupplierDONumber 各复制单格并贴到 AutoCount 对应栏位，空白就核对原单。";
                 review += "Paste 后再 check 金额和 AccNo；更换 customer / supplier 可能重设价格和 account。不要重复录入。";
                 guide.Add(new[] { name, sales ? "Sales > Invoice" : "Purchase Invoice", header["InvoiceNumber"], header["CarPlate"], header["Amount"], header["LineTotal"], header["Difference"],
                     problems.Count == 0 ? "ReviewRequired" : "BlockedForPaste", document is null ? "" : $"A1:{ColumnName(document.Rows[document.HeaderRow].Count)}{document.Rows.Count}",
-                    problems.Count == 0 ? review : string.Join(" ", problems), header["SourceId"], sales ? "" : header["SupplierInvoiceNumber"], sales ? "" : header["SupplierDONumber"] });
+                    problems.Count == 0 ? review : string.Join(" ", problems), header["SourceId"], sales ? "" : header["SupplierInvoiceNumber"], sales ? "" : header["SupplierDONumber"], vehicleClassification, salesClassificationRange });
             }
         }
         return [new("PasteGuide", guide), ..documents];
@@ -247,6 +258,7 @@ public static partial class AutoCountExcel
             ["DocNo"] = "<<New>>",
             ["Date"] = DateOnly.ParseExact(invoice["InvoiceDate"], "yyyy-MM-dd", CultureInfo.InvariantCulture).ToString("dd/MM/yyyy", CultureInfo.InvariantCulture),
             ["DisplayTerm"] = invoice["CreditTerm"],
+            ["ShipInfo"] = invoice.GetValueOrDefault(sales ? "LoanBankName" : "VehicleDescription", ""),
             ["CurrencyCode"] = "MYR", ["CurrencyRate"] = "1.0", ["ToTaxCurrencyRate"] = "1.0",
             ["Description"] = invoice.GetValueOrDefault("DocumentDescription", sales ? "INVOICE" : "PURCHASE INVOICE"),
             ["Remark1"] = invoice["InvoiceNumber"][..Math.Min(40, invoice["InvoiceNumber"].Length)],
@@ -370,12 +382,12 @@ public static partial class AutoCountExcel
             foreach (var line in PurchaseLines(invoice))
             {
                 rows.Add(new[] {
-                    line.Id.ToString(), "PurchaseInvoice", invoice.CurrentRevision?.VehiclePlateNumber ?? PlateFor(vehicles, invoice.VehicleId), invoice.InvoiceNumber,
+                    line.Id.ToString(), "PurchaseInvoice", PurchasePlate(invoice, vehicles), invoice.InvoiceNumber,
                     supplier?.CompanyName ?? "", Date(invoice.InvoiceDate), Date(invoice.PurchaseDate), invoice.PaymentReference ?? "", line.SupplierInvoiceNumber ?? invoice.SupplierInvoiceNumber ?? "", Date(line.SupplierInvoiceDate ?? invoice.SupplierInvoiceDate), line.DiscountVoucherReference ?? invoice.DiscountVoucherReference ?? "", line.LineType.ToString(), line.Description,
                     PurchaseAccountCode(line.LineType), "UNIT", Money(line.Amount), line.CapitaliseIntoVehicleCost ? "Yes" : "No", invoice.AccountingStatus.ToString(), "",
                     PurchaseRemark(invoice), invoice.SourceType.ToString(), ownerSource ? invoice.CurrentRevision?.SellerName ?? "" : "", ownerSource ? invoice.CurrentRevisionNumber.ToString(CultureInfo.InvariantCulture) : "",
                     invoice.Id.ToString(), supplier?.Id.ToString() ?? "", ownerSource ? invoice.OwnerId?.ToString() ?? "" : "", supplier?.AutoCountCreditorCode ?? "",
-                    PurchaseItemCode(line.LineType, invoice.CurrentRevision?.VehiclePlateNumber ?? PlateFor(vehicles, invoice.VehicleId)), "1", Money(line.Amount + line.DiscountAmount), Money(line.DiscountAmount), (++lineNumber).ToString(CultureInfo.InvariantCulture), "", "", ""
+                    PurchaseItemCode(line.LineType, PurchasePlate(invoice, vehicles)), "1", Money(line.Amount + line.DiscountAmount), Money(line.DiscountAmount), (++lineNumber).ToString(CultureInfo.InvariantCulture), "", "", ""
                 });
             }
         }
@@ -452,14 +464,19 @@ public static partial class AutoCountExcel
         var suppliers = (input.Suppliers ?? []).ToDictionary(supplier => supplier.Id);
         var rows = new List<IReadOnlyList<string>>
         {
-            new[] { "SourceId", "SourceType", "InvoiceNumber", "InvoiceDate", "SupplierInvoiceNumber", "SupplierInvoiceDate", "DiscountVoucherReference", "SupplierDONumber", "CarPlate", "SBI", "SellerType", "SupplierId", "OwnerId", "CreditorCode", "CreditorName", "Address", "Phone", "TinNumber", "IdentityNumber", "Amount", "LineTotal", "Difference", "AccountingStatus", "ReviewStatus", RemarkHeader, "CreditTerm", "TaxDate", "AutoCountInvoiceNumber", "AutoCountKeyed", "CurrentRevision", "CurrentSupplierName", "CurrentSupplierAddress", "CurrentSupplierPhone", "CurrentSupplierTinNumber", "CurrentSupplierRegistrationNumber", "SourceReceiptNumber" }
+            new[] { "SourceId", "SourceType", "InvoiceNumber", "InvoiceDate", "SupplierInvoiceNumber", "SupplierInvoiceDate", "DiscountVoucherReference", "SupplierDONumber", "CarPlate", "SBI", "SellerType", "SupplierId", "OwnerId", "CreditorCode", "CreditorName", "Address", "Phone", "TinNumber", "IdentityNumber", "Amount", "LineTotal", "Difference", "AccountingStatus", "ReviewStatus", RemarkHeader, "CreditTerm", "TaxDate", "AutoCountInvoiceNumber", "AutoCountKeyed", "CurrentRevision", "CurrentSupplierName", "CurrentSupplierAddress", "CurrentSupplierPhone", "CurrentSupplierTinNumber", "CurrentSupplierRegistrationNumber", "SourceReceiptNumber", "VehicleDescription" }
         };
         foreach (var invoice in input.PurchaseInvoices)
         {
             var ownerSource = invoice.SourceType == PurchaseInvoiceSourceType.OwnerAcquisition;
             var supplier = !ownerSource && invoice.SupplierId.HasValue ? suppliers.GetValueOrDefault(invoice.SupplierId.Value) : null;
             var snapshot = ownerSource ? invoice.CurrentRevision : null;
-            var plate = snapshot?.VehiclePlateNumber ?? PlateFor(vehicles, invoice.VehicleId);
+            var plate = PurchasePlate(invoice, vehicles);
+            var vehicleDescription = !string.IsNullOrWhiteSpace(snapshot?.VehicleDescription)
+                ? snapshot.VehicleDescription
+                : vehicles.TryGetValue(invoice.VehicleId, out var vehicle) && (!string.IsNullOrWhiteSpace(vehicle.Make) || !string.IsNullOrWhiteSpace(vehicle.Model))
+                    ? OwnerPurchaseInvoiceRules.VehicleDescription(vehicle)
+                    : "";
             var sellerType = ownerSource ? snapshot?.SellerType ?? PurchaseInvoiceSellerType.Private : PurchaseInvoiceSellerType.Company;
             var sellerName = ownerSource ? snapshot?.SellerName ?? "" : supplier?.CompanyName ?? "";
             var sellerIdentity = ownerSource ? snapshot?.SellerIcNumber : supplier?.RegistrationNumber;
@@ -475,7 +492,7 @@ public static partial class AutoCountExcel
                 plate, sbi, sellerType.ToString(), supplier?.Id.ToString() ?? "", ownerSource ? invoice.OwnerId?.ToString() ?? "" : "",
                 supplier?.AutoCountCreditorCode ?? "", sellerName, ownerSource ? snapshot?.SellerAddress ?? "" : supplier?.Address ?? "", ownerSource ? snapshot?.SellerPhone ?? "" : supplier?.Phone ?? "", ownerSource ? snapshot?.SellerTinNumber ?? "" : supplier?.TinNumber ?? "", sellerIdentity ?? "",
                 Money(invoice.Amount), Money(lineTotal), Money(invoice.Amount - lineTotal), invoice.AccountingStatus.ToString(), lineTotal == invoice.Amount ? "ReviewRequired" : "TotalsMismatch", remark, "", "", invoice.AutoCountInvoiceNumber ?? "", invoice.AutoCountKeyed ? "Yes" : "No", ownerSource ? invoice.CurrentRevisionNumber.ToString(CultureInfo.InvariantCulture) : "",
-                supplier?.CompanyName ?? "", supplier?.Address ?? "", supplier?.Phone ?? "", supplier?.TinNumber ?? "", supplier?.RegistrationNumber ?? "", ""
+                supplier?.CompanyName ?? "", supplier?.Address ?? "", supplier?.Phone ?? "", supplier?.TinNumber ?? "", supplier?.RegistrationNumber ?? "", "", vehicleDescription
             });
         }
         foreach (var invoice in input.SupplierInvoices)
@@ -489,7 +506,7 @@ public static partial class AutoCountExcel
                 invoice.Id.ToString(), "SupplierInvoice", invoice.InvoiceNumber, Date(invoice.InvoiceDate), invoice.InvoiceNumber, Date(invoice.InvoiceDate), "", "", PlateFor(vehicles, invoice.VehicleId),
                 string.Join(" | ", ["SBI", PlateFor(vehicles, invoice.VehicleId), invoice.SupplierName, supplier?.RegistrationNumber ?? ""]), PurchaseInvoiceSellerType.Company.ToString(), invoice.SupplierId?.ToString() ?? "", "", supplier?.AutoCountCreditorCode ?? "", invoice.SupplierName, "", "", "", "",
                 Money(invoice.Amount), Money(lineTotal), Money(invoice.Amount - lineTotal), "ReviewRequired", lineTotal == invoice.Amount ? "ReviewRequired" : "TotalsMismatch", remark, "", "", "", "No", "",
-                supplier?.CompanyName ?? "", supplier?.Address ?? "", supplier?.Phone ?? "", supplier?.TinNumber ?? "", supplier?.RegistrationNumber ?? "", invoice.OriginalInvoiceNumber ?? ""
+                supplier?.CompanyName ?? "", supplier?.Address ?? "", supplier?.Phone ?? "", supplier?.TinNumber ?? "", supplier?.RegistrationNumber ?? "", invoice.OriginalInvoiceNumber ?? "", ""
             });
         }
         return rows;
@@ -650,7 +667,7 @@ public static partial class AutoCountExcel
     {
         var rows = new List<IReadOnlyList<string>>
         {
-            new[] { "SourceId", "InvoiceNumber", "InvoiceDate", "CustomerId", "CustomerName", "CarPlate", "Amount", "SalesPrice", "InterestAdditionalCharges", "NcdAmount", "WindscreenCharges", "CreatedBy", RemarkHeader, "CustomerPhone", "CustomerAddress", "CustomerTinNumber", "SalesAgent", "LoanBankReference", "VehicleDescription", "DebtorCode", "CreditTerm", "TaxDate", "AutoCountDocNumber", "InsurancePaidOnBehalfAmount", "RoadTaxPaidOnBehalfAmount", "AdvancePaidOnBehalfAmount", "LineTotal", "Difference", "ReviewStatus" }
+            new[] { "SourceId", "InvoiceNumber", "InvoiceDate", "CustomerId", "CustomerName", "CarPlate", "Amount", "SalesPrice", "InterestAdditionalCharges", "NcdAmount", "WindscreenCharges", "CreatedBy", RemarkHeader, "CustomerPhone", "CustomerAddress", "CustomerTinNumber", "SalesAgent", "LoanBankReference", "VehicleDescription", "DebtorCode", "CreditTerm", "TaxDate", "AutoCountDocNumber", "InsurancePaidOnBehalfAmount", "RoadTaxPaidOnBehalfAmount", "AdvancePaidOnBehalfAmount", "LineTotal", "Difference", "ReviewStatus", "LoanBankName" }
         };
         rows.AddRange((input.FinanceInvoices ?? []).OrderBy(invoice => invoice.InvoiceDate).Select(invoice => new[] {
             invoice.Id.ToString(), invoice.InvoiceNumber, Date(invoice.InvoiceDate), invoice.CustomerId.ToString(), invoice.CustomerName,
@@ -658,7 +675,7 @@ public static partial class AutoCountExcel
             Money(invoice.Amount), Money(invoice.SalesPrice), Money(invoice.InterestAdditionalCharges), Money(invoice.NcdAmount), Money(invoice.WindscreenCharges), invoice.CreatedBy,
             SalesLineTotal(invoice) != invoice.Amount ? "Invoice total differs from exported lines; review the agreed price variance or source amounts; do not post until resolved." : "YS Heng-issued snapshot. Confirm debtor, credit term, tax date, AutoCount document number and TaxCode before posting.",
             invoice.CustomerPhone ?? "", invoice.CustomerAddress ?? "", invoice.CustomerTinNumber ?? "", invoice.SalesAgentName ?? "", invoice.LoanBankReference ?? "", invoice.VehicleDescription, "", "", "", "",
-            Money(invoice.InsurancePaidOnBehalfAmount), Money(invoice.RoadTaxPaidOnBehalfAmount), Money(invoice.AdvancePaidOnBehalfAmount), Money(SalesLineTotal(invoice)), Money(invoice.Amount - SalesLineTotal(invoice)), SalesLineTotal(invoice) == invoice.Amount ? "ReviewRequired" : "TotalsMismatch"
+            Money(invoice.InsurancePaidOnBehalfAmount), Money(invoice.RoadTaxPaidOnBehalfAmount), Money(invoice.AdvancePaidOnBehalfAmount), Money(SalesLineTotal(invoice)), Money(invoice.Amount - SalesLineTotal(invoice)), SalesLineTotal(invoice) == invoice.Amount ? "ReviewRequired" : "TotalsMismatch", invoice.LoanBankName ?? ""
         }));
         return rows;
     }
@@ -759,6 +776,11 @@ public static partial class AutoCountExcel
     }
 
     private static string VehicleDate(IReadOnlyDictionary<Guid, Vehicle> vehicles, Guid vehicleId) => vehicles.TryGetValue(vehicleId, out var vehicle) ? Date(vehicle.IntakeDate) : "";
+    private static string PurchasePlate(PurchaseInvoice invoice, IReadOnlyDictionary<Guid, Vehicle> vehicles) =>
+        string.IsNullOrWhiteSpace(invoice.CurrentRevision?.VehiclePlateNumber)
+            ? PlateFor(vehicles, invoice.VehicleId)
+            : invoice.CurrentRevision.VehiclePlateNumber;
+
     private static string PlateFor(IReadOnlyDictionary<Guid, Vehicle> vehicles, Guid vehicleId) => vehicles.TryGetValue(vehicleId, out var vehicle) ? vehicle.PlateNumber : "";
     private static DateOnly? EffectiveDate(DateOnly? ownDate, IReadOnlyDictionary<Guid, Vehicle> vehicles, Guid vehicleId) => ownDate ?? (vehicles.TryGetValue(vehicleId, out var vehicle) ? vehicle.IntakeDate : null);
     private static string EffectiveDateText(DateOnly? ownDate, IReadOnlyDictionary<Guid, Vehicle> vehicles, Guid vehicleId) => Date(EffectiveDate(ownDate, vehicles, vehicleId));
