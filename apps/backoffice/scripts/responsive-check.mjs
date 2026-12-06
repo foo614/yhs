@@ -915,14 +915,19 @@ async function verifyRepairReceiptBatch() {
   ];
   await page.reload({ waitUntil: "domcontentloaded" });
   const mutations = [];
+  const ocrUploads = [];
   await page.route("**/api/repairs/receipt-batch/ocr", route => {
     const upload = route.request().postData() ?? "";
+    const name = upload.includes("first.pdf") ? "first.pdf" : upload.includes("second.jpg") ? "second.jpg" : "replacement.jpg";
+    ocrUploads.push(name);
     const fields = upload.includes("first.pdf")
       ? { invoiceNumber: "R-100", invoiceDate: "2026-11-01", plateNumberOnInvoice: "TEST1234", amount: "100.05" }
       : { receiptNumber: "R-200", invoiceDate: "2026-11-02", amount: "25.45", ...(upload.includes("second.jpg")
         ? { supplierName: "Unlisted Workshop" }
         : { supplierName: "Synthetic Batch Workshop", supplierTinNumber: "TEST-ID-02" }) };
-    return route.fulfill({ json: { fields, lineItems: [] } });
+    const ocrPreviewToken = name === "first.pdf" ? "first-token" : name === "second.jpg" ? "old-second-token" : undefined;
+    const warnings = name === "replacement.jpg" ? ["OCR history could not be retained for this file."] : [];
+    return route.fulfill({ json: { fields, lineItems: [], ocrPreviewToken, warnings } });
   });
   await page.route("**/api/repairs/receipt-batch/availability?*", route => route.fulfill({
     json: { available: new URL(route.request().url()).searchParams.get("invoiceNumber") !== "R-100" }
@@ -988,6 +993,7 @@ async function verifyRepairReceiptBatch() {
   await expect(second.getByText(/Confirm the supplier mismatch/)).toBeVisible();
   await second.getByRole("checkbox", { name: /Use Synthetic Batch Workshop/ }).check();
   await second.locator('input[type="file"]').setInputFiles({ name: "replacement.jpg", mimeType: "image/jpeg", buffer: Buffer.from("synthetic replacement photograph") });
+  await expect(second.getByText("OCR history could not be retained for this file.")).toBeVisible();
   await expect(second.getByText(/Scanned supplier.*Synthetic Batch Workshop.*TEST-ID-02/)).toBeVisible();
   const acknowledge = second.getByRole("checkbox", { name: /Use Synthetic Batch Workshop/ });
   await expect(acknowledge).not.toBeChecked();
@@ -1007,6 +1013,8 @@ async function verifyRepairReceiptBatch() {
   await expect(dialog).toBeHidden();
   expect(mutations).toHaveLength(1);
   expect(mutations[0].files).toEqual(["first.pdf", "replacement.jpg"]);
+  expect(ocrUploads).toEqual(["first.pdf", "second.jpg", "replacement.jpg"]);
+  expect(mutations[0].batch.receipts.map(receipt => receipt.ocrPreviewToken)).toEqual(["first-token", undefined]);
   expect(mutations[0].batch.supplierId).toBe("batch-supplier");
   expect(mutations[0].batch.receipts.map(receipt => receipt.dueDate)).toEqual(["2026-11-15", undefined]);
   expect(mutations[0].batch.receipts.map(receipt => [receipt.invoiceNumber, receipt.invoiceDate, receipt.totalAmount, receipt.allocations.map(({ vehicleId, amount }) => [vehicleId, amount])])).toEqual([

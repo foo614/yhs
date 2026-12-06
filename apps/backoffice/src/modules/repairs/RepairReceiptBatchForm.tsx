@@ -31,6 +31,7 @@ type ReceiptDraft = {
   includeItems: boolean;
   scan?: number;
   scanNotice?: string;
+  ocrPreviewToken?: string;
   fileError?: string;
   scannedSupplier?: SupplierOcrMatchInput;
   confirmedSupplierId?: string;
@@ -231,7 +232,11 @@ export function RepairReceiptBatchForm({
         items,
         includeItems,
         scannedSupplier: Object.values(scannedSupplier).some(Boolean) ? scannedSupplier : undefined,
-        scanNotice: hasFields ? undefined : "No details were read. Enter them below. / 扫描未读取资料，请手动填写。",
+        ocrPreviewToken: result.ocrPreviewToken,
+        scanNotice: [
+          !hasFields ? "No details were read. Enter them below. / 扫描未读取资料，请手动填写。" : undefined,
+          ...(result.warnings ?? [])
+        ].filter(Boolean).join(" ") || undefined,
         scan: undefined
       }));
     } catch (error) {
@@ -276,6 +281,7 @@ export function RepairReceiptBatchForm({
           invoiceNumber: receipt.invoiceNumber.trim(),
           invoiceDate: receipt.invoiceDate,
           dueDate: receipt.dueDate,
+          ocrPreviewToken: receipt.ocrPreviewToken,
           totalAmount: repairReceiptCents(receipt.totalAmount) / 100,
           allocations: receipt.allocations.map((allocation) => {
             const items = receipt.includeItems

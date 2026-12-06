@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using YSHeng.Api.Data;
 using YSHeng.Api.Domain;
@@ -9,7 +10,7 @@ namespace YSHeng.Api.Features;
 
 public sealed record CreateRepairReceiptBatchRequest(Guid SupplierId, IReadOnlyList<RepairReceiptBatchEntry> Receipts);
 public sealed record RepairReceiptBatchEntry(string? InvoiceNumber, DateOnly? InvoiceDate, decimal TotalAmount,
-    IReadOnlyList<RepairReceiptAllocation> Allocations, DateOnly? DueDate = null);
+    IReadOnlyList<RepairReceiptAllocation> Allocations, DateOnly? DueDate = null, string? OcrPreviewToken = null);
 public sealed record RepairReceiptAllocation(Guid VehicleId, decimal Amount, string? RepairPart = null,
     string? WhatToDo = null, string? PlateNumberOnInvoice = null, IReadOnlyList<ConfirmRepairReceiptItemRequest>? Items = null);
 public sealed record SavedSourceRepairReceipt(SourceRepairReceipt Source, IReadOnlyList<CreateRepairWithReceiptResponse> Allocations);
@@ -21,8 +22,10 @@ internal static class RepairReceiptBatch
     private const int MaximumInvoiceNumberLength = 160;
     private const long MaximumBatchFileBytes = 25L * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private const int MaximumPreviewTokenLength = 64_000;
+    private sealed record OcrPreview(string ActorId, string Checksum, DateTime CapturedAt, OcrExtractionResult Result);
 
-    public static async Task<IResult> CreateAsync(AppDbContext db, HttpContext context, CancellationToken ct)
+    public static async Task<IResult> CreateAsync(AppDbContext db, HttpContext context, IDataProtectionProvider protection, CancellationToken ct)
     {
         if (!context.Request.HasFormContentType)
             return Results.BadRequest(new ApiError("Upload the receipt batch as a multipart form."));
@@ -64,6 +67,23 @@ internal static class RepairReceiptBatch
             var (document, error) = await ReadOriginalAsync(file, context, ct);
             if (document is null) return Results.BadRequest(new ApiError(error!));
             originals.Add(document);
+        }
+
+        var previews = new List<OcrPreview?>(originals.Count);
+        var protector = protection.CreateProtector("YSHeng.RepairReceipt.OcrPreview.v1");
+        var actor = StaffIdentity.CurrentUserId(context);
+        for (var index = 0; index < originals.Count; index++)
+        {
+            var token = request.Receipts[index].OcrPreviewToken;
+            if (string.IsNullOrEmpty(token)) { previews.Add(null); continue; }
+            if (token.Length > MaximumPreviewTokenLength) return Results.BadRequest(new ApiError("The OCR preview is invalid. Scan the receipt again or continue manually."));
+            OcrPreview? preview;
+            try { preview = JsonSerializer.Deserialize<OcrPreview>(protector.Unprotect(token)); }
+            catch (Exception exception) when (exception is CryptographicException or FormatException or JsonException)
+            { return Results.BadRequest(new ApiError("The OCR preview is invalid. Scan the receipt again or continue manually.")); }
+            if (preview is null || preview.Result is null || preview.ActorId != actor || preview.Checksum != originals[index].Checksum || preview.Result.DocumentCategory != FileCategory.RepairInvoice)
+                return Results.BadRequest(new ApiError("The OCR preview does not match this receipt or staff member. Scan again or continue manually."));
+            previews.Add(preview);
         }
 
         var vehicleIds = request.Receipts.SelectMany(receipt => receipt.Allocations).Select(allocation => allocation.VehicleId).Distinct().ToArray();
@@ -190,6 +210,26 @@ internal static class RepairReceiptBatch
             }
 
             db.SourceRepairReceipts.Add(source);
+            if (previews[index] is { } preview)
+            {
+                var reviewed = new OcrReviewedResult(new Dictionary<string, string?>
+                {
+                    ["supplierName"] = supplier.CompanyName, ["invoiceNumber"] = invoiceNumber,
+                    ["invoiceDate"] = input.InvoiceDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    ["totalAmount"] = input.TotalAmount.ToString(CultureInfo.InvariantCulture),
+                    ["plates"] = string.Join(", ", input.Allocations.Select(allocation => vehicles.Single(vehicle => vehicle.Id == allocation.VehicleId).PlateNumber))
+                });
+                var job = new OcrJob
+                {
+                    DocumentId = original.Id, Category = FileCategory.RepairInvoice, Status = OcrJobStatus.Reviewed,
+                    Progress = 100, ResultJson = JsonSerializer.Serialize(preview.Result), Warnings = preview.Result.Warnings.ToArray(),
+                    CreatedAt = preview.CapturedAt, CompletedAt = preview.CapturedAt, ReviewDecision = OcrReviewDecision.Reviewed,
+                    ReviewedResultJson = JsonSerializer.Serialize(reviewed), ReviewedBy = actor, ReviewedAt = DateTime.UtcNow,
+                    ReviewNotes = "Receipt and vehicle allocations confirmed by staff."
+                };
+                db.OcrJobs.Add(job);
+                ApiAudit.Add(db, context.User, "document.ocr.analyzed", nameof(OcrJob), job.Id);
+            }
             ApiAudit.Add(db, context.User, "repairReceipt.sourceRecorded", nameof(SourceRepairReceipt), source.Id);
             saved.Add(new SavedSourceRepairReceipt(source, allocations));
         }
@@ -214,7 +254,7 @@ internal static class RepairReceiptBatch
     }
 
     public static async Task<IResult> PreviewOcrAsync(IFormFile file, AppDbContext db, HttpContext context, IOcrExtractor extractor,
-        AiUsageQuotaService quota, CancellationToken ct)
+        AiUsageQuotaService quota, IDataProtectionProvider protection, CancellationToken ct)
     {
         var (document, error) = await ReadOriginalAsync(file, context, ct);
         if (document is null) return Results.BadRequest(new ApiError(error!));
@@ -245,9 +285,14 @@ internal static class RepairReceiptBatch
         }
 
         await quota.MarkCompletedAsync(reservation.UsageRecordId!.Value, true, ct);
+        var compact = extraction with { RawText = "", LineItems = extraction.LineItems?.Select(line => line with { RawText = null }).ToArray() };
+        var payload = JsonSerializer.Serialize(new OcrPreview(StaffIdentity.CurrentUserId(context), document.Checksum, DateTime.UtcNow, compact));
+        var token = payload.Length <= 45_000 ? protection.CreateProtector("YSHeng.RepairReceipt.OcrPreview.v1").Protect(payload) : null;
+        if (token?.Length > MaximumPreviewTokenLength) token = null;
+        var warnings = token is null ? extraction.Warnings.Append("This OCR preview is too large to retain in receipt history.").ToArray() : extraction.Warnings;
         ApiAudit.Add(db, context.User, "repairReceipt.previewed", nameof(SourceRepairReceipt), document.Id);
         await db.SaveChangesAsync(ct);
-        return Results.Ok(new { extraction.Fields, extraction.LineItems, extraction.Warnings });
+        return Results.Ok(new { extraction.Fields, extraction.LineItems, Warnings = warnings, OcrPreviewToken = token });
     }
 
     public static async Task<byte[]?> ReadDocumentContentAsync(AppDbContext db, DocumentBlob document, CancellationToken ct)

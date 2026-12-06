@@ -1323,6 +1323,7 @@ export type RepairReceiptBatchInput = {
     invoiceNumber: string;
     invoiceDate: string;
     dueDate?: string;
+    ocrPreviewToken?: string;
     totalAmount: number;
     allocations: {
       vehicleId: string;
@@ -3276,7 +3277,7 @@ export async function createRepairReceiptBatch(batch: RepairReceiptBatchInput, f
 }
 
 export function extractRepairReceipt(file: File, onProgress?: UploadProgressHandler) {
-  return uploadFileWithProgress<OcrReviewedResult & { warnings?: string[] }>("/api/repairs/receipt-batch/ocr", file, onProgress);
+  return uploadFileWithProgress<OcrReviewedResult & { warnings?: string[]; ocrPreviewToken?: string }>("/api/repairs/receipt-batch/ocr", file, onProgress);
 }
 
 export async function isRepairReceiptReferenceAvailable(supplierId: string, invoiceNumber: string, allocationCount: number) {
