@@ -93,6 +93,7 @@ import { filterStaffUsers, staffCreateBlockReason, staffPasswordResetBlockReason
 import { dashboardActionWorkload, filterDashboardActions, type DashboardActionDueFilter, dashboardActionKey, dashboardAnalyticsPeriodForPreset, dashboardDrilldownFromRouteUrl, dashboardMetricTarget, dashboardPriorityEntries, dashboardReminderTarget, filterDashboardReminders, financeRiskTarget, reminderDueLabel, reminderDueTagColor, sidebarActionBadges, singaporeTodayIsoDate, type DashboardAnalyticsRangePreset, type DashboardDrilldown, type ReminderDueFilter } from "./dashboard";
 import { FinancePage, financeTabForUrl } from "./modules/finance/FinancePage";
 import { Customer360Page } from "./modules/customers/Customer360Page";
+import { HrAttendanceNotifications } from "./modules/hr/HrAttendanceNotifications";
 import { HrSalaryPage as HrSalaryModulePage } from "./modules/hr/HrSalaryPage";
 import { AiUsageSnapshotDescriptions, OcrOperationalGuidance } from "./modules/settings/AiUsagePanel";
 import { ShowroomEnquiryQrSettings } from "./modules/settings/ShowroomEnquiryQrSettings";
@@ -2063,6 +2064,8 @@ function ModuleCommandBar({
             </span>
           ))}
         </div>}
+        {pathname === "/hr-salary" && currentUser?.isAuthenticated && !isOfficeAdminOnly(roles) &&
+          <HrAttendanceNotifications key={currentUser.id} />}
         <span className="moduleGuideButtonWrap" ref={guideButtonRef}>
           <Button className="moduleGuideButton" icon={<QuestionCircleOutlined />} onClick={onOpenGuide}>
             How to use / 使用指南

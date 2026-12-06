@@ -6,7 +6,6 @@ import { staffAttendanceReview } from "./attendanceReview";
 
 import { FieldHelp, fieldTooltip } from "../shared/FieldHelp";
 import { dialogWidths } from "../shared/dialogSizing";
-import { HrAttendanceNotifications } from "./HrAttendanceNotifications";
 import { HrAttendanceWorkflow, malaysiaDate, malaysiaTime } from "./HrAttendanceWorkflow";
 import { HrPayrollReview, hasCompleteStatutory, payrollAmountLabel, statutoryFields } from "./HrPayrollReview";
 import { getHrAttendanceDashboard, getHrCheckOutPreview, getHrLoanReviewCandidates, humanizeApiError, previewHrPayslips, reviewHrLoanCandidate } from "../../api";
@@ -1334,11 +1333,9 @@ export function HrSalaryPage({
             label: tabLabel("Attendance / 打卡记录", attendance.length),
             children: <div className="hrAttendanceWorkspace">
               {personalPunch}
-              {isOfficeOnly ? punchLog : <>
-                <HrAttendanceNotifications key={currentUser?.id} active={activeTab === "attendance"} />
+              {isOfficeOnly ? punchLog :
                 <HrAttendanceDashboard staff={isHrManager ? staffUsers : undefined} summary={attendanceDashboard}
-                  punchLog={punchLog} onReviewAttendance={() => setActiveTab("corrections")} />
-              </>}
+                  punchLog={punchLog} onReviewAttendance={() => setActiveTab("corrections")} />}
             </div>
           },
           {

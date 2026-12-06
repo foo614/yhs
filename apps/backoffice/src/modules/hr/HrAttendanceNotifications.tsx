@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { getHrAttendanceNotifications, humanizeApiError, markHrAttendanceNotificationRead, type HrAttendanceNotificationItem } from "../../api";
 import { dialogWidths } from "../shared/dialogSizing";
 
-export function HrAttendanceNotifications({ active }: { active: boolean }) {
+export function HrAttendanceNotifications() {
   const [items, setItems] = useState<HrAttendanceNotificationItem[]>([]);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -13,7 +13,6 @@ export function HrAttendanceNotifications({ active }: { active: boolean }) {
   const unread = items.filter(item => !item.readAt).length;
 
   useEffect(() => {
-    if (!active) return;
     let current = true;
     setLoading(true);
     setError("");
@@ -25,7 +24,7 @@ export function HrAttendanceNotifications({ active }: { active: boolean }) {
       if (current) setLoading(false);
     });
     return () => { current = false; };
-  }, [active, open]);
+  }, [open]);
 
   async function markRead(id: string) {
     setMarking(id);
@@ -40,7 +39,7 @@ export function HrAttendanceNotifications({ active }: { active: boolean }) {
     }
   }
 
-  return <div className="hrEntryActions">
+  return <>
     <Button icon={<BellOutlined aria-hidden="true" />} onClick={() => setOpen(true)}>
       Notifications / 通知{unread > 0 ? ` · ${unread} unread / 未读` : ""}
     </Button>
@@ -57,5 +56,5 @@ export function HrAttendanceNotifications({ active }: { active: boolean }) {
         </Space>)}
       </Space>
     </Modal>
-  </div>;
+  </>;
 }
