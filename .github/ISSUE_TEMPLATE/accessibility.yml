@@ -1,0 +1,14 @@
+name: Accessibility barrier
+description: Report a barrier to using the website or staff portal.
+body:
+  - type: textarea
+    id: barrier
+    attributes:
+      label: Page or task and what got in your way
+      description: Include the steps and what you expected to happen. Redact screenshots and examples shared publicly.
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Device, browser, and assistive technology if relevant
