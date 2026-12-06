@@ -525,3 +525,71 @@ test("Boss Admin can classify a historical paid voucher without changing its pay
   await expect(row).toContainText("300.00");
   expect(writes).toEqual([{ paysVehicleSeller: false, reason: "WORKSHOP RECEIPT MATCHED TO A SEPARATE REPAIR." }]);
 });
+
+// The API integration tests exercise the ledger. These fixtures exercise the Finance user's normal click path.
+for (const width of [375, 1440]) {
+  test("Booking credit and bank-document workflow at " + width + "px", async ({ page, context, baseURL }) => {
+    test.setTimeout(100000);
+    const data = financeFixtures();
+    const payment = data["/api/payments"][0];
+    payment.invoice.customerId = "test-customer";
+    let deposit = { id: "booking-test", vehicleId: "test-vehicle", plateNumber: "TEST1234", customerId: "test-customer", customerName: "Synthetic Buyer", accountingBook: "YSHengAuto", createdBy: "other-recorder", amount: 500, method: "BankTransfer", receivedDate: "2026-09-02", status: "Pending", hasEvidence: true };
+    let bank = { id: "bank-test", version: 0, loanId: "test-loan", vehicleId: "test-vehicle", status: "Draft", invoiceDate: "2026-09-02", bankName: "Example Bank", buyerName: "Synthetic Buyer", plateNumber: "TEST1234", vehicleDescription: "Sample vehicle", vehicleYear: 2020, chassisNumber: "EXAMPLE1", engineNumber: "EXAMPLE2", salesPrice: 98000, loanAmount: 80000, depositAmount: 500, downPaymentAmount: 0, insuranceIncludedInPrice: true, roadTaxIncludedInPrice: true, insuranceAmount: 0, roadTaxAmount: 0, registrationFee: 0, discountAmount: 0, otherCharges: 0 };
+    const writes = [];
+    await context.addInitScript(() => localStorage.setItem("ysheng:module-guide:v2:responsive-test%3ABossAdmin:%2Ffinance", "seen"));
+    await context.route("**/api/**", async route => {
+      const req = route.request(), path = new URL(req.url()).pathname;
+      if (req.method() === "POST") {
+        writes.push(path);
+        const values = req.postDataJSON();
+        if (path.endsWith("/confirm")) deposit = { ...deposit, status: "Confirmed", officialReceiptId: "receipt-test", officialReceiptNumber: "OR-TEST" };
+        if (path.endsWith("/link")) {
+          expect(values).toEqual({ paymentRecordId: "test-payment", accountingBook: "YSHengAuto" });
+          deposit = { ...deposit, status: "Linked" };
+        }
+        if (path === "/api/bank-invoices") bank = { ...bank, ...values, id: "bank-test", version: 1 };
+        if (path.endsWith("/issue")) { expect(values.version).toBe(1); bank = { ...bank, status: "Issued", version: 2, invoiceNumber: "BI-TEST" }; }
+        if (path.endsWith("/post")) {
+          expect(values).toMatchObject({ version: 2, postedDate: "2026-09-04" });
+          bank = { ...bank, status: "Posted", version: 3, postedDate: values.postedDate, followUpDate: "2026-09-09", isFollowUpDue: true };
+        }
+        return route.fulfill({ json: path.startsWith("/api/bank-invoices") ? bank : deposit });
+      }
+      if (path.endsWith("/content")) return route.fulfill({ contentType: "application/pdf", body: syntheticPdf() });
+      const response = { ...data, "/api/booking-deposits": [deposit], "/api/bank-invoices": bank.version ? [bank] : [], "/api/bank-invoices/eligible-loans": [{ loanId: "test-loan", plateNumber: "TEST1234", bankName: "Example Bank", loanAmount: 80000 }], "/api/bank-invoices/defaults": bank };
+      return route.fulfill({ json: response[path] ?? [] });
+    });
+    await page.setViewportSize({ width, height: 950 });
+    await page.goto(baseURL + "/finance?tab=payments");
+    await page.getByRole("button", { name: "Booking deposits / 订金" }).click();
+    let dialog = page.getByRole("dialog").last();
+    await dialog.getByRole("button", { name: /Confirm bank receipt/ }).click();
+    await page.getByRole("button", { name: "OK", exact: true }).click();
+    await expect(dialog.getByText("OR-TEST", { exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: /Link to sales invoice/ }).click();
+    await dialog.getByRole("combobox").nth(0).click();
+    await page.locator(".ant-select-item-option:visible").filter({ hasText: "TEST-SINV" }).click();
+    await dialog.getByRole("combobox").nth(1).click();
+    await page.locator(".ant-select-item-option:visible").getByText("YS Heng Auto", { exact: true }).click();
+    await dialog.getByRole("button", { name: /Apply deposit/ }).click();
+    await expect(dialog.getByText("Linked", { exact: true })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: /Link to sales invoice/ })).toHaveCount(0);
+    await dialog.locator(".ant-modal-close").click();
+    await page.getByRole("button", { name: "Bank invoices / 银行发票" }).click();
+    dialog = page.getByRole("dialog").last();
+    await dialog.getByRole("combobox").click();
+    await page.locator(".ant-select-item-option:visible").filter({ hasText: "Example Bank" }).click();
+    await dialog.getByRole("button", { name: /Save draft/ }).click();
+    await dialog.getByRole("button", { name: /Issue invoice/ }).click();
+    await page.getByRole("button", { name: "OK", exact: true }).click();
+    await expect(dialog.getByText("BI-TEST", { exact: true })).toBeVisible();
+    const sent = dialog.getByRole("textbox", { name: "Bank documents sent date" });
+    await sent.fill("2026-09-04"); await sent.press("Enter");
+    await dialog.getByRole("button", { name: /Mark sent/ }).click();
+    await page.getByRole("button", { name: "OK", exact: true }).click();
+    await expect(dialog.getByText(/Boss follow-up.*2026-09-09/)).toBeVisible();
+    await page.goto(baseURL + "/finance?tab=payments&bankInvoiceId=bank-test");
+    await expect(page.getByRole("dialog").getByText("BI-TEST", { exact: true })).toBeVisible();
+    expect(writes).toEqual(["/api/booking-deposits/booking-test/confirm", "/api/booking-deposits/booking-test/link", "/api/bank-invoices", "/api/bank-invoices/bank-test/issue", "/api/bank-invoices/bank-test/post"]);
+  });
+}

@@ -1547,6 +1547,7 @@ export default function App() {
           {pathname === "/finance" && (
             <FinancePage
               initialPaymentId={paymentIdFromRouteUrl(routeUrl)}
+              initialBankInvoiceId={new URLSearchParams(routeUrl.split("?")[1]).get("bankInvoiceId") ?? undefined}
               vehicles={financeVehicles}
               customers={customers}
               loans={loans}

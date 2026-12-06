@@ -84,6 +84,7 @@ fixtures["/api/priority-actions"] = [{ type: "SettlementDue", title: "Settlement
 // These collection endpoints intentionally exercise empty states. Unknown paths
 // fail the run rather than silently turning a missing fixture into an empty page.
 const emptyCollections = new Set([
+  "/api/bank-invoices/sales-status",
   "/api/vehicle-catalog/models", "/api/customers/profile-options", "/api/owners",
   "/api/purchase-invoices", "/api/suppliers", "/api/supplier-master", "/api/supplier-invoices",
   "/api/supplier-invoices/aging", "/api/deliveries", "/api/deliveries/pic-options",

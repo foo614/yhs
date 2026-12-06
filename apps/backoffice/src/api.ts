@@ -3832,7 +3832,7 @@ export async function reviewOcrJob(jobId: string, result: OcrReviewedResult, not
 
 async function request<T = unknown>(path: string, init: RequestInit = {}, errorMessage = `Request failed with status`): Promise<T> {
   const headers = {
-    ...(init.body ? { "Content-Type": "application/json" } : {}),
+    ...(init.body && !(init.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
     ...init.headers
   };
   const response = await fetch(`${apiBaseUrl}${path}`, {
@@ -3895,7 +3895,7 @@ async function requestWithNetworkFallback<T = unknown>(
   errorMessage = `Request failed with status`
 ): Promise<T> {
   const headers = {
-    ...(init.body ? { "Content-Type": "application/json" } : {}),
+    ...(init.body && !(init.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
     ...init.headers
   };
   let response: Response | null = null;
@@ -4635,3 +4635,40 @@ export function mapFacebookReel(input: { reel: string; modelId: string }) {
     body: JSON.stringify(input),
   });
 }
+
+export type BookingBook = "YSHengAuto" | "YSHengAutomotive";
+export type BookingDeposit = {
+  id: string; vehicleId: string; plateNumber: string; customerId: string; customerName: string;
+  accountingBook: BookingBook; method: "Cash" | "BankTransfer"; amount: number; receivedDate: string; reference: string;
+  status: "Pending" | "Confirmed" | "Linked" | "Reversed"; createdBy: string;
+  hasEvidence?: boolean; cashHandoverId?: string; cashHandoverStatus?: CashHandoverStatus; cashReceivedBy?: string;
+  paymentRecordId?: string; financeInvoiceId?: string; officialReceiptNumber?: string; officialReceiptId?: string;
+};
+export type BankInvoice = {
+  id?: string; loanId: string; vehicleId: string; version: number; status: "Draft" | "Issued" | "Posted" | "Disbursed";
+  invoiceNumber?: string; invoiceDate: string; issuerName: string; issuerAddress?: string; bankName: string; bankAddress?: string; bankReference?: string;
+  buyerName: string; buyerAddress?: string; buyerPhone?: string; plateNumber: string; vehicleDescription: string;
+  vehicleYear?: number; chassisNumber?: string; engineNumber?: string; salesPrice: number; loanAmount: number;
+  depositAmount: number; downPaymentAmount?: number; insuranceAmount: number; roadTaxAmount: number; otherCharges: number; discountAmount: number;
+  registrationFee: number; insuranceIncludedInPrice: boolean; roadTaxIncludedInPrice: boolean; remarks?: string; postedDate?: string; followUpDate?: string; isFollowUpDue?: boolean;
+};
+export const bookingDepositList = () => request<BookingDeposit[]>("/api/booking-deposits");
+export const createBookingDeposit = (data: FormData) => request<BookingDeposit>("/api/booking-deposits", { method: "POST", body: data });
+export function updateBookingDeposit(id: string, action: "confirm" | "link" | "reverse", values: object = {}) {
+  const path = { confirm: `/api/booking-deposits/${id}/confirm`, link: `/api/booking-deposits/${id}/link`, reverse: `/api/booking-deposits/${id}/reverse` }[action];
+  return request<BookingDeposit>(path, { method: "POST", body: JSON.stringify(values) });
+}
+export const bankInvoiceList = () => request<BankInvoice[]>("/api/bank-invoices");
+export const bankInvoiceDefaults = (loanId: string) => request<BankInvoice>("/api/bank-invoices/defaults?loanId=" + encodeURIComponent(loanId));
+export const saveBankInvoice = (values: BankInvoice) => request<BankInvoice>("/api/bank-invoices", { method: "POST", body: JSON.stringify(values) });
+export function updateBankInvoice(id: string, action: "issue" | "post", values: { version: number; postedDate?: string }) {
+  const path = action === "issue" ? `/api/bank-invoices/${id}/issue` : `/api/bank-invoices/${id}/post`;
+  return request<BankInvoice>(path, { method: "POST", body: JSON.stringify(values) });
+}
+export const bankInvoiceFile = (id: string) => apiBaseUrl + `/api/bank-invoices/${id}/content`;
+export const bookingDepositFile = (id: string, kind: "receipt" | "evidence") => apiBaseUrl + (kind === "receipt" ? `/api/booking-deposits/${id}/receipt/content` : `/api/booking-deposits/${id}/evidence/content`);
+
+export type BankInvoiceLoan = { loanId: string; plateNumber: string; bankName?: string; loanAmount?: number };
+export const eligibleBankInvoiceLoans = () => request<BankInvoiceLoan[]>("/api/bank-invoices/eligible-loans");
+export type SalesBankStatus = { paymentRecordId: string; bankName?: string | null; loanAmount?: number | null; status: "Pending" | "Posted" | "Disbursed"; statusDate?: string };
+export const getSalesBankStatuses = () => request<SalesBankStatus[]>("/api/bank-invoices/sales-status");
