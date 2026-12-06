@@ -46,6 +46,11 @@ public sealed class RepairReceiptBatchPostgresTests
         using var repairUser = factory.CreateClient();
         using var repairLogin = await repairUser.PostAsJsonAsync("/api/auth/login?useCookies=true", new { email = "repair-worker@example.test", password = "Synthetic-CI-123!" });
         Assert.Equal(HttpStatusCode.OK, repairLogin.StatusCode);
+        using var loanSetup = await admin.PostAsJsonAsync("/api/admin/users", new { email = "receipt-loan@example.test", displayName = "Synthetic loan worker", password = "Synthetic-CI-123!", role = "Loan" });
+        Assert.Equal(HttpStatusCode.Created, loanSetup.StatusCode);
+        using var loanUser = factory.CreateClient();
+        using var loanLogin = await loanUser.PostAsJsonAsync("/api/auth/login?useCookies=true", new { email = "receipt-loan@example.test", password = "Synthetic-CI-123!" });
+        Assert.Equal(HttpStatusCode.OK, loanLogin.StatusCode);
 
         var supplier = new Supplier { CompanyName = "Synthetic repairs", AutoCountCreditorCode = "CR-REPAIR-TEST" };
         var secondSupplier = new Supplier { CompanyName = "Other synthetic repairs" };
@@ -128,6 +133,45 @@ public sealed class RepairReceiptBatchPostgresTests
         Assert.Equal(2, savedDocs.Count);
         Assert.Single(savedDocs, document => document.Content.SequenceEqual(original));
         Assert.Single(savedDocs, document => document.Content.Length == 0 && document.OriginalRepairDocumentId == source.GetProperty("documentId").GetGuid());
+        var firstRepairId = allocations[0].GetProperty("repair").GetProperty("id").GetGuid();
+        var secondRepairId = allocations[1].GetProperty("repair").GetProperty("id").GetGuid();
+        var firstDocumentId = allocations[0].GetProperty("receipt").GetProperty("documentId").GetGuid();
+        var secondDocumentId = allocations[1].GetProperty("receipt").GetProperty("documentId").GetGuid();
+        var unconfirmed = new DocumentBlob { VehicleId = first.Id, RepairJobId = firstRepairId, Category = FileCategory.RepairInvoice,
+            FileName = "unconfirmed.pdf", MimeType = "application/pdf", Content = original };
+        var orphan = new RepairReceipt { RepairJobId = firstRepairId, DocumentId = Guid.NewGuid(), SupplierName = "Legacy", TotalAmount = 3m };
+        var legacyFile = new DocumentBlob { VehicleId = first.Id, RepairJobId = firstRepairId, Category = FileCategory.RepairInvoice,
+            FileName = "legacy.pdf", MimeType = "application/pdf", Content = original };
+        var legacy = new RepairReceipt { RepairJobId = firstRepairId, DocumentId = legacyFile.Id, InvoiceNumber = "LEGACY-1", TotalAmount = 29m };
+        var otherFile = new DocumentBlob { VehicleId = second.Id, RepairJobId = secondRepairId, Category = FileCategory.RepairInvoice,
+            FileName = "other.pdf", MimeType = "application/pdf", Content = original };
+        var wrongDocument = new RepairReceipt { RepairJobId = firstRepairId, DocumentId = otherFile.Id, InvoiceNumber = "MISMATCH", TotalAmount = 4m };
+        var failedOcr = new OcrJob { DocumentId = firstDocumentId, Category = FileCategory.RepairInvoice, Status = OcrJobStatus.Failed };
+        var secondOcr = new OcrJob { DocumentId = secondDocumentId, Category = FileCategory.RepairInvoice, Status = OcrJobStatus.NeedsReview };
+        var wrongOcr = new OcrJob { DocumentId = otherFile.Id, Category = FileCategory.RepairInvoice, Status = OcrJobStatus.Failed };
+        var unrelatedOcr = new OcrJob { DocumentId = photoDocumentId, Category = FileCategory.RepairInvoice, Status = OcrJobStatus.Failed };
+        db.AddRange(unconfirmed, orphan, legacyFile, legacy, otherFile, wrongDocument, failedOcr, secondOcr, wrongOcr, unrelatedOcr);
+        await db.SaveChangesAsync();
+        using (var noAccess = await unauthorized.GetAsync($"/api/repairs/{firstRepairId}/receipt-list")) Assert.Equal(HttpStatusCode.Unauthorized, noAccess.StatusCode);
+        using (var noAccess = await loanUser.GetAsync($"/api/repairs/{firstRepairId}/receipt-list")) Assert.Equal(HttpStatusCode.Forbidden, noAccess.StatusCode);
+        using (var missing = await repairUser.GetAsync($"/api/repairs/{Guid.NewGuid()}/receipt-list")) Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        var listed = await repairUser.GetFromJsonAsync<JsonElement>($"/api/repairs/{firstRepairId}/receipt-list");
+        var batchRow = listed.EnumerateArray().Single(row => row.GetProperty("sourceReceiptId").ValueKind == JsonValueKind.String && row.GetProperty("sourceReceiptId").GetGuid() == sourceId);
+        Assert.Equal(110.01m, batchRow.GetProperty("totalAmount").GetDecimal());
+        Assert.Equal(firstDocumentId, batchRow.GetProperty("document").GetProperty("id").GetGuid());
+        Assert.Equal(new[] { first.Id, second.Id }.Order(), batchRow.GetProperty("allocations").EnumerateArray().Select(row => row.GetProperty("vehicleId").GetGuid()).Order());
+        Assert.Equal(new[] { "INV-2026 (1)", "INV-2026 (2)" }, batchRow.GetProperty("allocations").EnumerateArray().Select(row => row.GetProperty("invoiceNumber").GetString()).Order());
+        Assert.Equal(new[] { failedOcr.Id, secondOcr.Id }.Order(), batchRow.GetProperty("ocrJobs").EnumerateArray().Select(row => row.GetProperty("id").GetGuid()).Order());
+        Assert.Contains(listed.EnumerateArray(), row => row.GetProperty("document").ValueKind == JsonValueKind.Object && row.GetProperty("document").GetProperty("id").GetGuid() == unconfirmed.Id);
+        Assert.Contains(listed.EnumerateArray(), row => row.GetProperty("id").GetString() == $"legacy:{orphan.DocumentId}" && row.GetProperty("document").ValueKind == JsonValueKind.Null);
+        Assert.Contains(listed.EnumerateArray(), row => row.GetProperty("id").GetString() == $"legacy:{legacyFile.Id}" && row.GetProperty("totalAmount").GetDecimal() == 29m && row.GetProperty("document").GetProperty("id").GetGuid() == legacyFile.Id);
+        Assert.Contains(listed.EnumerateArray(), row => row.GetProperty("id").GetString() == $"legacy:{otherFile.Id}" && row.GetProperty("document").ValueKind == JsonValueKind.Null && row.GetProperty("ocrJobs").GetArrayLength() == 0);
+        var fromSecond = await repairUser.GetFromJsonAsync<JsonElement>($"/api/repairs/{secondRepairId}/receipt-list");
+        var secondBatch = Assert.Single(fromSecond.EnumerateArray(), row => row.GetProperty("sourceReceiptId").ValueKind == JsonValueKind.String);
+        Assert.Equal(sourceId, secondBatch.GetProperty("sourceReceiptId").GetGuid());
+        Assert.Equal(firstDocumentId, secondBatch.GetProperty("document").GetProperty("id").GetGuid());
+        db.RemoveRange(unconfirmed, orphan, legacyFile, legacy, otherFile, wrongDocument, failedOcr, secondOcr, wrongOcr, unrelatedOcr);
+        await db.SaveChangesAsync();
         var savedDueDates = await db.SupplierInvoices.AsNoTracking().Where(invoice => invoice.SourceRepairReceiptId == sourceId)
             .Select(invoice => invoice.DueDate).ToListAsync();
         Assert.Equal(new DateOnly?[] { split.DueDate, split.DueDate }, savedDueDates);
