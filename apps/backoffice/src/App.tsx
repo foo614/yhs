@@ -1540,7 +1540,7 @@ export default function App() {
               onCreate={(loan) => runCreate(() => createLoan(loan), (record) => setLoans((items) => [record, ...items]), "Loan submitted")}
               onTake={(loanId) => runUpdate(() => takeLoan(loanId), (record) => setLoans((items) => replaceById(items, record)), "Loan case taken")}
               onUpdate={(loan) => runUpdate(() => updateLoan(loan), (record) => setLoans((items) => replaceById(items, record)), "Loan updated")}
-              onAgreementSigningDateRecorded={(record) => setLoans((items) => replaceById(items, record))}
+              onAgreementSigningDateRecorded={(record) => setLoans((items) => items.map((loan) => loan.id === record.id ? { ...loan, agreementSignedAt: record.agreementSignedAt } : loan))}
               onRefresh={() => loadBackOfficeData(currentUser?.isAuthenticated ? currentRoles : undefined)}
               onDecide={(loanId, status, rejectionReason) => runUpdate(
                 () => decideLoan(loanId, status, rejectionReason),

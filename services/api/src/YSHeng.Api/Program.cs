@@ -2319,7 +2319,7 @@ backOffice.MapPost("/loans/{id:guid}/agreement-signing-date", async (Guid id, Lo
 {
     var reason = request.Reason?.Trim();
     if (request.AgreementSignedAt is not { } date || date == default || date > BusinessClock.Today() ||
-        string.IsNullOrWhiteSpace(reason) || reason.Length > 500 || reason.Any(char.IsControl))
+        string.IsNullOrWhiteSpace(reason) || reason.Length > 500 || reason.Any(character => char.IsControl(character) && character is not ('\r' or '\n')))
         return Results.BadRequest(new ApiError("Enter a valid nonfuture signing date and a reason of up to 500 characters."));
     var vehicleId = await db.LoanApplications.AsNoTracking().Where(item => item.Id == id).Select(item => (Guid?)item.VehicleId).FirstOrDefaultAsync();
     if (!vehicleId.HasValue) return Results.NotFound();
