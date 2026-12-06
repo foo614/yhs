@@ -134,6 +134,11 @@ test("completed loan signing date can be recorded only by Boss Admin", async ({ 
   const dialog = page.getByRole("dialog", { name: /Record signing date/ });
   const save = dialog.getByRole("button", { name: /Record date/ });
   await expect(save).toBeDisabled();
+  await dialog.getByLabel("Reason / 原因").fill("QA record");
+  await dialog.getByLabel("Signing date / 签约日期").fill("01 Jan 2099");
+  await dialog.getByLabel("Signing date / 签约日期").press("Enter");
+  await expect(save).toBeDisabled();
+  await dialog.getByLabel("Reason / 原因").clear();
   await dialog.getByLabel("Signing date / 签约日期").fill("01 Jan 2026");
   await dialog.getByLabel("Signing date / 签约日期").press("Enter");
   await expect(save).toBeDisabled();
@@ -152,5 +157,6 @@ test("completed loan signing date can be recorded only by Boss Admin", async ({ 
   loan = { ...loan, agreementSignedAt: undefined };
   role = "Loan";
   await page.reload();
+  await page.getByText("View all deal details / 查看全部成交资料").click();
   await expect(page.getByRole("button", { name: /Record signing date/ })).toHaveCount(0);
 });
