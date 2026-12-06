@@ -2708,16 +2708,19 @@ public sealed class BusinessRulesTests
     }
 
     [Fact]
-    public void Loan_decision_requires_a_pending_application_and_a_rejection_reason()
+    public void Loan_rejection_requires_a_pending_or_submitted_application_and_a_reason()
     {
         var pending = new LoanApplication { Status = LoanStatus.Pending };
         var approved = pending with { Status = LoanStatus.Approved, LouApproved = true };
+        var submitted = pending with { Status = LoanStatus.Submitted };
 
         var missingReason = LoanDecisionRules.ValidateDecision(pending, new LoanDecisionRequest(LoanStatus.Rejected, " "));
+        var submittedRejection = LoanDecisionRules.ValidateDecision(submitted, new LoanDecisionRequest(LoanStatus.Rejected, "Bank declined"));
         var wrongSourceState = LoanDecisionRules.ValidateDecision(approved, new LoanDecisionRequest(LoanStatus.Rejected, "Bank declined"));
         var wrongTargetState = LoanDecisionRules.ValidateDecision(pending, new LoanDecisionRequest(LoanStatus.Done, null));
 
         Assert.Contains(missingReason.Errors, error => error.Code == "loan_rejection_reason_required");
+        Assert.True(submittedRejection.IsValid);
         Assert.Contains(wrongSourceState.Errors, error => error.Code == "loan_decision_pending_required");
         Assert.Contains(wrongTargetState.Errors, error => error.Code == "loan_decision_status_invalid");
     }
