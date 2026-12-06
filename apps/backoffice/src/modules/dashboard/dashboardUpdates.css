@@ -2,6 +2,7 @@
 .dashboardUpdatesColumns { display: grid; gap: 24px; min-width: 0; }
 .dashboardUpdatesColumns > section { min-width: 0; }
 .dashboardUpdatesColumns h5.ant-typography { margin: 0 0 16px; font-size: 17px; }
+.dashboardUpdatesColumns .dashboardNews h5.ant-typography { margin: 0; font-size: 15px; }
 .dashboardUpdates .ant-list-item { padding: 12px 0; }
 .dashboardUpdates .ant-pagination { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin: 12px 0 0; }
 .dashboardUpdatesList { min-width: 0; }
@@ -20,9 +21,8 @@
 .dashboardUpdateActions:empty, .dashboardNewsMetadata:empty { display: none; }
 .dashboardUpdates .dashboardUpdateActions .ant-btn { min-height: 44px; height: auto; white-space: normal; }
 .dashboardNews { border-top: 1px solid #dfe7e3; padding-top: 24px; }
-.dashboardNewsHeading { margin-bottom: 16px; }
-.dashboardNewsHeading h5.ant-typography { margin-bottom: 4px; }
-.dashboardNewsHeading > span.ant-typography { color: #53655f; font-size: 12px; }
+.dashboardNewsHeading { display: grid; gap: 4px; margin-bottom: 16px; }
+.dashboardNewsHeading > span { color: #53655f; font-size: 12px; }
 .dashboardNewsDate { display: flex; align-items: center; gap: 6px; padding: 5px 8px; background: #edf4f1; border-radius: 4px; font-size: 12px; font-weight: 600; }
 .dashboardNewsGroup + .dashboardNewsGroup { margin-top: 8px; }
 .dashboardNews .ant-list-item { padding: 8px 0; }
@@ -33,6 +33,8 @@
 .dashboardNewsItem > .dashboardUpdateActions { justify-content: flex-start; }
 
 @media (max-width: 767px) {
+  .dashboardPendingRow { gap: 6px 12px; }
+  .dashboardPendingRow > .dashboardUpdateActions { grid-column: 2; justify-content: flex-end; }
   .dashboardUpdates .ant-pagination :is(.ant-pagination-item, .ant-pagination-prev, .ant-pagination-next, .ant-pagination-jump-prev, .ant-pagination-jump-next) {
     display: inline-grid;
     place-items: center;
