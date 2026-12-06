@@ -233,8 +233,8 @@ public static partial class AutoCountExcel
                 var review = sales ? "填 DebtorCode（客户编号）" : "核对 CreditorCode（供应商编号）；空白就填客户账套的 code";
                 review += "、Location、ItemCode、UOM、AccNo（这笔钱记进哪个 account）和 TaxCode。DocNo 用 <<New>>，原 invoice no 留在 Remark1 / Remark2，车牌保留在 Remark3。";
                 review += "车牌会带入 AutoCount 的 Car Plate No.。";
-                if (!repair) review += "核对付款条件 C.O.D.。";
-                if (sales) review += "核对贷款银行及 AutoCount 的 SalesAgent 编号。整张 paste 后，将本表 VehicleClassification 填到车价明细的 Classification 栏。保险、路税及其他明细请按 SalesClassificationRange 核对或填写。";
+                if (!repair) review += "核对付款条件 C.O.D.。车辆 Item Code 使用车牌。若货品不存在或车辆分类为空，请在 Stock Item Maintenance 按车牌建立或打开该货品，将 Classification 设为 025（Motor vehicle），保存后在发票重选该货品。";
+                if (sales) review += "核对贷款银行及 AutoCount 的 SalesAgent 编号。车辆货品已设为 025 时，销售明细会自动带出该分类。保险、路税及其他明细请按 SalesClassificationRange 核对或填写。";
                 if (!sales) review += "整张 paste 后，请从 PasteGuide 的 SupplierInvoiceNumber / SupplierDONumber 各复制单格并贴到 AutoCount 对应栏位，空白就核对原单。";
                 review += "Paste 后再 check 金额和 AccNo；更换 customer / supplier 可能重设价格和 account。不要重复录入。";
                 guide.Add(new[] { name, sales ? "Sales > Invoice" : "Purchase Invoice", header["InvoiceNumber"], header["CarPlate"], header["Amount"], header["LineTotal"], header["Difference"],
