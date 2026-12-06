@@ -388,8 +388,15 @@ export function CashCustodyPage({
               }}
             />
           </Form.Item>
-          {selectedPayment && <Alert type="info" showIcon message={selectedPayment.financeWorkflowVersion === 2 ? "Finance V2 partial cash collection" : "Legacy full-payment cash record"} description={selectedPayment.financeWorkflowVersion === 2 ? `${formatMoney(selectedPayment.availableAmount)} remains available to allocate. Enter the actual cash received, up to this amount.` : `The cash amount must exactly match ${formatMoney(selectedPayment.nettPrice)}.`} />}
-          <Form.Item name="amount" label="Cash Amount" rules={[{ required: true }]}>
+          <Form.Item
+            name="amount"
+            label={selectedPayment
+              ? selectedPayment.financeWorkflowVersion === 2
+                ? `Cash Amount (max. ${formatMoney(selectedPayment.availableAmount)})`
+                : `Cash Amount (exactly ${formatMoney(selectedPayment.nettPrice)})`
+              : "Cash Amount"}
+            rules={[{ required: true }]}
+          >
             <InputNumber className="fullWidth" min={0.01} max={selectedPayment?.availableAmount} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} />
           </Form.Item>
           <Form.Item name="notes" label="Collection Notes"><Input.TextArea rows={3} maxLength={1000} /></Form.Item>

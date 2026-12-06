@@ -4759,5 +4759,12 @@ export const bookingDepositFile = (id: string, kind: "receipt" | "evidence") => 
 
 export type BankInvoiceLoan = { loanId: string; plateNumber: string; bankName?: string; loanAmount?: number };
 export const eligibleBankInvoiceLoans = () => request<BankInvoiceLoan[]>("/api/bank-invoices/eligible-loans");
-export type SalesBankStatus = { paymentRecordId: string; bankName?: string | null; loanAmount?: number | null; status: "Pending" | "Posted" | "Disbursed"; statusDate?: string };
+export type SalesBankStatus = {
+  paymentRecordId: string;
+  source?: "BankInvoice" | "Loan" | "InvoiceSnapshot" | "Ambiguous" | "Unavailable";
+  bankName?: string | null;
+  loanAmount?: number | null;
+  status: "Pending" | "Posted" | "Disbursed" | null;
+  statusDate?: string | null;
+};
 export const getSalesBankStatuses = () => request<SalesBankStatus[]>("/api/bank-invoices/sales-status");

@@ -555,14 +555,16 @@ export function FinancePage({
   const [cashCustodyPrefillPaymentId, setCashCustodyPrefillPaymentId] = useState(() => cashPaymentIdFromLocation());
   const [bankRevision, setBankRevision] = useState(0);
   const [bankStatusError, setBankStatusError] = useState("");
+  const [bankStatusLoading, setBankStatusLoading] = useState(false);
   const [bankStatuses, setBankStatuses] = useState<Map<string, SalesBankStatus>>(new Map());
   useEffect(() => {
     if (financeTab !== "payments" || !canManageFinance) return;
     let active = true;
+    setBankStatusLoading(true);
     getSalesBankStatuses().then(rows => {
-      if (active) { setBankStatusError(""); setBankStatuses(new Map(rows.map(row => [row.paymentRecordId, row]))); }
+      if (active) { setBankStatusError(""); setBankStatuses(new Map(rows.map(row => [row.paymentRecordId, row]))); setBankStatusLoading(false); }
     }).catch(err => {
-      if (active) { setBankStatuses(new Map()); setBankStatusError(humanizeApiError(err, "Unable to load bank disbursement statuses.")); }
+      if (active) { setBankStatuses(new Map()); setBankStatusError(humanizeApiError(err, "Unable to load bank disbursement statuses.")); setBankStatusLoading(false); }
     });
     return () => { active = false; };
   }, [financeTab, canManageFinance, bankRevision, payments]);
@@ -1496,9 +1498,17 @@ export function FinancePage({
   );
 
   function bankInfo(payment: PaymentRecord) {
+    if (bankStatusLoading) return <Typography.Text type="secondary">Loading / 正在读取</Typography.Text>;
+    if (bankStatusError) return <Typography.Text type="secondary">Unavailable / 暂时无法读取</Typography.Text>;
     const bank = bankStatuses.get(payment.id);
-    if (!bank) return "—";
-    return <Space direction="vertical" size={0}><span>{bank.bankName || "—"} · {bank.loanAmount != null ? formatMoney(bank.loanAmount) : "—"}</span><Tag>{bank.status}</Tag></Space>;
+    if (bank?.source === "Ambiguous") return <Typography.Text type="warning">Multiple matching loans / 多笔贷款待核对</Typography.Text>;
+    if (!bank || bank.source === "Unavailable") return <Typography.Text type="secondary">Loan details unavailable / 暂无可靠贷款资料</Typography.Text>;
+    const bankLabel = bank.bankName || "Bank not recorded / 未记录银行";
+    const amountLabel = bank.loanAmount != null ? formatMoney(bank.loanAmount) : "Amount not recorded / 未记录金额";
+    const status = bank.source === "Loan" ? "Bank invoice not issued / 尚未开银行发票" :
+      bank.status === "Pending" ? "Pending / 待处理" : bank.status === "Posted" ? "Posted / 已寄出" :
+      bank.status === "Disbursed" ? "Disbursed / 已放款" : "Status unavailable / 状态不可用";
+    return <Space direction="vertical" size={0}><span>{bankLabel} · {amountLabel}</span><Tag>{status}</Tag></Space>;
   }
   const columns: ColumnsType<PaymentRecord> = [
     {
@@ -2126,7 +2136,7 @@ export function FinancePage({
                     <Tag color={receivableStatusColor(payment.receivableStatus)}>{receivableStatusLabel(payment.receivableStatus)}</Tag>
                   </div>
                   <div className="mobileRecordMeta">
-                    {bankStatuses.has(payment.id) && <div><small>Bank &amp; loan / 银行与贷款</small>{bankInfo(payment)}</div>}
+                    <div><small>Bank &amp; loan / 银行与贷款</small>{bankInfo(payment)}</div>
                     <span><small>Collected / 已收</small><strong>{formatMoney(payment.collectedAmount ?? 0)}</strong></span>
                     <span><small>Balance Due / 未收</small><strong>{formatMoney(payment.balanceAmount ?? payment.nettPrice)}</strong></span>
                   </div>
@@ -2362,6 +2372,7 @@ export function FinancePage({
       >
         {selectedV2DetailsPayment && <Space direction="vertical" size={16} className="fullWidth">
           <FinanceV2BalanceSummary payment={selectedV2DetailsPayment} vehicles={vehicles} customers={customers} />
+          <div><Typography.Text strong>Bank &amp; loan / 银行与贷款</Typography.Text>{bankInfo(selectedV2DetailsPayment)}</div>
           {financePaymentNeedsAdjustmentApproval(selectedV2DetailsPayment) && <ProCard size="small" title="Discount & price approval / 折扣与价格审批">
             <FinancePriceAdjustmentSummary payment={selectedV2DetailsPayment} />
             <Descriptions size="small" column={1}>
@@ -3274,12 +3285,12 @@ const collectionMethodOptions: Array<{ value: Exclude<CollectionMethod, "Cash">;
   { value: "BankDisbursement", label: "Bank financing disbursement" },
   { value: "Cheque", label: "Cheque" },
   { value: "Card", label: "Card" },
-  { value: "TradeInCredit", label: "Trade-in credit / 置换抵扣" },
+  { value: "TradeInCredit", label: "Trade-in credit" },
   { value: "Other", label: "Other non-cash payment" }
 ];
 
 function collectionMethodLabel(method: CollectionMethod) {
-  return ({ BookingDeposit: "Booking deposit", DownPayment: "Down payment", BankTransfer: "Bank transfer", BankDisbursement: "Bank financing disbursement", Cheque: "Cheque", Card: "Card", TradeInCredit: "Trade-in credit / 置换抵扣", Other: "Other", Cash: "Cash custody" } satisfies Record<CollectionMethod, string>)[method];
+  return ({ BookingDeposit: "Booking deposit", DownPayment: "Down payment", BankTransfer: "Bank transfer", BankDisbursement: "Bank financing disbursement", Cheque: "Cheque", Card: "Card", TradeInCredit: "Trade-in credit", Other: "Other", Cash: "Cash custody" } satisfies Record<CollectionMethod, string>)[method];
 }
 
 function collectionStatusLabel(status: CollectionTransaction["status"]) {

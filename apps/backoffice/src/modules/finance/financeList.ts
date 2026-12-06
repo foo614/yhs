@@ -69,7 +69,7 @@ export function financeEmptyText(totalRows: number, filteredRows: number, itemNa
 }
 
 export function settledInvoiceHidden(payment: Pick<PaymentRecord, "receivableStatus" | "balanceAmount">, bank: Pick<SalesBankStatus, "statusDate" | "status"> | undefined, today: string) {
-  if (payment.receivableStatus !== "Paid" || payment.balanceAmount !== 0 || !bank?.statusDate || bank.status === "Pending") return false;
+  if (payment.receivableStatus !== "Paid" || payment.balanceAmount !== 0 || !bank?.statusDate || (bank.status !== "Posted" && bank.status !== "Disbursed")) return false;
   const cutoff = Date.parse(bank.statusDate + "T00:00:00Z") + 7 * 86400000;
   return Date.parse(today + "T00:00:00Z") >= cutoff;
 }

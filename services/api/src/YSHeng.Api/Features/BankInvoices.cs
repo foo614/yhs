@@ -119,43 +119,100 @@ public static class BankInvoices
         return Results.Ok(options);
     }
 
-    private sealed record SalesBankStatus(Guid PaymentRecordId, string? BankName, decimal? LoanAmount, string Status, DateOnly? StatusDate);
+    private sealed record SalesBankStatus(Guid PaymentRecordId, string? BankName, decimal? LoanAmount, string? Status, DateOnly? StatusDate, string Source);
 
     private static async Task<IResult> SalesStatusAsync(AppDbContext db, CancellationToken ct)
     {
-        var matches = await (from invoice in db.FinanceInvoices.AsNoTracking()
-            join payment in db.PaymentRecords on invoice.PaymentRecordId equals payment.Id
-            join loan in db.LoanApplications on new { invoice.VehicleId, invoice.CustomerId } equals new { loan.VehicleId, loan.CustomerId }
-            where payment.FinanceWorkflowVersion == 2 && payment.VehicleId == invoice.VehicleId && payment.CustomerId == invoice.CustomerId &&
-                (loan.Status == LoanStatus.Approved || loan.Status == LoanStatus.Done)
-            select new
-            {
-                PaymentRecordId = payment.Id, LoanId = loan.Id,
-                BankName = db.LoanBankOptions.Where(bank => bank.LoanApplicationId == loan.Id && bank.IsSelected &&
-                    bank.Status == LoanBankOptionStatus.Approved).Select(bank => bank.BankName).FirstOrDefault() ?? loan.LoanBank,
-                LoanAmount = db.LoanBankOptions.Where(bank => bank.LoanApplicationId == loan.Id && bank.IsSelected &&
-                    bank.Status == LoanBankOptionStatus.Approved).Select(bank => bank.LoanAmount).FirstOrDefault() ?? loan.LoanAmount
-            }).ToListAsync(ct);
-        var loans = matches.GroupBy(match => match.PaymentRecordId).Where(group => group.Count() == 1).Select(group => group.Single()).ToArray();
-        var loanIds = loans.Select(item => item.LoanId).ToArray();
-        var bankInvoices = await db.BankInvoices.AsNoTracking().Where(item => loanIds.Contains(item.LoanId))
-            .Select(item => new { item.Id, item.LoanId, item.PaymentRecordId, item.BankName, item.LoanAmount, item.PostedDate, item.IssuedAt })
-            .ToDictionaryAsync(item => item.LoanId, ct);
-        var invoiceIds = bankInvoices.Values.Select(item => item.Id).ToArray();
-        var funding = await FullDisbursementsAsync(db, invoiceIds, ct);
+        var paymentHistory = await db.PaymentRecords.AsNoTracking()
+            .Select(item => new { item.Id, item.VehicleId, item.CustomerId, item.FinanceWorkflowVersion }).ToListAsync(ct);
+        var payments = paymentHistory.Where(item => item.FinanceWorkflowVersion == 2).ToArray();
+        var salesInvoices = await db.FinanceInvoices.AsNoTracking()
+            .Select(item => new { item.PaymentRecordId, item.VehicleId, item.CustomerId, item.LoanBankName }).ToListAsync(ct);
+        var loans = await db.LoanApplications.AsNoTracking()
+            .Where(item => item.Status == LoanStatus.Pending || item.Status == LoanStatus.Submitted || item.Status == LoanStatus.Approved || item.Status == LoanStatus.Done)
+            .Select(item => new { item.Id, item.VehicleId, item.CustomerId, item.Status, item.LouApproved, item.LoanBank, item.LoanAmount, item.FinalLouDocumentId }).ToListAsync(ct);
+        var loanIds = loans.Select(item => item.Id).ToArray();
+        var options = await db.LoanBankOptions.AsNoTracking().Where(item => loanIds.Contains(item.LoanApplicationId))
+            .Select(item => new { item.Id, item.LoanApplicationId, item.Status, item.IsSelected, item.BankName, item.LoanAmount }).ToListAsync(ct);
+        var finalDocuments = loans.Where(item => item.FinalLouDocumentId.HasValue).Select(item => item.FinalLouDocumentId!.Value).ToArray();
+        var louReviews = await db.LoanBankLouDocuments.AsNoTracking().Where(item => finalDocuments.Contains(item.DocumentId))
+            .Select(item => new { item.DocumentId, item.BankOptionId, item.ReviewedAt, item.BankName, item.LoanAmount }).ToListAsync(ct);
+        var bankInvoices = await db.BankInvoices.AsNoTracking().Where(item => item.IssuedAt.HasValue)
+            .Select(item => new { item.Id, item.LoanId, item.VehicleId, item.CustomerId, item.PaymentRecordId, item.BankName, item.LoanAmount, item.PostedDate })
+            .ToListAsync(ct);
+        var funding = await FullDisbursementsAsync(db, bankInvoices.Select(item => item.Id).ToArray(), ct);
+        var paymentsByVehicle = paymentHistory.ToLookup(item => item.VehicleId);
+        var salesByPayment = salesInvoices.ToDictionary(item => item.PaymentRecordId);
+        var salesByVehicle = salesInvoices.ToLookup(item => item.VehicleId);
+        var loansByDeal = loans.ToLookup(item => (item.VehicleId, item.CustomerId));
+        var optionsByLoan = options.ToLookup(item => item.LoanApplicationId);
+        var reviewsByDocument = louReviews.ToDictionary(item => item.DocumentId);
+        var invoicesByPayment = bankInvoices.Where(item => item.PaymentRecordId.HasValue).ToLookup(item => item.PaymentRecordId!.Value);
+        var invoicesByLoan = bankInvoices.ToLookup(item => item.LoanId);
 
         var result = new List<SalesBankStatus>();
-        foreach (var entry in loans)
+        foreach (var payment in payments)
         {
-            bankInvoices.TryGetValue(entry.LoanId, out var invoice);
-            if (invoice?.PaymentRecordId is { } paymentId && paymentId != entry.PaymentRecordId) continue;
-            if (invoice is not null && funding.TryGetValue(invoice.Id, out var disbursedDate))
-                result.Add(new(entry.PaymentRecordId, invoice.BankName, invoice.LoanAmount, "Disbursed", AutoCountDateRules.SingaporeAccountingDate(disbursedDate)));
-            else if (invoice?.IssuedAt is not null)
-                result.Add(new(entry.PaymentRecordId, invoice.BankName, invoice.LoanAmount,
-                    invoice.PostedDate.HasValue ? "Posted" : "Pending", invoice.PostedDate));
+            var sale = salesByPayment.GetValueOrDefault(payment.Id);
+            if (!payment.CustomerId.HasValue || sale is not null && (sale.VehicleId != payment.VehicleId || sale.CustomerId != payment.CustomerId))
+            {
+                result.Add(new(payment.Id, null, null, null, null, "Unavailable"));
+                continue;
+            }
+            var snapshot = string.IsNullOrWhiteSpace(sale?.LoanBankName) ? null : sale.LoanBankName.Trim();
+            SalesBankStatus Unknown(string reason) => snapshot is not null
+                ? new(payment.Id, snapshot, null, null, null, "InvoiceSnapshot")
+                : new(payment.Id, null, null, null, null, reason);
+            var direct = invoicesByPayment[payment.Id].Where(item => item.VehicleId == payment.VehicleId && item.CustomerId == payment.CustomerId).ToArray();
+            if (direct.Length > 1) { result.Add(Unknown("Ambiguous")); continue; }
+            var bankInvoice = direct.SingleOrDefault();
+            if (bankInvoice is null)
+            {
+                // A vehicle can be sold more than once. An unlinked loan or bank invoice cannot safely identify the sale in that case.
+                if (paymentsByVehicle[payment.VehicleId].Skip(1).Any() ||
+                    salesByVehicle[payment.VehicleId].Count() > (sale is null ? 0 : 1))
+                { result.Add(Unknown("Ambiguous")); continue; }
+                var candidates = loansByDeal[(payment.VehicleId, payment.CustomerId.Value)].ToArray();
+                if (candidates.Length > 1) { result.Add(Unknown("Ambiguous")); continue; }
+                var loan = candidates.SingleOrDefault();
+                if (loan is null || loan.Status is not (LoanStatus.Approved or LoanStatus.Done))
+                { result.Add(Unknown("Unavailable")); continue; }
+                var invoiceCandidates = invoicesByLoan[loan.Id].Where(item => item.VehicleId == payment.VehicleId && item.CustomerId == payment.CustomerId).ToArray();
+                if (invoiceCandidates.Any(item => item.PaymentRecordId.HasValue && item.PaymentRecordId != payment.Id) || invoiceCandidates.Length > 1)
+                { result.Add(Unknown("Ambiguous")); continue; }
+                bankInvoice = invoiceCandidates.SingleOrDefault(item => !item.PaymentRecordId.HasValue);
+                if (bankInvoice is null)
+                {
+                    var selected = optionsByLoan[loan.Id].Where(item => item.IsSelected && item.Status == LoanBankOptionStatus.Approved).ToArray();
+                    if (selected.Length > 1) { result.Add(Unknown("Ambiguous")); continue; }
+                    var bank = selected.SingleOrDefault();
+                    string? bankName;
+                    decimal? amount;
+                    if (loan.FinalLouDocumentId.HasValue)
+                    {
+                        var review = reviewsByDocument.GetValueOrDefault(loan.FinalLouDocumentId.Value);
+                        if (review?.BankOptionId != bank?.Id || review?.ReviewedAt is null) review = null;
+                        if (review is null) { result.Add(Unknown("Unavailable")); continue; }
+                        bankName = review.BankName;
+                        amount = review.LoanAmount;
+                    }
+                    else if (bank is not null) { bankName = bank.BankName; amount = bank.LoanAmount; }
+                    else if (loan.LouApproved && !optionsByLoan[loan.Id].Any()) { bankName = loan.LoanBank; amount = loan.LoanAmount; }
+                    else { result.Add(Unknown("Unavailable")); continue; }
+                    bankName = string.IsNullOrWhiteSpace(bankName) ? null : bankName.Trim();
+                    if (amount is not > 0) amount = null;
+                    if (snapshot is not null && !string.Equals(snapshot, bankName, StringComparison.OrdinalIgnoreCase))
+                    { result.Add(Unknown("Ambiguous")); continue; }
+                    if (bankName is null && amount is null) { result.Add(Unknown("Unavailable")); continue; }
+                    result.Add(new(payment.Id, bankName, amount, "Pending", null, "Loan"));
+                    continue;
+                }
+            }
+            if (funding.TryGetValue(bankInvoice.Id, out var disbursedDate))
+                result.Add(new(payment.Id, bankInvoice.BankName, bankInvoice.LoanAmount, "Disbursed", AutoCountDateRules.SingaporeAccountingDate(disbursedDate), "BankInvoice"));
             else
-                result.Add(new(entry.PaymentRecordId, entry.BankName, entry.LoanAmount, "Pending", null));
+                result.Add(new(payment.Id, bankInvoice.BankName, bankInvoice.LoanAmount,
+                    bankInvoice.PostedDate.HasValue ? "Posted" : "Pending", bankInvoice.PostedDate, "BankInvoice"));
         }
         return Results.Ok(result);
     }
