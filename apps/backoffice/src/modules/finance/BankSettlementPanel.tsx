@@ -9,7 +9,10 @@ import dayjs, { type Dayjs } from "dayjs";
 import { getProtectedFileContent, vehicleDocumentContentUrl, uploadBankSettlementEvidence, completeBankSettlement, createBankSettlement, updateBankSettlement, getVehicleDocumentsStrict, humanizeApiError, type BankSettlementInput, type SettlementReminder, type VehicleDocument, type VehicleLookup } from "../../api";
 import { formatMoney } from "../../money";
 
-
+function canReviewHistoricalDebt(record: SettlementReminder) {
+  if ((record.bankDebtAmount ?? 0) > 0) return true;
+  return (record.bankDebtAmount ?? 0) === 0 && record.direction !== "InternalOffset";
+}
 
 export function BankSettlementPanel({ records, vehicles, canManage, loading = false, targetId, onCloseTarget, refresh }: {
   records: SettlementReminder[]; vehicles: VehicleLookup[]; canManage: boolean;
@@ -34,6 +37,7 @@ export function BankSettlementPanel({ records, vehicles, canManage, loading = fa
   const [plate, setPlate] = useState("");
   const [form] = Form.useForm();
   const [paymentForm] = Form.useForm();
+  const enteringVerifiedDebt = Boolean(source && (source.bankDebtAmount ?? 0) === 0);
   const bankRows = records.filter(x => x.direction === "PayBank" && !x.supersededById);
   const historical = records.filter(x => x.direction !== "PayBank");
   const rows = (tab === "history" ? historical : bankRows.filter(x => x.isPaid === (tab === "done")))
@@ -41,7 +45,7 @@ export function BankSettlementPanel({ records, vehicles, canManage, loading = fa
     .sort((a, b) => a.deadline.localeCompare(b.deadline));
   function startCreate(record?: SettlementReminder) {
     setEditing(undefined); setSource(record); setError(undefined); form.resetFields();
-    if (record) form.setFieldsValue({ vehicleId: record.vehicleId, bankDebtAmount: record.bankDebtAmount, deadline: dayjs(record.deadline) });
+    if (record) form.setFieldsValue({ vehicleId: record.vehicleId, bankDebtAmount: record.bankDebtAmount || undefined, deadline: dayjs(record.deadline) });
     setCreateOpen(true);
   }
   function startEdit(record: SettlementReminder) {
@@ -85,7 +89,7 @@ export function BankSettlementPanel({ records, vehicles, canManage, loading = fa
     if (!record) {
       setMissingTarget(true);
     } else if (!canManage || record.isPaid || record.supersededById ||
-        (record.direction !== "PayBank" && !(record.bankDebtAmount && record.bankDebtAmount > 0))) {
+        (record.direction !== "PayBank" && !canReviewHistoricalDebt(record))) {
       setReadOnly(record);
     } else if (record.direction === "PayBank") {
       void startComplete(record);
@@ -94,7 +98,7 @@ export function BankSettlementPanel({ records, vehicles, canManage, loading = fa
     }
   }, [targetId, loading, records, canManage]);
   const closeTarget = () => { if (targetId) onCloseTarget?.(); };
-  const renderActions = (r: SettlementReminder) => r.isPaid ? <Space direction="vertical"><span>{r.paidOn ? `Paid ${dayjs(r.paidOn).format("DD MMM YYYY")}` : "Historical completion"}</span>{r.paymentDocumentId && <DocumentPreviewButton fileName="Settlement payment evidence" downloadUrl={vehicleDocumentContentUrl(r.vehicleId, r.paymentDocumentId)} loadContent={() => getProtectedFileContent(vehicleDocumentContentUrl(r.vehicleId, r.paymentDocumentId!))} />}</Space> : r.supersededById ? "Replaced by bank record" : !canManage ? null : r.direction === "PayBank" ? <Space wrap><Button disabled={busy} onClick={() => startEdit(r)}>Edit details</Button><Button disabled={busy} onClick={() => void startComplete(r)}>Record payment</Button></Space> : <Button disabled={!(r.bankDebtAmount && r.bankDebtAmount > 0)} onClick={() => startCreate(r)}>Review bank debt</Button>;
+  const renderActions = (r: SettlementReminder) => r.isPaid ? <Space direction="vertical"><span>{r.paidOn ? `Paid ${dayjs(r.paidOn).format("DD MMM YYYY")}` : "Historical completion"}</span>{r.paymentDocumentId && <DocumentPreviewButton fileName="Settlement payment evidence" downloadUrl={vehicleDocumentContentUrl(r.vehicleId, r.paymentDocumentId)} loadContent={() => getProtectedFileContent(vehicleDocumentContentUrl(r.vehicleId, r.paymentDocumentId!))} />}</Space> : r.supersededById ? "Replaced by bank record" : !canManage ? null : r.direction === "PayBank" ? <Space wrap><Button disabled={busy} onClick={() => startEdit(r)}>Edit details</Button><Button disabled={busy} onClick={() => void startComplete(r)}>Record payment</Button></Space> : <Button disabled={busy || !canReviewHistoricalDebt(r)} onClick={() => startCreate(r)}>{r.bankDebtAmount ? "Review bank debt" : "Enter verified bank debt / 填写已核实银行欠款"}</Button>;
   return <Space direction="vertical" size="middle" className="fullWidth">
     {error && <Alert type="error" showIcon message={error} />}
     {missingTarget && <Alert type="warning" showIcon message="This settlement record is no longer available / 结算记录不可用" action={<Button onClick={closeTarget}>Back to settlements / 返回结算</Button>} />}
@@ -130,15 +134,16 @@ export function BankSettlementPanel({ records, vehicles, canManage, loading = fa
       { title: "Status / 状态", render: (_, r) => <Tag color={r.isPaid ? "green" : "orange"}>{r.supersededById ? "Replaced" : r.isPaid ? "Done" : r.direction === "PayBank" ? "To pay" : "Needs review"}</Tag> },
       { title: "Action / 操作", fixed: "right", render: (_, r) => renderActions(r) }
     ]} />
-    <Modal width={dialogWidths.form} centered title={editing ? "Update bank settlement" : source ? "Review and replace seller settlement" : "New bank settlement"} okText={editing ? "Confirm update" : "Confirm bank settlement"} open={createOpen} confirmLoading={busy} onOk={() => form.submit()} onCancel={() => { if (!busy) { setCreateOpen(false); closeTarget(); } }} maskClosable={false}>
+    <Modal width={dialogWidths.form} centered title={editing ? "Update bank settlement" : source ? "Review and replace seller settlement" : "New bank settlement"} okText={enteringVerifiedDebt ? "Confirm replacement / 确认替换" : editing ? "Confirm update" : "Confirm bank settlement"} open={createOpen} confirmLoading={busy} onOk={() => form.submit()} onCancel={() => { if (!busy) { setCreateOpen(false); closeTarget(); } }} maskClosable={false}>
       {error && <Alert type="error" message={error} />}
-      {source && <Alert type="info" message={`Original seller amount ${formatMoney(source.amount)} stays in history. Confirming replaces its pending task with a bank payment of ${formatMoney(source.bankDebtAmount ?? 0)}.`} />}
+      {source && <Alert type="info" message={`Original seller amount / 原卖方结算金额: ${formatMoney(source.amount)}`}
+        description="Confirming keeps the original in Previous records and creates a bank settlement under To pay. / 确认后保留旧记录，并新增一笔待付银行结算。" />}
       <Form form={form} layout="vertical" disabled={busy} onFinish={async (values: Omit<BankSettlementInput, "deadline"> & { deadline: Dayjs }) => {
         setBusy(true); setError(undefined);
         try {
           const input = { ...values, deadline: values.deadline.format("YYYY-MM-DD") };
           if (editing) await updateBankSettlement(editing.id, { ...input, expectedBankDebtAmount: editing.bankDebtAmount ?? 0, expectedDeadline: editing.deadline, expectedBankName: editing.bankName ?? "", expectedBankAccountNumber: editing.bankAccountNumber ?? "" });
-          else await createBankSettlement({ ...input, replacesSettlementId: source?.id });
+          else await createBankSettlement({ ...input, replacesSettlementId: source?.id, confirmUnrecordedBankDebt: enteringVerifiedDebt || undefined });
           setCreateOpen(false); closeTarget(); await refresh();
         }
         catch (e) { setError(humanizeApiError(e, "Could not save bank settlement.")); }
@@ -152,7 +157,10 @@ export function BankSettlementPanel({ records, vehicles, canManage, loading = fa
               label: [vehicle.plateNumber, [vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(" ")].filter(Boolean).join(" · ")
             }))} />
         </Form.Item>
-        <Form.Item name="bankDebtAmount" label="Outstanding bank debt" rules={[{ required: true }]}><InputNumber disabled={Boolean(source)} min={0.01} precision={2} className="fullWidth" /></Form.Item>
+        <Form.Item name="bankDebtAmount" label={enteringVerifiedDebt ? "Bank-confirmed debt / 银行确认欠款" : "Outstanding bank debt"}
+          rules={[{ required: true }, { type: "number", min: 0.01, message: "Enter a positive bank debt / 请输入大于零的银行欠款" }]}>
+          <InputNumber disabled={Boolean(source) && !enteringVerifiedDebt} min={0.01} precision={2} className="fullWidth" />
+        </Form.Item>
         <Form.Item name="deadline" label="Settlement deadline" rules={[{ required: true }]}><DatePicker disabled={Boolean(source)} format="DD MMM YYYY" className="fullWidth" /></Form.Item>
         <Form.Item name="bankName" label="Bank name" rules={[{ required: true, whitespace: true, max: 200 }]}><AutoComplete options={banks.map(value => ({ value }))} filterOption={(input, option) => String(option?.value).toLowerCase().includes(input.toLowerCase())} /></Form.Item>
         <Form.Item name="bankAccountNumber" label="Bank account number" rules={[{ required: true, whitespace: true, max: 80 }]}><Input /></Form.Item>
@@ -166,7 +174,7 @@ export function BankSettlementPanel({ records, vehicles, canManage, loading = fa
         <span>Bank debt / 银行欠款: {readOnly.bankDebtAmount == null ? "Not recorded / 未记录" : formatMoney(readOnly.bankDebtAmount)}</span>
         {readOnly.bankName && <span>Bank / 银行: {readOnly.bankName}</span>}
         <span>Deadline / 到期日: {dayjs(readOnly.deadline).format("DD MMM YYYY")}</span>
-        <Alert type="info" showIcon message={readOnly.supersededById ? "This record was replaced by a bank settlement / 此记录已由银行结算替代" : readOnly.isPaid ? "This record is already paid / 此记录已付款" : !canManage ? "You cannot edit this record / 不能编辑此记录" : "Bank debt is not recorded. Review the vehicle settlement details first. / 尚未记录银行欠款，请先查看车辆结算资料。"} />
+        <Alert type="info" showIcon message={readOnly.supersededById ? "This record was replaced by a bank settlement / 此记录已由银行结算替代" : readOnly.isPaid ? "This record is already paid / 此记录已付款" : !canManage ? "You cannot edit this record / 不能编辑此记录" : "This record cannot be replaced with a bank settlement. / 此记录不能替换为银行结算。"} />
         {readOnly.isPaid && readOnly.paymentDocumentId && <DocumentPreviewButton fileName="Settlement payment evidence" downloadUrl={vehicleDocumentContentUrl(readOnly.vehicleId, readOnly.paymentDocumentId)} loadContent={() => getProtectedFileContent(vehicleDocumentContentUrl(readOnly.vehicleId, readOnly.paymentDocumentId!))} />}
       </Space>}
     </Modal>

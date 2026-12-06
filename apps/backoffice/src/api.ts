@@ -956,7 +956,7 @@ export type SettlementReminder = {
   paidOn?: string;
 };
 
-export type BankSettlementInput = { vehicleId: string; bankDebtAmount: number; deadline: string; bankName: string; bankAccountNumber: string; replacesSettlementId?: string };
+export type BankSettlementInput = { vehicleId: string; bankDebtAmount: number; deadline: string; bankName: string; bankAccountNumber: string; replacesSettlementId?: string; confirmUnrecordedBankDebt?: boolean };
 export function createBankSettlement(input: BankSettlementInput) {
   return request<SettlementReminder>("/api/bank-settlements", { method: "POST", body: JSON.stringify(input) });
 }
