@@ -6,6 +6,10 @@ namespace YSHeng.Api.Features;
 
 public static class FinanceInvoiceFactory
 {
+    private const string SalesAgentLabel = "Sales agent: ";
+    private const double SalesAgentFontSize = 9;
+    private const double SalesAgentWidth = 244;
+
     public static string NumberFor(DateTime now, long sequence)
     {
         var businessDate = AutoCountDateRules.SingaporeAccountingDate(now);
@@ -14,6 +18,9 @@ public static class FinanceInvoiceFactory
 
     public static FinanceInvoice Create(PaymentRecord payment, Vehicle vehicle, Customer customer, string invoiceNumber, string createdBy, DateTime now)
     {
+        var useVehicleAgent = string.IsNullOrWhiteSpace(payment.SalesAgentName) &&
+            payment.CustomerId == customer.Id && vehicle.CustomerId == customer.Id &&
+            !string.IsNullOrWhiteSpace(vehicle.SalesAgentUserId) && !string.IsNullOrWhiteSpace(vehicle.SalesAgentName);
         var invoice = new FinanceInvoice
         {
             PaymentRecordId = payment.Id,
@@ -23,8 +30,8 @@ public static class FinanceInvoiceFactory
             CustomerPhone = customer.Phone,
             CustomerAddress = customer.Address,
             CustomerTinNumber = customer.TinNumber,
-            SalesAgentUserId = payment.SalesAgentUserId,
-            SalesAgentName = payment.SalesAgentName,
+            SalesAgentUserId = useVehicleAgent ? vehicle.SalesAgentUserId : payment.SalesAgentUserId,
+            SalesAgentName = useVehicleAgent ? vehicle.SalesAgentName : payment.SalesAgentName,
             LoanBankReference = payment.LoanBankReference,
             VehiclePlateNumber = vehicle.PlateNumber,
             VehicleDescription = $"{vehicle.Make} {vehicle.Model} {vehicle.Year}".Trim(),
@@ -42,7 +49,13 @@ public static class FinanceInvoiceFactory
             CreatedAt = now
         };
 
-        return invoice with { Content = CreatePdf(invoice) };
+        // Keep the full imported agent name even when it cannot fit the printed field.
+        var printable = useVehicleAgent &&
+            (!OwnerPurchaseInvoiceRules.IsPdfTextSupported(invoice.SalesAgentName) ||
+                BrandedPdf.WrapToWidth(SalesAgentLabel + Display(invoice.SalesAgentName), SalesAgentFontSize, SalesAgentWidth).Skip(1).Any())
+            ? invoice with { SalesAgentName = null }
+            : invoice;
+        return invoice with { Content = CreatePdf(printable) };
     }
 
     private static byte[] CreatePdf(FinanceInvoice invoice)
@@ -72,7 +85,7 @@ public static class FinanceInvoiceFactory
         BrandedPdf.TextBlock(page, 36, 532, 10, Display(invoice.CustomerAddress), 240, 13, 2, BrandedPdf.Dark);
         BrandedPdf.TextBlock(page, 36, 500, 9, $"TIN: {Display(invoice.CustomerTinNumber)}", 240, 12, 1, BrandedPdf.Muted);
         BrandedPdf.TextBlock(page, 315, 532, 10, $"Vehicle: {invoice.VehiclePlateNumber} {invoice.VehicleDescription}".Trim(), 244, 13, 2, BrandedPdf.Dark);
-        BrandedPdf.TextBlock(page, 315, 500, 9, $"Sales agent: {Display(invoice.SalesAgentName)}", 244, 12, 1, BrandedPdf.Muted);
+        BrandedPdf.TextBlock(page, 315, 500, SalesAgentFontSize, SalesAgentLabel + Display(invoice.SalesAgentName), SalesAgentWidth, 12, 1, BrandedPdf.Muted);
         BrandedPdf.TextBlock(page, 315, 484, 9, $"Loan bank reference: {Display(invoice.LoanBankReference)}", 244, 12, 1, BrandedPdf.Muted);
 
         BrandedPdf.Line(page, 36, 458, 559, 458, BrandedPdf.Rule);

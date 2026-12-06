@@ -492,6 +492,16 @@ public sealed class AutoCountExportTests
         Assert.All(lines, line => { Assert.Equal("1", line["Quantity"]); Assert.Equal("UNIT", line["UOM"]); Assert.Equal(line["Amount"], line["UnitPrice"]); Assert.Equal("", line["TaxCode"]); });
         Assert.Contains("Test Car 2020", lines[0]["Description"]);
         Assert.Equal(59_000m, lines.Sum(line => decimal.Parse(line["Amount"], System.Globalization.CultureInfo.InvariantCulture)));
+
+        var document = Assert.Single(Rows(archive, "PasteGuide"), row => row["SourceId"] == invoice.Id.ToString());
+        Assert.Equal("A1:AG43", document["CopyRange"]);
+        var native = NativeRows(archive, document["Sheet"]);
+        var columns = native.FindIndex(row => row.Count > 2 && row[0] == "ItemCode");
+        Assert.DoesNotContain("Classification", native[columns]);
+        Assert.Equal("", native.Single(row => row.Count == 2 && row[0] == "ShipInfo")[1]);
+
+        Assert.Equal("025", document["VehicleClassification"]);
+        Assert.Equal("SalesLines!K2:K4", document["SalesClassificationRange"]);
     }
 
     [Fact]
@@ -646,13 +656,13 @@ public sealed class AutoCountExportTests
     [Fact]
     public void Purchase_headers_keep_seller_snapshot_and_classified_item_codes()
     {
-        var vehicle = new Vehicle { PlateNumber = "TEST400" };
+        var vehicle = new Vehicle { PlateNumber = "TEST400", Make = "Current", Model = "Model", Year = 2021 };
         var owner = new Owner { Name = "Changed owner", Address = "Changed address" };
         var invoice = new PurchaseInvoice
         {
             VehicleId = vehicle.Id, OwnerId = owner.Id, SourceType = PurchaseInvoiceSourceType.OwnerAcquisition,
             InvoiceNumber = "TEST-PURCHASE", InvoiceDate = new DateOnly(2026, 9, 23), Amount = 4m,
-            CurrentRevision = new PurchaseInvoiceRevision { SellerName = "Issued seller", SellerAddress = "Issued address", SellerTinNumber = "TEST-OWNER-TIN", VehiclePlateNumber = vehicle.PlateNumber },
+            CurrentRevision = new PurchaseInvoiceRevision { SellerName = "Issued seller", SellerAddress = "Issued address", SellerTinNumber = "TEST-OWNER-TIN", VehiclePlateNumber = "ISSUED400", VehicleDescription = "Issued Make Model 2019" },
             Lines =
             [
                 new PurchaseInvoiceLine { LineType = PurchaseInvoiceLineType.VehiclePurchase, Amount = 1m },
@@ -665,10 +675,16 @@ public sealed class AutoCountExportTests
         var header = Assert.Single(Rows(archive, "PurchaseInvoices"));
         Assert.Equal("Issued seller", header["CreditorName"]);
         Assert.Equal("Issued address", header["Address"]);
+        Assert.Equal("Issued Make Model 2019", header["VehicleDescription"]);
         Assert.Equal("", header["CreditorCode"]);
         Assert.Equal("0", header["Difference"]);
         Assert.Equal(owner.Id.ToString(), Assert.Single(Rows(archive, "Owners"))["SourceId"]);
-        Assert.Equal(new[] { "TEST400", "PROCESS (PURCHASE)", "PARKING", "REFURBISHMENT" }, Rows(archive, "Purchases").Select(row => row["ItemCode"]));
+        Assert.Equal(new[] { "ISSUED400", "PROCESS (PURCHASE)", "PARKING", "REFURBISHMENT" }, Rows(archive, "Purchases").Select(row => row["ItemCode"]));
+        var guide = Assert.Single(Rows(archive, "PasteGuide"), row => row["SourceId"] != "");
+        var clipboard = NativeRows(archive, guide["Sheet"]);
+        Assert.Equal("ISSUED400", clipboard.Single(row => row.Count == 2 && row[0] == "Description")[1]);
+        Assert.Equal("Issued Make Model 2019", clipboard.Single(row => row.Count == 2 && row[0] == "ShipInfo")[1]);
+        Assert.Equal("C.O.D.", clipboard.Single(row => row.Count == 2 && row[0] == "DisplayTerm")[1]);
     }
 
     [Fact]
@@ -823,6 +839,7 @@ public sealed class AutoCountExportTests
         var first = NativeRows(archive, guide.Single(row => row["InvoiceNumber"] == "TEST-REPAIR")["Sheet"]);
         Assert.Equal("TEST-REPAIR", guide.Single(row => row["InvoiceNumber"] == "TEST-REPAIR")["SupplierInvoiceNumber"]);
         Assert.Equal("", first.Single(row => row.Count == 2 && row[0] == "RefDocNo")[1]);
+        Assert.Equal("", first.Single(row => row.Count == 2 && row[0] == "DisplayTerm")[1]);
         Assert.Equal(input.Vehicles.Single().PlateNumber, first.Single(row => row.Count == 2 && row[0] == "Description")[1]);
         Assert.Equal("001-TEST", first.Single(row => row.Count == 2 && row[0] == "CreditorCode")[1]);
         Assert.Equal("21/09/2026", first.Single(row => row.Count == 2 && row[0] == "Date")[1]);
@@ -887,7 +904,7 @@ public sealed class AutoCountExportTests
     public void Native_sales_preserves_all_signed_charge_lines_and_text_account_codes()
     {
         var vehicle = new Vehicle { PlateNumber = "PASTE100" };
-        var invoice = new FinanceInvoice { VehicleId = vehicle.Id, InvoiceNumber = "TEST-SALE", InvoiceDate = new DateOnly(2026, 9, 22), SalesPrice = 50000m, NcdAmount = 100m, InsurancePaidOnBehalfAmount = 1000m, Amount = 50900m, VehiclePlateNumber = vehicle.PlateNumber, VehicleDescription = "Test\ncar\tdescription" };
+        var invoice = new FinanceInvoice { VehicleId = vehicle.Id, InvoiceNumber = "TEST-SALE", InvoiceDate = new DateOnly(2026, 9, 22), SalesPrice = 50000m, NcdAmount = 100m, InsurancePaidOnBehalfAmount = 1000m, Amount = 50900m, VehiclePlateNumber = "ISSUED100", SalesAgentName = "Verified Agent Code", LoanBankName = "Synthetic lender", LoanBankReference = "APPROVAL-123", VehicleDescription = "Test\ncar\tdescription" };
         using var archive = new ZipArchive(new MemoryStream(AutoCountExcel.Export(Input([vehicle]) with { FinanceInvoices = [invoice] })), ZipArchiveMode.Read);
         var document = Assert.Single(Rows(archive, "PasteGuide"), row => row["SourceId"] != "");
         var rows = NativeRows(archive, document["Sheet"]);
@@ -895,6 +912,10 @@ public sealed class AutoCountExportTests
         var columns = rows[headerIndex];
         var details = rows.Skip(headerIndex + 1).ToList();
         Assert.Equal(3, details.Count);
+        Assert.Equal("ISSUED100", rows.Single(row => row.Count == 2 && row[0] == "Description")[1]);
+        Assert.Equal("C.O.D.", rows.Single(row => row.Count == 2 && row[0] == "DisplayTerm")[1]);
+        Assert.Equal("Verified Agent Code", rows.Single(row => row.Count == 2 && row[0] == "SalesAgent")[1]);
+        Assert.Equal("Synthetic lender", rows.Single(row => row.Count == 2 && row[0] == "ShipInfo")[1]);
         Assert.Equal(50900m, details.Sum(row => decimal.Parse(row[columns.IndexOf("SubTotal")], System.Globalization.CultureInfo.InvariantCulture)));
         Assert.Contains(details, row => row[columns.IndexOf("SubTotal")] == "-100");
         Assert.Equal("5S00-0000", details[0][columns.IndexOf("AccNo")]);

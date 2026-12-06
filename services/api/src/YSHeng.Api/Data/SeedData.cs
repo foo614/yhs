@@ -1533,6 +1533,7 @@ public static class SeedData
             ALTER TABLE "FinanceInvoices" ADD COLUMN IF NOT EXISTS "ContentMimeType" text NOT NULL DEFAULT 'application/pdf';
             ALTER TABLE "FinanceInvoices" ADD COLUMN IF NOT EXISTS "CreatedBy" text NOT NULL DEFAULT '';
             ALTER TABLE "FinanceInvoices" ADD COLUMN IF NOT EXISTS "CreatedAt" timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP;
+            ALTER TABLE "FinanceInvoices" ADD COLUMN IF NOT EXISTS "LoanBankName" text NULL;
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_FinanceInvoices_PaymentRecordId" ON "FinanceInvoices" ("PaymentRecordId");
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_FinanceInvoices_InvoiceNumber" ON "FinanceInvoices" ("InvoiceNumber");
             CREATE SEQUENCE IF NOT EXISTS "FinanceInvoiceNumberSequence" AS bigint START WITH 1 INCREMENT BY 1;

@@ -3557,6 +3557,7 @@ backOffice.MapGet("/payments/export-autocount", async (DateOnly? from, DateOnly?
     var generatedAtUtc = DateTime.UtcNow;
     var purchaseInvoices = await db.PurchaseInvoices.AsNoTracking().ToListAsync();
     purchaseInvoices = (await OwnerPurchaseInvoiceReader.HydrateAsync(db, purchaseInvoices)).ToList();
+    var financeInvoices = await FinanceInvoiceLender.ReadForExportAsync(db, from, to);
     var workbook = AutoCountExcel.Export(new AutoCountExportInput(
         await db.Vehicles.AsNoTracking().ToListAsync(),
         await db.Customers.AsNoTracking().ToListAsync(),
@@ -3572,7 +3573,7 @@ backOffice.MapGet("/payments/export-autocount", async (DateOnly? from, DateOnly?
         from,
         to,
         generatedAtUtc,
-        await db.FinanceInvoices.AsNoTracking().ToListAsync(),
+        financeInvoices,
         await db.CollectionTransactions.AsNoTracking().Include(item => item.TradeInAllocation).ToListAsync(),
         await db.Suppliers.AsNoTracking().ToListAsync(),
         await db.DeliveryAccountingCharges.AsNoTracking().ToListAsync(),
@@ -7292,7 +7293,8 @@ internal static class FinanceApi
         if (!bookingLoanValidation.IsValid) return new FinanceInvoiceIssueResult(payment, null, bookingLoanValidation);
         var sequence = await db.Database.SqlQueryRaw<long>("SELECT nextval('\"FinanceInvoiceNumberSequence\"') AS \"Value\"").SingleAsync();
         var invoiceNumber = FinanceInvoiceFactory.NumberFor(now, sequence);
-        var invoice = FinanceInvoiceFactory.Create(payment, vehicle, customer, invoiceNumber, actorUserId, now);
+        var lender = await FinanceInvoiceLender.FindAtIssueAsync(db, payment, customer.Id, now);
+        var invoice = FinanceInvoiceFactory.Create(payment, vehicle, customer, invoiceNumber, actorUserId, now) with { LoanBankName = lender };
         var updatedPayment = FinanceV2Rules.MarkInvoiceGenerated(payment, invoiceNumber);
         db.Entry(payment).CurrentValues.SetValues(updatedPayment);
         db.FinanceInvoices.Add(invoice);
