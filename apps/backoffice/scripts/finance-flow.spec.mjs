@@ -457,10 +457,14 @@ for (const width of [320, 820, 1440]) {
       await expect(select).toHaveAttribute("aria-expanded", "true");
       const popupId = await select.getAttribute("aria-controls");
       const dropdown = page.locator(`.ant-select-dropdown:has([id="${popupId}"])`);
+      if (label === "Payment method / 收款方式") {
+        await expect(dropdown.locator(".ant-select-item-option").filter({ hasText: /^Trade-in credit$/ })).toBeVisible();
+      }
       await dropdown.locator(".ant-select-item-option").filter({ hasText: option }).click();
       await expect(select).toHaveAttribute("aria-expanded", "false");
     };
     await choose("Payment method / 收款方式", "Trade-in credit");
+    await expect(dialog.getByText("Trade-in credit", { exact: true }).filter({ visible: true }).first()).toBeVisible();
     await choose("Trade-in vehicle / 置换车辆", "OLD1234");
     if (width === 820) {
       await expect(dialog.getByRole("combobox", { name: "Sales invoice book / 销售发票账套" })).toBeDisabled();
@@ -481,6 +485,7 @@ for (const width of [320, 820, 1440]) {
     await dialog.getByRole("button", { name: "Review credit / 检查抵扣" }).click();
     await page.getByRole("button", { name: "Add credit / 添加抵扣" }).click();
     const details = page.getByRole("dialog", { name: "Sales invoice & collection details / 销售发票与收款详情" });
+    await expect(details.getByText("Trade-in credit", { exact: true })).toBeVisible();
     await expect(details.getByText("OLD1234")).toBeVisible();
     await expect(details.getByText("Awaiting posting / 待入账")).toBeVisible();
     await expect(details.getByRole("button", { name: "Post credit / 抵扣入账" })).toBeDisabled();
@@ -668,4 +673,63 @@ test("verified missing seller bank debt replaces only the selected record after 
   dialog = page.getByRole("dialog", { name: /Review and replace seller settlement/ });
   await expect(dialog.getByRole("spinbutton", { name: /Outstanding bank debt/ })).toHaveValue("700.00");
   expect(writes).toHaveLength(1);
+});
+
+
+test("sales bank and loan information distinguishes issued, loan-only and uncertain records", async ({ page, context }) => {
+  test.setTimeout(60_000);
+  const vehicles = ["ISSUED", "LOAN", "MULTI", "NONE", "SNAP"].map((suffix, index) => ({
+    id: `bank-vehicle-${index}`, plateNumber: `QA${suffix}`, year: 2020, make: "Honda", model: "City",
+    status: "Available", stockOwner: "YSHeng"
+  }));
+  const payments = vehicles.map((vehicle, index) => ({
+    id: `bank-payment-${index}`, vehicleId: vehicle.id, customerId: `customer-${index}`,
+    financeWorkflowVersion: 2, status: "Pending", receivableStatus: "ReadyToCollect",
+    nettPrice: 50000, collectedAmount: 0, balanceAmount: 50000, availableToAllocate: 50000,
+    createdAt: "2026-12-01T00:00:00Z", invoice: { id: `invoice-${index}`, invoiceNumber: `QA-${index}`, amount: 50000 },
+    collections: []
+  }));
+  const bankStatuses = [
+    { paymentRecordId: payments[0].id, source: "BankInvoice", bankName: "PBB", loanAmount: 35000, status: "Posted" },
+    { paymentRecordId: payments[1].id, source: "Loan", bankName: "CIMB", loanAmount: 22000, status: "Pending" },
+    { paymentRecordId: payments[2].id, source: "Ambiguous", bankName: null, loanAmount: null, status: null },
+    { paymentRecordId: payments[3].id, source: "Unavailable", bankName: null, loanAmount: null, status: null },
+    { paymentRecordId: payments[4].id, source: "InvoiceSnapshot", bankName: "RHB", loanAmount: null, status: null }
+  ];
+  let unavailable = false;
+  await context.addInitScript(() => localStorage.setItem(
+    `ysheng:module-guide:v2:${encodeURIComponent("responsive-test:BossAdmin")}:${encodeURIComponent("/finance")}`, "seen"));
+  await context.route("**/api/**", route => {
+    const request = route.request(), path = new URL(request.url()).pathname;
+    if (request.method() !== "GET") return route.fulfill({ status: 422, json: { message: "Synthetic write blocked" } });
+    if (path === "/api/vehicle-lookup") return route.fulfill({ json: vehicles });
+    if (path === "/api/payments") return route.fulfill({ json: payments });
+    if (path === "/api/bank-invoices/sales-status") return unavailable
+      ? route.fulfill({ status: 503, json: { message: "Synthetic bank lookup failed" } })
+      : route.fulfill({ json: bankStatuses });
+    return route.fulfill({ json: fixtureTemplate[path] ?? [] });
+  });
+  await page.addLocatorHandler(page.locator(".ant-tour-close"), () => page.locator(".ant-tour-close").click());
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/finance?tab=payments");
+    const row = plate => (width < 768 ? page.locator(".financeV2MobileCard") : page.locator("tr")).filter({ hasText: plate });
+    await expect(row("QAISSUED").getByText(/PBB.*35,000.00/)).toBeVisible();
+    await expect(row("QAISSUED").getByText(/Posted/)).toBeVisible();
+    await expect(row("QALOAN").getByText(/CIMB.*22,000.00/)).toBeVisible();
+    await expect(row("QALOAN").getByText(/Bank invoice not issued/)).toBeVisible();
+    await expect(row("QAMULTI").getByText(/Multiple matching loans/)).toBeVisible();
+    await expect(row("QANONE").getByText(/Loan details unavailable/)).toBeVisible();
+    await expect(row("QASNAP").getByText(/RHB.*Amount not recorded/)).toBeVisible();
+    await expect(row("QASNAP").getByText(/Status unavailable/)).toBeVisible();
+    await row("QALOAN").getByRole("button", { name: "Details" }).click();
+    const details = page.getByRole("dialog").filter({ hasText: "Bank & loan" });
+    await expect(details.getByText(/CIMB.*22,000.00/)).toBeVisible();
+    await expect(details.getByText(/Bank invoice not issued/)).toBeVisible();
+    await details.getByRole("button", { name: /Close/ }).first().click();
+  }
+  unavailable = true;
+  await page.reload();
+  await expect(page.getByText(/Synthetic bank lookup failed/)).toBeVisible();
+  await expect(page.getByText("Unavailable / 暂时无法读取").filter({ visible: true }).first()).toBeVisible();
 });

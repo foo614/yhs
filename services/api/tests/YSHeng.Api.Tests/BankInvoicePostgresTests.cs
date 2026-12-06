@@ -17,6 +17,98 @@ namespace YSHeng.Api.Tests;
 public sealed class BankInvoicePostgresTests
 {
     [BankInvoicePostgresFact]
+    public async Task Sales_bank_summary_uses_only_a_verified_matching_sale_and_lender()
+    {
+        var connection = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("WHATSAPP_TEST_POSTGRES")) { Pooling = false };
+        Assert.Contains(connection.Host, new[] { "127.0.0.1", "localhost" });
+        Assert.Equal("whatsapp_ci", connection.Database);
+        var database = "bank_summary_test_" + Guid.NewGuid().ToString("N");
+        await using (var admin = new NpgsqlConnection(connection.ConnectionString))
+        {
+            await admin.OpenAsync();
+            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\"", admin);
+            await create.ExecuteNonQueryAsync();
+        }
+        connection.Database = database;
+        await using var factory = new BankInvoiceFactory(connection.ConnectionString);
+        using var boss = factory.CreateClient();
+        await LoginAsync(boss, "bank-copy-admin@example.test");
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var buyer = new Customer { Name = "Synthetic buyer" };
+        var otherBuyer = new Customer { Name = "Synthetic other buyer" };
+        var vehicle = new Vehicle { PlateNumber = "QATEST1", CustomerId = buyer.Id };
+        var partialCar = new Vehicle { PlateNumber = "QATEST2", CustomerId = buyer.Id };
+        var cashCar = new Vehicle { PlateNumber = "QATEST3", CustomerId = buyer.Id };
+        var ambiguousCar = new Vehicle { PlateNumber = "QATEST4", CustomerId = buyer.Id };
+        var historicalCar = new Vehicle { PlateNumber = "QATEST5", CustomerId = otherBuyer.Id };
+        var legacyCar = new Vehicle { PlateNumber = "QATEST6", CustomerId = buyer.Id };
+        var payment = new PaymentRecord { VehicleId = vehicle.Id, CustomerId = buyer.Id, FinanceWorkflowVersion = 2 };
+        var partial = new PaymentRecord { VehicleId = partialCar.Id, CustomerId = buyer.Id, FinanceWorkflowVersion = 2 };
+        var cash = new PaymentRecord { VehicleId = cashCar.Id, CustomerId = buyer.Id, FinanceWorkflowVersion = 2 };
+        var ambiguous = new PaymentRecord { VehicleId = ambiguousCar.Id, CustomerId = buyer.Id, FinanceWorkflowVersion = 2 };
+        var oldSale = new PaymentRecord { VehicleId = historicalCar.Id, CustomerId = buyer.Id, FinanceWorkflowVersion = 2 };
+        var laterSale = new PaymentRecord { VehicleId = historicalCar.Id, CustomerId = otherBuyer.Id, FinanceWorkflowVersion = 1 };
+        var oldLegacy = new PaymentRecord { VehicleId = legacyCar.Id, CustomerId = buyer.Id, FinanceWorkflowVersion = 1 };
+        var newSale = new PaymentRecord { VehicleId = legacyCar.Id, CustomerId = buyer.Id, FinanceWorkflowVersion = 2 };
+        var historicalInvoice = new FinanceInvoice { PaymentRecordId = oldSale.Id, VehicleId = historicalCar.Id, CustomerId = buyer.Id, InvoiceNumber = "SYN-SNAPSHOT", LoanBankName = "Historical Bank" };
+        var loan = new LoanApplication { VehicleId = vehicle.Id, CustomerId = buyer.Id, Status = LoanStatus.Done, LouApproved = true, LoanBank = "Old Bank", LoanAmount = 99999m };
+        var partialLoan = new LoanApplication { VehicleId = partialCar.Id, CustomerId = buyer.Id, Status = LoanStatus.Approved, LouApproved = true, LoanBank = "Different Bank", LoanAmount = 99999m };
+        var chosen = new LoanBankOption { LoanApplicationId = loan.Id, Status = LoanBankOptionStatus.Approved, IsSelected = true, BankName = "Selected Bank", LoanAmount = 25000m };
+        var partialChosen = new LoanBankOption { LoanApplicationId = partialLoan.Id, Status = LoanBankOptionStatus.Approved, IsSelected = true, BankName = "Partial Bank" };
+        var firstLoan = new LoanApplication { VehicleId = ambiguousCar.Id, CustomerId = buyer.Id, Status = LoanStatus.Done };
+        var secondLoan = firstLoan with { Id = Guid.NewGuid() };
+        var laterLoan = new LoanApplication { VehicleId = historicalCar.Id, CustomerId = otherBuyer.Id, Status = LoanStatus.Done, LouApproved = true, LoanBank = "Later Bank", LoanAmount = 80000m };
+        var wrongBuyerLoan = new LoanApplication { VehicleId = cashCar.Id, CustomerId = otherBuyer.Id, Status = LoanStatus.Done, LouApproved = true, LoanBank = "Wrong Buyer Bank", LoanAmount = 40000m };
+        var legacyLoan = new LoanApplication { VehicleId = legacyCar.Id, CustomerId = buyer.Id, Status = LoanStatus.Done, LouApproved = true, LoanBank = "Old Legacy Bank", LoanAmount = 20000m };
+        db.AddRange(buyer, otherBuyer, vehicle, partialCar, cashCar, ambiguousCar, historicalCar, legacyCar, payment, partial, cash, ambiguous, oldSale, laterSale, oldLegacy, newSale, historicalInvoice,
+            loan, partialLoan, chosen, partialChosen, firstLoan, secondLoan, laterLoan, wrongBuyerLoan, legacyLoan);
+        await db.SaveChangesAsync();
+
+        async Task<JsonElement> Read(Guid id)
+        {
+            var rows = await boss.GetFromJsonAsync<JsonElement>("/api/bank-invoices/sales-status");
+            return rows.EnumerateArray().Single(row => row.GetProperty("paymentRecordId").GetGuid() == id);
+        }
+        var summary = await Read(payment.Id);
+        Assert.Equal("Loan", summary.GetProperty("source").GetString());
+        Assert.Equal("Selected Bank", summary.GetProperty("bankName").GetString());
+        Assert.Equal(25000m, summary.GetProperty("loanAmount").GetDecimal());
+        var partialSummary = await Read(partial.Id);
+        Assert.Equal("Partial Bank", partialSummary.GetProperty("bankName").GetString());
+        Assert.Equal(JsonValueKind.Null, partialSummary.GetProperty("loanAmount").ValueKind);
+        Assert.Equal("Unavailable", (await Read(cash.Id)).GetProperty("source").GetString());
+        Assert.Equal("Ambiguous", (await Read(ambiguous.Id)).GetProperty("source").GetString());
+        var historical = await Read(oldSale.Id);
+        Assert.Equal("InvoiceSnapshot", historical.GetProperty("source").GetString());
+        Assert.Equal("Historical Bank", historical.GetProperty("bankName").GetString());
+        Assert.Equal(JsonValueKind.Null, historical.GetProperty("loanAmount").ValueKind);
+        Assert.Equal("Ambiguous", (await Read(newSale.Id)).GetProperty("source").GetString());
+
+        var louFile = new DocumentBlob { VehicleId = vehicle.Id, Category = FileCategory.LoanOriginalDocument, FileName = "synthetic.pdf", Content = [1] };
+        var reviewedLou = new LoanBankLouDocument { DocumentId = louFile.Id, BankOptionId = chosen.Id, ReviewedAt = DateTime.UtcNow, BankName = "Reviewed Bank", LoanAmount = 24000m };
+        db.AddRange(louFile, reviewedLou);
+        db.Entry(loan).CurrentValues.SetValues(loan with { FinalLouDocumentId = louFile.Id });
+        await db.SaveChangesAsync();
+        var reviewed = await Read(payment.Id);
+        Assert.Equal("Reviewed Bank", reviewed.GetProperty("bankName").GetString());
+        Assert.Equal(24000m, reviewed.GetProperty("loanAmount").GetDecimal());
+
+        var issued = new BankInvoice { LoanId = loan.Id, VehicleId = vehicle.Id, CustomerId = buyer.Id, PaymentRecordId = payment.Id,
+            BankName = "Issued Bank", LoanAmount = 23000m, InvoiceDate = BusinessClock.Today(), IssuedAt = DateTime.UtcNow, PostedDate = BusinessClock.Today() };
+        db.Add(issued);
+        await db.SaveChangesAsync();
+        var issuedSummary = await Read(payment.Id);
+        Assert.Equal("BankInvoice", issuedSummary.GetProperty("source").GetString());
+        Assert.Equal("Issued Bank", issuedSummary.GetProperty("bankName").GetString());
+        Assert.Equal(23000m, issuedSummary.GetProperty("loanAmount").GetDecimal());
+        Assert.Equal("Posted", issuedSummary.GetProperty("status").GetString());
+        db.Add(new LoanApplication { VehicleId = vehicle.Id, CustomerId = buyer.Id, Status = LoanStatus.Submitted });
+        await db.SaveChangesAsync();
+        Assert.Equal("BankInvoice", (await Read(payment.Id)).GetProperty("source").GetString());
+    }
+
+    [BankInvoicePostgresFact]
     public async Task Confirmed_unrecorded_bank_debt_replaces_only_the_reviewed_open_historical_record()
     {
         var connection = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("WHATSAPP_TEST_POSTGRES")) { Pooling = false };

@@ -62,5 +62,6 @@ it("limits the default aging rule to completed bank statuses", () => {
   expect(settledInvoiceHidden(paid, posted, "2026-12-07")).toBe(false);
   expect(settledInvoiceHidden(paid, posted, "2026-12-08")).toBe(true);
   expect(settledInvoiceHidden(paid, { ...posted, status: "Pending" }, "2026-12-08")).toBe(false);
+  expect(settledInvoiceHidden(paid, { ...posted, status: null }, "2026-12-08")).toBe(false);
   expect(settledInvoiceHidden({ ...paid, balanceAmount: 50 }, posted, "2026-12-08")).toBe(false);
 });

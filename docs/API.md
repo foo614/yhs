@@ -463,7 +463,8 @@ First-deploy assumptions: no pre-existing Finance V2 invoice can already have an
 | `GET` | `/api/booking-deposits/{id}/receipt/content`, `/api/booking-deposits/{id}/evidence/content` | Download the protected receipt or supporting evidence with record-level access. |
 | `POST` | `/api/booking-deposits/{id}/link` | Apply the full confirmed deposit to the issued sales invoice for the same buyer, vehicle and company. The original receipt stays attached. Repeating the link has no further effect on the balance. |
 | `POST` | `/api/booking-deposits/{id}/reverse` | Boss Admin records a reversal with its reason. A reversal does not establish a customer refund. |
-| `GET` | `/api/bank-invoices`, `/api/bank-invoices/eligible-loans`, `/api/bank-invoices/sales-status` | Finance register, eligible approved loans, and disbursement status for matched sales records. |
+| `GET` | `/api/bank-invoices`, `/api/bank-invoices/eligible-loans` | Finance register and approved loans eligible for a bank invoice. |
+| `GET` | `/api/bank-invoices/sales-status` | Returns bank, loan amount and source per Finance V2 sale. Issued bank invoices supply posting and disbursement status. A matched loan can supply approved terms, and a sales invoice can supply its recorded lender alone. Missing or ambiguous matches may have null values. |
 | `GET` / `POST` | `/api/bank-invoices/defaults?loanId={id}` (GET), `/api/bank-invoices` (POST) | Prepare and edit a bank copy from the selected loan. Saving uses the current version. The buyer’s sales receivable is maintained separately. |
 | `POST` / `GET` | `/api/bank-invoices/{id}/issue` (POST), `/api/bank-invoices/{id}/content` (GET) | Issue the bank invoice and retain its printable PDF. Saved drafts can be previewed before issue. |
 | `POST` | `/api/bank-invoices/{id}/post` | Register the actual bank-document dispatch date and calculate the Boss Admin follow-up after three working days. Qualifying disbursements clear the reminder. |
