@@ -792,6 +792,8 @@ The additive assistant schema includes `WhatsAppVehicleIntakeDrafts`; enable it 
 
 ## Johor public holidays
 
+HR Payroll and Boss Admin can view the Johor Holiday Calendar in Settings. Boss Admin can also add or edit dates and review the automatic sync status there.
+
 Authenticated back-office users can read `GET /api/hr/public-holidays?year=2026`. BossAdmin can create and update holidays using `POST /api/hr/public-holidays` and `PUT /api/hr/public-holidays/{id}`. Write fields are `date`, `name`, `isSubstitute`, `sourceTitle`, `sourceUrl`, and optional `notes`. Writes retain actor audit metadata.
 
 BossAdmin can read `GET /api/hr/public-holidays/import-status?year=2026` for source, last attempt/success, next attempt, imported/manual counts and failure/conflict information. The existing enabled application worker checks the current Malaysia year, retries failed imports daily and rechecks successful imports weekly. New-year records make the next annual import due. Official date changes requiring review are surfaced as conflicts. Manual holiday edits are retained.

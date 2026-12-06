@@ -63,7 +63,7 @@ export const routeAccess: RouteAccess[] = [
   { path: "/leads", roles: ["BossAdmin", "Sales"] },
   { path: "/audit-log", roles: ["BossAdmin"] },
   { path: "/hr-salary", roles: assignableStaffRoles },
-  { path: "/admin", roles: ["BossAdmin"] }
+  { path: "/admin", roles: ["BossAdmin", "HrSalary"] }
 ];
 
 export function isRouteVisibleInNavigation(_path: AppRoutePath) {

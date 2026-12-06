@@ -259,7 +259,7 @@ export async function runResponsiveWidth({ page, context, width, output, visualE
   const results = [];
   await mkdir(output, { recursive: true });
   await context.addInitScript(({ routes }) => {
-  for (const role of ["BossAdmin", "Sales"])
+  for (const role of ["BossAdmin", "HrSalary", "Sales"])
     for (const route of routes) localStorage.setItem(`ysheng:module-guide:v2:${encodeURIComponent(`responsive-test:${role}`)}:${encodeURIComponent(`/${route}`)}`, "seen");
   }, { routes: [...new Set([...routes, "loans", "delivery"])] });
 fixtures["/api/whatsapp/assistant/connection"] = { enabled: false, state: "Disabled", language: "ms" };
@@ -1406,10 +1406,8 @@ try {
           await requestLeave.click();
           await expect(leaveDialog.getByLabel(/Reason/)).toHaveValue("");
           await leaveDialog.getByRole("button", { name: /Cancel/ }).click();
-          await page.getByRole("button", { name: /Add supplemental holiday/ }).click();
-          const holiday = page.getByRole("dialog", { name: /Add Johor holiday/ });
-          await expect(holiday.getByLabel(/Source title/)).toHaveValue("Johor official public holiday notice");
-          await holiday.getByRole("button", { name: /Cancel/ }).click();
+          await expect(page.getByText("Holiday Calendar / Johor Default / 假期日历", { exact: true })).toHaveCount(0);
+          await expect(page.getByRole("button", { name: /Add supplemental holiday/ })).toHaveCount(0);
 
           await activateSection("Pay Slip / 薪资单");
           const bar = page.locator(".hrPayslipPeriodBar");
@@ -1801,6 +1799,58 @@ try {
         await expect(personalCalendar.getByRole("region", { name: "Selected day leave / 当日请假" })).toHaveCount(0);
         await expect(personalCalendar.getByRole("button", { name: /Add shift/ })).toHaveCount(0);
         await expect(personalCalendar.getByRole("button", { name: /Accept \/ 接受/ })).toBeVisible();
+        fixtures["/api/auth/me"] = { ...fixtures["/api/auth/me"], roles: ["BossAdmin"] };
+      }
+      if (checkInteractions && route === "admin") {
+        await activateSection("Holiday Calendar / Johor Default / 假期日历");
+        await expect(page.getByText("2026-09-16 · Hari Malaysia", { exact: true })).toBeVisible();
+        await expect(page.getByText(/Automatic source sync/)).toBeVisible();
+        await inspect("settings-holiday-calendar", width);
+        await page.getByRole("button", { name: /Add supplemental holiday/ }).click();
+        const holiday = page.getByRole("dialog", { name: /Add Johor holiday/ });
+        await expect(holiday.getByLabel(/Source title/)).toHaveValue("Johor official public holiday notice");
+        await inspect("settings-holiday-editor", width);
+        await holiday.getByRole("button", { name: /Cancel/ }).click();
+        await page.getByRole("button", { name: "Edit / 编辑" }).click();
+        const holidayEdit = page.getByRole("dialog", { name: /Edit Johor holiday/ });
+        await expect(holidayEdit.getByLabel(/Holiday name/)).toHaveValue("Hari Malaysia");
+        if (width === 390) {
+          const revisedNotes = "Synthetic source note";
+          await page.route("**/api/hr/public-holidays/holiday-1", async route => {
+            expect(route.request().method()).toBe("PUT");
+            const update = route.request().postDataJSON();
+            const record = { ...fixtures["/api/hr/public-holidays"][0], ...update };
+            fixtures["/api/hr/public-holidays"] = [record];
+            await route.fulfill({ json: record });
+          }, { times: 1 });
+          await holidayEdit.getByLabel(/Notes/).fill(revisedNotes);
+          await holidayEdit.getByRole("button", { name: "Save / 保存" }).click();
+          await expect(holidayEdit).toBeHidden();
+          await expect(page.getByText(revisedNotes, { exact: false })).toBeVisible();
+        } else {
+          await holidayEdit.getByRole("button", { name: /Cancel/ }).click();
+        }
+      }
+      if (checkInteractions && route === "admin" && width === 390) {
+        const requestedAdminData = [];
+        const requestListener = request => {
+          const path = new URL(request.url()).pathname;
+          if (path.startsWith("/api/admin/") || path === "/api/hr/public-holidays/import-status" || path === "/api/audit-log") {
+            requestedAdminData.push(path);
+          }
+        };
+        fixtures["/api/auth/me"] = { ...fixtures["/api/auth/me"], roles: ["HrSalary"] };
+        page.on("request", requestListener);
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await expect(page.getByRole("heading", { name: "Settings / 系统设置" })).toBeVisible();
+        await expect(page.getByRole("heading", { name: /^2026-09-16 · Hari Malaysia$/i })).toBeVisible();
+        await expect(page.getByText(/Synthetic source note/i)).toBeVisible();
+        await expect(page.getByRole("button", { name: /Add supplemental holiday|Edit \/ 编辑/ })).toHaveCount(0);
+        await expect(page.getByText(/Automatic source sync|Staff Users \/ 员工账号/)).toHaveCount(0);
+        await inspect("hr-settings-holiday-calendar", width);
+        expect(requestedAdminData).toEqual([]);
+        page.off("request", requestListener);
+        fixtures["/api/auth/me"] = { ...fixtures["/api/auth/me"], roles: ["BossAdmin"] };
       }
       if (checkInteractions && route === "vehicles") {
         // Exercise the Sales-only request action, without submitting a mutation.

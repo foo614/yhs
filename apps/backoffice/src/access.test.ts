@@ -51,6 +51,9 @@ describe("backoffice role access", () => {
     expect(canAccessRoute(["Delivery"], "/customer-360")).toBe(true);
     expect(canAccessRoute(["HrSalary"], "/hr-salary")).toBe(true);
     expect(canAccessRoute(["HrSalary"], "/vehicles")).toBe(false);
+    expect(canAccessRoute(["HrSalary"], "/admin")).toBe(true);
+    expect(canAccessRoute(["Sales"], "/admin")).toBe(false);
+    expect(canAccessRoute(["Finance"], "/admin")).toBe(false);
     expect(canAccessRoute(["Sales"], "/hr-salary")).toBe(true);
   });
 

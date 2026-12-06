@@ -1,3 +1,4 @@
+import { publicHolidaySettingsLabel } from "./modules/settings/PublicHolidaySettings";
 import type { AppRoutePath } from "./access";
 
 export type ModuleGuideStep = Readonly<{
@@ -1119,7 +1120,7 @@ const hrSelfServiceSections: readonly ModuleGuideSection[] = [
     requiredItems: ["Leave type", "Start/end dates", "AM/PM sessions", "Positive calculated days"],
     completeWhen: "The request is submitted with a visible status and the MC is attached when operationally expected.",
     handoff: "HR or Admin decides; approved leave updates the balance.",
-    warnings: ["Reason and MC are currently optional at submission.", "The current UI has no Cancel action.", "Johor public holidays are sourced from persisted official records; Boss Admin maintains supplemental notices with a source URL."]
+    warnings: ["Reason and MC are currently optional at submission.", "The current UI has no Cancel action.", "Johor public holidays use official records maintained by Boss Admin in Settings."]
   },
   {
     key: "balances",
@@ -1182,7 +1183,7 @@ const hrManagementSections: readonly ModuleGuideSection[] = [
     requiredItems: ["Leave type", "Start/end dates", "AM/PM sessions", "Positive calculated days", "A request belonging to another staff member when deciding"],
     completeWhen: "The request is Pending, Approved, or Rejected and the resulting balance is correct.",
     handoff: "AL/MC Control and Admin Staff Calendar where applicable.",
-    warnings: ["A manager cannot approve their own request.", "MC is optional at creation and may be uploaded later.", "The current UI has no Cancel action."]
+    warnings: ["A manager cannot approve their own request.", "MC is optional at creation and may be uploaded later.", "The current UI has no Cancel action.", "Check official Johor holiday dates in Settings."]
   },
   {
     key: "balances",
@@ -1308,6 +1309,30 @@ const hrBossGuide: ModuleGuideDefinition = {
   completionReminder: "HR data and office-network rules are sensitive. Verify the staff member, period, and CIDR before saving."
 };
 
+const hrSettingsGuide: ModuleGuideDefinition = {
+  path: "/admin",
+  title: "Settings / 系统设置",
+  roleLabel: "HR holiday reference / 人事假期参考",
+  summary: "Check the official Johor dates and source notices used in the shared calendar and new leave calculations.",
+  quickSteps: [
+    { title: "Review dates / 核对日期", description: "Check the holiday date and any replacement day in Holiday Calendar." },
+    { title: "Verify the source / 核实来源", description: "Open the official notice linked under the holiday." },
+    { title: "Report a difference / 报告差异", description: "Give Boss Admin the date and source notice for review." }
+  ],
+  sections: [{
+    key: "public-holidays",
+    label: publicHolidaySettingsLabel,
+    kind: "section",
+    audience: "HR Payroll",
+    purpose: "Reference the official Johor holiday dates before reviewing a leave request.",
+    actions: ["Check the displayed holiday and replacement dates.", "Open the source notice for any date that needs confirmation."],
+    requiredItems: ["Holiday date and source notice"],
+    completeWhen: "The date has been checked against the official notice.",
+    warnings: ["Existing leave requests retain their recorded day counts."]
+  }],
+  completionReminder: "Use the holiday date and official source when raising a correction with Boss Admin."
+};
+
 const adminGuide: ModuleGuideDefinition = {
   path: "/admin",
   title: "Settings / 系统设置",
@@ -1324,7 +1349,7 @@ const adminGuide: ModuleGuideDefinition = {
     },
     {
       title: "Configure shared references / 设置共用资料",
-      description: "Manage AI limits, QR enquiry, make and model values, and review role or audit information carefully."
+      description: "Manage AI limits, QR enquiry, make and model values, and the Johor Holiday Calendar."
     }
   ],
   sections: [
@@ -1401,6 +1426,17 @@ const adminGuide: ModuleGuideDefinition = {
       warnings: ["The listing is explanatory; server API policy remains authoritative."]
     },
     {
+      key: "public-holidays",
+      label: publicHolidaySettingsLabel,
+      kind: "tab",
+      audience: "Boss Admin",
+      purpose: "Review official Johor holidays and maintain supplemental dates with a source.",
+      actions: ["Check the automatic sync status and official notice.", "Add or edit a holiday with the correct date, name, and source."],
+      requiredItems: ["Holiday date, name, and source URL"],
+      completeWhen: "The holiday appears with the intended date and official source.",
+      warnings: ["Existing leave requests retain their recorded day counts."]
+    },
+    {
       key: "audit",
       label: "Audit Log / 操作记录",
       kind: "tab",
@@ -1447,6 +1483,8 @@ export function moduleGuideForPath(path: AppRoutePath, roles: readonly string[])
     if (roles.includes("HrSalary")) return hrManagementGuide;
     return hrSelfServiceGuide;
   }
+
+  if (path === "/admin" && roles.includes("HrSalary") && !roles.includes("BossAdmin")) return hrSettingsGuide;
 
   if (path === "/customer-360") {
     const canViewIdentity = roles.some((role) => ["BossAdmin", "Sales", "Loan", "Finance"].includes(role));

@@ -96,6 +96,7 @@ import { Customer360Page } from "./modules/customers/Customer360Page";
 import { HrSalaryPage as HrSalaryModulePage } from "./modules/hr/HrSalaryPage";
 import { AiUsageSnapshotDescriptions, OcrOperationalGuidance } from "./modules/settings/AiUsagePanel";
 import { ShowroomEnquiryQrSettings } from "./modules/settings/ShowroomEnquiryQrSettings";
+import { PublicHolidaySettings, publicHolidaySettingsLabel } from "./modules/settings/PublicHolidaySettings";
 import { VehicleCatalogSettings } from "./modules/settings/VehicleCatalogSettings";
 import { StaffWhatsAppSettings } from "./modules/settings/StaffWhatsAppSettings";
 import { StaffWhatsAppConnection } from "./modules/settings/StaffWhatsAppConnection";
@@ -1661,7 +1662,6 @@ export default function App() {
   attendanceNetworks={hrAttendanceNetworks}
               leaveRequests={hrLeaveRequests}
               publicHolidays={hrPublicHolidays}
-               publicHolidayImportStatus={hrPublicHolidayImportStatus}
               leaveBalances={hrLeaveBalances}
               leavePolicies={hrLeavePolicies}
               leaveAdjustments={hrLeaveAdjustments}
@@ -1698,12 +1698,6 @@ export default function App() {
               }}
               onCreateLeave={(leave) => runHrEntrySave(() => createHrLeaveRequest(leave), (record) => setHrLeaveRequests((items) => [record, ...items]), "Leave request submitted")}
               onDecideLeave={(leaveId, status, decisionNotes) => runUpdate(() => decideHrLeaveRequest(leaveId, status, decisionNotes), (record) => setHrLeaveRequests((items) => replaceById(items, record)), status === "Approved" ? "Leave approved" : "Leave rejected")}
-              onCreatePublicHoliday={async (input) => {
-                await runHrEntrySave(() => createHrPublicHoliday(input), (record) => setHrPublicHolidays((items) => [...items, record].sort((a, b) => a.date.localeCompare(b.date))), "Public holiday added");
-              }}
-              onUpdatePublicHoliday={async (id, input) => {
-                await runHrEntrySave(() => updateHrPublicHoliday(id, input), (record) => setHrPublicHolidays((items) => replaceById(items, record)), "Public holiday updated");
-              }}
               onUploadMc={async (leaveId, file) => {
                 await runHrEntrySave(() => uploadHrMedicalCertificate(leaveId, file), (document) => {
                   setHrLeaveRequests((items) => items.map((item) => item.id === leaveId ? { ...item, medicalCertificateDocumentId: document.id } : item));
@@ -1745,8 +1739,19 @@ export default function App() {
             />
           )}
           {pathname === "/audit-log" && <AuditLogPage auditLog={auditLog} filters={auditLogFilters} onSearch={handleAuditLogSearch} />}
-          {pathname === "/admin" && (
+          {pathname === "/admin" && (currentRoles.includes("BossAdmin") ? (
             <AdminPage
+              holidaySettings={<PublicHolidaySettings
+                canManage
+                publicHolidays={hrPublicHolidays}
+                publicHolidayImportStatus={hrPublicHolidayImportStatus}
+                onCreatePublicHoliday={async (input) => {
+                  await runHrEntrySave(() => createHrPublicHoliday(input), (record) => setHrPublicHolidays((items) => [...items, record].sort((a, b) => a.date.localeCompare(b.date))), "Public holiday added");
+                }}
+                onUpdatePublicHoliday={async (id, input) => {
+                  await runHrEntrySave(() => updateHrPublicHoliday(id, input), (record) => setHrPublicHolidays((items) => replaceById(items, record)), "Public holiday updated");
+                }}
+              />}
               auditLog={auditLog}
               staffUsers={staffUsers}
               onCreateStaffUser={(user) => runCreate(() => createStaffUser(user), (record) => setStaffUsers((items) => [record, ...items]), "Staff user created")}
@@ -1758,7 +1763,11 @@ export default function App() {
               auditLogFilters={auditLogFilters}
               onSearchAuditLog={handleAuditLogSearch}
             />
-          )}
+          ) : (
+            <ProCard title={publicHolidaySettingsLabel}>
+              <PublicHolidaySettings canManage={false} publicHolidays={hrPublicHolidays} />
+            </ProCard>
+          ))}
           </div>
           <ModuleGuideExperience
             guide={activeModuleGuide}
@@ -2036,7 +2045,7 @@ function ModuleCommandBar({
         </div>
       </div>
       <div className="moduleCommandAside">
-        {(pathname !== "/dashboard" || roles.includes("BossAdmin")) && <div className="moduleStats">
+        {((pathname !== "/dashboard" && pathname !== "/admin") || roles.includes("BossAdmin")) && <div className="moduleStats">
           {stats.map((stat) => (
             <span key={stat.label}>
               <strong>{stat.value}</strong>
@@ -5609,6 +5618,7 @@ function AuditLogPage({ auditLog, filters, onSearch }: { auditLog: AuditLog[]; f
 }
 
 function AdminPage({
+  holidaySettings,
   auditLog,
   auditLogFilters,
   staffUsers,
@@ -5620,6 +5630,7 @@ function AdminPage({
   onUpdateStaffBrokerGrade,
   onSearchAuditLog
 }: {
+  holidaySettings: ReactNode;
   auditLog: AuditLog[];
   auditLogFilters: AuditLogFilters;
   staffUsers: StaffUser[];
@@ -6150,6 +6161,7 @@ function AdminPage({
           { key: "showroom-enquiry", label: "QR Enquiry / 二维码询问", children: <ShowroomEnquiryQrSettings /> },
           { key: "vehicle-catalog", label: "Make & Model / 品牌车型", children: <VehicleCatalogSettings /> },
           { key: "whatsapp", label: "Staff WhatsApp / 员工 WhatsApp", children: <StaffWhatsAppSettings staffUsers={staffUsers} /> },
+          { key: "public-holidays", label: publicHolidaySettingsLabel, children: holidaySettings },
           { key: "roles", label: "RBAC Listing / 角色权限", children: <RbacListing /> },
           { key: "audit", label: "Audit Log / 操作记录", children: <AuditLogRecords auditLog={auditLog} filters={auditLogFilters} onSearch={onSearchAuditLog} /> }
         ]}
