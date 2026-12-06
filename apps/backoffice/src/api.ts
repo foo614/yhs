@@ -1613,6 +1613,7 @@ export type HrOfficeAdminDuty = Pick<HrOfficeAdminMember, "staffUserId" | "staff
 };
 
 export type HrOfficeAdminCalendar = {
+  nextPersonalDuty: HrOfficeAdminDuty | null;
   today: string;
   roster: HrOfficeAdminMember[];
   rosterCandidates: HrOfficeAdminMember[];

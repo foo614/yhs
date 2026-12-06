@@ -352,6 +352,24 @@
   font-size: 18px;
 }
 
+.officePersonalDuty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid #cddfd8;
+  border-radius: 8px;
+  background: #f5faf7;
+}
+
+.officePersonalDuty h3 { margin: 0 0 4px; font-size: 15px; }
+.officePersonalDuty strong { font-size: 18px; }
+.officePersonalDuty p { margin: 4px 0 0; }
+.officePersonalDuty .ant-btn, .officeRestDates .ant-radio-wrapper { min-height: 44px; }
+.officeRestDates.ant-radio-group { display: grid; }
+
 .officeAdminCalendar .hrEntryActions {
   justify-content: flex-start;
 }

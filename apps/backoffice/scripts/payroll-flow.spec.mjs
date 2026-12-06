@@ -34,6 +34,10 @@ test("Office Admin staff save only their own rest day and HR exchanges Sunday du
         return reply({
           today: "2026-12-30", roster: candidates, rosterCandidates: manager ? candidates : [], memberships,
           holidayDates: ["2027-01-10"].filter(date => date >= from && date <= to),
+          nextPersonalDuty: manager ? null : {
+            ...duties.find(duty => duty.staffUserId === alice.staffUserId),
+            canReassign: false, isHoliday: false, assignmentConflicts: false, restDateConflicts: false
+          },
           duties: duties.filter(duty => duty.sundayDate >= from && duty.sundayDate <= to).map(duty => ({
             ...duty, canReassign: manager, isHoliday: false, assignmentConflicts: false, restDateConflicts: false,
             eligibleRestDates: manager || duty.staffUserId === alice.staffUserId ? duty.eligibleRestDates : []
@@ -88,13 +92,15 @@ test("Office Admin staff save only their own rest day and HR exchanges Sunday du
   await chooseDate(10, "Public holiday");
   await expect(page.getByRole("region", { name: /Office Admin coverage/ }).getByText(/Public holiday/)).toBeVisible();
   await chooseDate(17, ben.staffDisplayName);
-  await expect(page.getByRole("button", { name: /Choose rest day|Manage roster|Exchange Sundays/ })).toHaveCount(0);
-  await chooseDate(3, alice.staffDisplayName);
-  await page.getByRole("button", { name: /Choose rest day/ }).click();
+  const coverage = page.getByRole("region", { name: /Office Admin coverage/ });
+  await expect(coverage.getByRole("button", { name: /Choose rest day|Manage roster|Exchange Sundays/ })).toHaveCount(0);
+  const personalDuty = page.getByRole("region", { name: /My next Sunday duty/ });
+  await expect(personalDuty.getByText("Sun, 3 Jan 2027")).toBeVisible();
+  await personalDuty.getByRole("button", { name: /Choose rest day/ }).click();
   let dialog = page.getByRole("dialog");
-  await dialog.getByRole("combobox", { name: /Rest date/ }).click();
-  await page.locator(".ant-select-item-option").filter({ hasText: "Tue, 5 Jan 2027" }).click();
+  await dialog.getByRole("radio", { name: "Tue, 5 Jan 2027" }).check();
   await dialog.getByRole("button", { name: /Save rest day/ }).click();
+  await expect(personalDuty.getByText(/Confirmed rest day.*Tue, 5 Jan 2027/)).toBeVisible();
   await chooseDate(5, "Compensatory rest.*" + alice.staffDisplayName);
   const restAgenda = page.getByRole("region", { name: /Office Admin coverage/ });
   await expect(restAgenda.getByText(alice.staffDisplayName)).toBeVisible();
@@ -111,7 +117,7 @@ test("Office Admin staff save only their own rest day and HR exchanges Sunday du
   await page.getByRole("button", { name: /Exchange Sundays/ }).click();
   dialog = page.getByRole("dialog");
   await dialog.getByRole("combobox", { name: /Exchange with/ }).click();
-  await page.locator(".ant-select-item-option").filter({ hasText: ben.staffDisplayName }).click();
+  await page.locator(".ant-select-item-option:visible").filter({ hasText: ben.staffDisplayName }).click();
   await dialog.getByRole("button", { name: /Confirm exchange/ }).click();
   await expect(calendarDate(3, ben.staffDisplayName)).toBeVisible();
   await fits();
