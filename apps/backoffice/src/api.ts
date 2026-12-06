@@ -1428,7 +1428,9 @@ export type CustomerProfile = {
 
 export type CashHandover = {
   id: string;
-  paymentRecordId: string;
+  paymentRecordId?: string | null;
+  bookingDepositId?: string;
+  officialReceiptVoided?: boolean;
   collectionTransactionId?: string;
   vehicleId: string;
   customerId: string;

@@ -54,7 +54,7 @@ public sealed record CashHandoverRegisterItem(
     string? Notes,
     Guid? OfficialReceiptId,
     string? OfficialReceiptNumber,
-    Guid? BookingDepositId = null);
+    Guid? BookingDepositId = null, bool OfficialReceiptVoided = false);
 
 public static class CashHandoverRegisterFactory
 {

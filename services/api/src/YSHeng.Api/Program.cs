@@ -7371,13 +7371,16 @@ internal static class CashCustodyApi
                 item => item.Id,
                 item => string.IsNullOrWhiteSpace(item.DisplayName) ? item.Email ?? item.UserName ?? item.Id : item.DisplayName.Trim());
 
+        var receiptIds = handovers.Where(item => item.OfficialReceiptId.HasValue).Select(item => item.OfficialReceiptId!.Value).ToArray();
+        var voidedReceipts = await db.OfficialReceipts.AsNoTracking()
+            .Where(item => receiptIds.Contains(item.Id) && item.IsVoided).Select(item => item.Id).ToHashSetAsync();
         return handovers.Select(handover => CashHandoverRegisterFactory.Create(
             handover,
             handover.PaymentRecordId is { } paymentId ? payments.GetValueOrDefault(paymentId) : null,
             handover.CollectionTransactionId is { } collectionId ? collections.GetValueOrDefault(collectionId) : null,
             vehicles.GetValueOrDefault(handover.VehicleId),
             customers.GetValueOrDefault(handover.CustomerId),
-            actors)).ToList();
+            actors) with { OfficialReceiptVoided = handover.OfficialReceiptId.HasValue && voidedReceipts.Contains(handover.OfficialReceiptId.Value) }).ToList();
     }
 }
 

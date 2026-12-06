@@ -137,7 +137,7 @@ export function CashCustodyPage({
     setPage(1);
   }, [createForm, isSales, paymentLookup, prefillPaymentId]);
 
-  const renderReceiptActions = (handover: CashHandover) => handover.officialReceiptNumber ? (
+  const renderReceiptActions = (handover: CashHandover) => handover.officialReceiptVoided ? <Tag>Voided receipt / 收据已作废</Tag> : handover.officialReceiptNumber ? (
     <Space className="tableActionGroup" wrap size={6}>
       <DocumentPreviewButton
         fileName={`${handover.officialReceiptNumber}.pdf`}
@@ -164,7 +164,7 @@ export function CashCustodyPage({
       )}
       {isFinance && handover.status === "HandedOver" && (
         <>
-          <Tooltip title={custodyActionBlockReason("accept", handover, currentUserId)}><span><Button size="small" type="primary" disabled={Boolean(loadError || loading || custodyActionBlockReason("accept", handover, currentUserId))} onClick={() => setReviewing({ action: "accept", handover })}>Review & Accept</Button></span></Tooltip>
+          {(!handover.bookingDepositId || currentUser?.roles.includes("BossAdmin")) && <Tooltip title={custodyActionBlockReason("accept", handover, currentUserId)}><span><Button size="small" type="primary" disabled={Boolean(loadError || loading || custodyActionBlockReason("accept", handover, currentUserId))} onClick={() => setReviewing({ action: "accept", handover })}>Review & Accept</Button></span></Tooltip>}
           {handover.canRejectTransaction && <Tooltip title={custodyDecisionBlockReason(handover, currentUserId)}><span><Button size="small" danger disabled={Boolean(loadError || loading || custodyDecisionBlockReason(handover, currentUserId))} onClick={() => { rejectForm.resetFields(); setRejecting(handover); }}>Review & Reject</Button></span></Tooltip>}
         </>
       )}
@@ -509,7 +509,7 @@ function CashCustodyDetails({ handover }: { handover: CashHandover }) {
     {!handover.transactionMatches && <Alert type="error" showIcon message="Transaction mismatch — acceptance is blocked" description={handover.canRejectTransaction ? "The custody details do not match, but the linked pending cash allocation can be safely reversed. Reject it and investigate the discrepancy." : handover.rejectBlockReason || "The linked cash allocation cannot be safely reversed here. Escalate this custody record without changing Finance totals."} />}
     <Descriptions bordered size="small" column={1} items={[
       { key: "transaction", label: "Transaction", children: `${handover.plateNumber} / ${handover.customerName}` },
-      { key: "invoice", label: "Invoice / payment", children: handover.paymentInvoiceNumber || handover.paymentRecordId },
+      { key: "invoice", label: "Invoice / payment", children: handover.paymentInvoiceNumber || (handover.bookingDepositId ? "Booking deposit / 订金" : handover.paymentRecordId) },
       { key: "amount", label: "Physical cash", children: formatMoney(handover.amount) },
       { key: "payment", label: "Finance status", children: handover.collectionStatus ?? handover.paymentStatus ?? "Unavailable" },
       { key: "holder", label: "Current holder", children: handover.status === "ReceivedBySales" || handover.status === "PendingHandover" ? handover.collectedByName : handover.handedOverToName || "Finance" },
