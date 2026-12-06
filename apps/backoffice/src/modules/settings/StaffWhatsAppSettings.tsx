@@ -11,6 +11,7 @@ import { getStaffWhatsAppDiagnostics, getStaffWhatsAppHistory, getStaffWhatsAppP
 import { OperationsProTable } from "../shared/OperationsProTable";
 import { StockListingSettings } from "./StockListingSettings";
 import { StaffWhatsAppLimitSettings } from "./StaffWhatsAppLimitSettings";
+import { DebtRecoveryReminderSettings } from "./DebtRecoveryReminderSettings";
 
 const descriptions: Record<StaffWhatsAppPolicyCategory, { title: string; detail: string }> = {
   OutstandingDigest: { title: "Outstanding digest", detail: "Admin: due finance items and deliveries. Broker: assigned deliveries only. Default 09:00 Malaysia time, three calendar days ahead." },
@@ -26,8 +27,12 @@ const descriptions: Record<StaffWhatsAppPolicyCategory, { title: string; detail:
   FinanceEvent: { title: "Finance events", detail: "Notify authorized staff about relevant finance workflow changes." }
 };
 const categoryOrder = Object.keys(descriptions) as StaffWhatsAppPolicyCategory[];
-const historyCategoryTitle = (category: StaffWhatsAppHistoryItem["category"]) =>
-  category === "StaffInvitation" ? "Staff invitations" : descriptions[category].title;
+function historyCategoryTitle(category: StaffWhatsAppHistoryItem["category"]) {
+  if (category === "StaffInvitation") return "Staff invitations";
+  if (category === "DebtRecoveryMonthly") return "Monthly debt reminder";
+  return descriptions[category].title;
+}
+const historyCategories = [...categoryOrder, "StaffInvitation", "DebtRecoveryMonthly"] as const;
 const historyStates = ["Queued", "Sending", "Accepted", "Sent", "Delivered", "Read", "RetryScheduled", "DeadLetter", "Failed", "Suppressed", "UnknownOutcome"];
 const pageSize = 25;
 
@@ -185,6 +190,7 @@ export function StaffWhatsAppSettings({ staffUsers }: { staffUsers: StaffUser[] 
     {activeTab === "limits" && <StaffWhatsAppLimitSettings />}
 
     {activeTab === "policies" && <section aria-label="Message categories" className="staffWhatsAppPolicySection">
+      <DebtRecoveryReminderSettings />
       <div className="staffWhatsAppSectionHead">
         <Typography.Title level={5}>Message categories</Typography.Title>
         <Button loading={policiesLoading} onClick={() => { void loadPolicies(); void loadDiagnostics(); }}>Refresh settings</Button>
@@ -233,8 +239,7 @@ export function StaffWhatsAppSettings({ staffUsers }: { staffUsers: StaffUser[] 
         <Select aria-label="Staff recipient" showSearch optionFilterProp="label" allowClear placeholder="All staff"
           options={staffOptions} value={filters.staffUserId} onChange={value => updateFilters({ staffUserId: value })} />
         <Select aria-label="Message category" allowClear placeholder="All categories"
-          options={[...categoryOrder.map(category => ({ value: category, label: descriptions[category].title })),
-            { value: "StaffInvitation", label: "Staff invitations" }]}
+          options={historyCategories.map(category => ({ value: category, label: historyCategoryTitle(category) }))}
           value={filters.category} onChange={value => updateFilters({ category: value })} />
         <Select aria-label="Delivery status" allowClear placeholder="All statuses"
           options={historyStates.map(value => ({ value, label: stateLabel(value) }))}

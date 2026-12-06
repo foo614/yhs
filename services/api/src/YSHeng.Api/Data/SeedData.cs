@@ -401,6 +401,11 @@ public static class SeedData
             ALTER TABLE "WhatsAppOutbox" ADD COLUMN IF NOT EXISTS "FailedAt" bigint NULL;
             ALTER TABLE "WhatsAppOutbox" ADD COLUMN IF NOT EXISTS "SuppressedAt" bigint NULL;
             ALTER TABLE "WhatsAppOutbox" ADD COLUMN IF NOT EXISTS "FailureReason" text NULL;
+            CREATE TABLE IF NOT EXISTS "DebtRecoveryReminderSchedules" (
+                "Id" uuid PRIMARY KEY, "EffectiveMonth" date NOT NULL, "DayOfMonth" integer NOT NULL,
+                "LocalMinuteOfDay" integer NOT NULL);
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_DebtRecoveryReminderSchedules_EffectiveMonth"
+                ON "DebtRecoveryReminderSchedules" ("EffectiveMonth");
             CREATE TABLE IF NOT EXISTS "WhatsAppStockListingPreferences" (
                 "Id" uuid PRIMARY KEY, "Weekday" integer NOT NULL, "LocalMinuteOfDay" integer NOT NULL,
                 "RecipientUserIdsJson" text NOT NULL);

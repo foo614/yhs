@@ -69,6 +69,59 @@ public sealed class FinanceLegacyPersistenceTests
             record.SourceId == debts[2].Id || record.SourceId == debts[3].Id);
     }
 
+    // A schedule edit must preserve the cycle already queued for delivery and the Dashboard history it represents.
+    [Fact]
+    public async Task Monthly_debt_schedule_clamps_short_months_and_defers_changes_after_staff_queueing()
+    {
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        connection.Open();
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options;
+        await using var db = new AppDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+        var february = new DateOnly(2027, 2, 1);
+        var ct = CancellationToken.None;
+        var editAt = new DateTimeOffset(2027, 2, 1, 2, 0, 0, TimeSpan.Zero);
+        Assert.Equal(new DebtRecoveryReminderScheduleView(25, 540, null), await DebtRecoveryReminderScheduleStore.ReadAsync(db, ct));
+        Assert.Null(await DebtRecoveryReminderScheduleStore.UpdateAsync(db, new(31, null), "Synthetic Admin", editAt, ct));
+
+        // Even the same local day must start next month once the selected minute has elapsed.
+        var elapsed = await DebtRecoveryReminderScheduleStore.UpdateAsync(db, new(1, 0), "Synthetic Admin", editAt, ct);
+        Assert.Equal(new DebtRecoveryReminderScheduleView(1, 0, "2027-03"), elapsed);
+        var configured = await DebtRecoveryReminderScheduleStore.UpdateAsync(db, new(31, 650), "Synthetic Admin", editAt, ct);
+        Assert.Equal(new DebtRecoveryReminderScheduleView(31, 650, "2027-02"), configured);
+        var march = await DebtRecoveryReminderScheduleStore.ForMonthAsync(db, february.AddMonths(1), ct);
+        Assert.Equal(31, march.DayOfMonth);
+
+        var due = new DateOnly(2027, 2, 28);
+        var dueAt = DateTimeOffset.FromUnixTimeSeconds(WhatsAppStaffNotifications.LocalDayDueAt(due, 650));
+        Assert.Equal(new DateTimeOffset(2027, 2, 28, 2, 50, 0, TimeSpan.Zero), dueAt);
+        var car = new Vehicle { PlateNumber = "TEST123" };
+        var debt = new DebtRecoveryCase { VehicleId = car.Id, BalanceAmount = 100m };
+        db.AddRange(car, debt);
+        await db.SaveChangesAsync(ct);
+
+        Assert.Empty(await DebtRecoveryReminderQuery.LoadAsync(db, february, dueAt.AddDays(-1), ct));
+        var reminder = Assert.Single(await DebtRecoveryReminderQuery.LoadAsync(db, february, dueAt, ct));
+        Assert.Equal(debt.Id, reminder.DebtRecoveryId);
+        Assert.Equal(due, reminder.DueDate);
+        db.WhatsAppOutbox.Add(new WhatsAppOutbox
+        {
+            Audience = "Staff", MessageKind = WhatsAppDebtRecoveryStaff.MessageKind, ScheduledAt = dueAt.ToUnixTimeSeconds()
+        });
+        await db.SaveChangesAsync(ct);
+
+        var deferred = await DebtRecoveryReminderScheduleStore.UpdateAsync(db, new(28, 720), "Synthetic Admin", dueAt, ct);
+        Assert.Equal(new DebtRecoveryReminderScheduleView(28, 720, "2027-03"), deferred);
+        await using var reload = new AppDbContext(options);
+        Assert.Equal(deferred, await DebtRecoveryReminderScheduleStore.ReadAsync(reload, ct));
+        var original = await DebtRecoveryReminderScheduleStore.ForMonthAsync(reload, february, ct);
+        Assert.Equal(650, original.LocalMinuteOfDay);
+        Assert.Equal(due, DebtRecoveryReminderScheduleStore.DueDate(original, february));
+        var changed = await DebtRecoveryReminderScheduleStore.ForMonthAsync(reload, february.AddMonths(1), ct);
+        Assert.Equal(28, changed.DayOfMonth);
+        Assert.Equal(720, changed.LocalMinuteOfDay);
+    }
+
     [Fact]
     public async Task Debt_reminder_reads_only_case_linked_posted_money_through_Malaysia_day_25()
     {
@@ -78,6 +131,7 @@ public sealed class FinanceLegacyPersistenceTests
         await using var db = new AppDbContext(options);
         await db.Database.EnsureCreatedAsync();
         var month = new DateOnly(2026, 10, 1);
+        var dueDate = new DateOnly(2026, 10, 25);
         var justBeforeDay25 = new DateTimeOffset(2026, 10, 24, 15, 59, 59, TimeSpan.Zero);
         var onDay25 = justBeforeDay25.AddSeconds(2);
         var nextLocalDay = new DateTimeOffset(2026, 10, 25, 16, 0, 0, TimeSpan.Zero);
@@ -127,9 +181,9 @@ public sealed class FinanceLegacyPersistenceTests
             actual with { Id = Guid.NewGuid(), IdempotencyKey = Guid.NewGuid(), PaymentRecordId = otherReceivable.Id, Amount = 200m, ReconciledAt = actual.ReconciledAt!.Value.AddTicks(-10) });
         await db.SaveChangesAsync();
 
-        Assert.Equal("NotYetAvailable", DebtRecoveryReminderQuery.Availability(month, justBeforeDay25));
+        Assert.Equal("NotYetAvailable", DebtRecoveryReminderQuery.Availability(dueDate, justBeforeDay25));
         Assert.Empty(await DebtRecoveryReminderQuery.LoadAsync(db, month, justBeforeDay25));
-        Assert.Equal("Unavailable", DebtRecoveryReminderQuery.Availability(month, nextLocalDay.AddDays(7)));
+        Assert.Equal("Unavailable", DebtRecoveryReminderQuery.Availability(dueDate, nextLocalDay.AddDays(7)));
         var reminders = await DebtRecoveryReminderQuery.LoadAsync(db, month, onDay25);
         Assert.Equal(2, reminders.Count);
         var reminder = Assert.Single(reminders, item => item.DebtRecoveryId == linked.Id);
@@ -140,7 +194,7 @@ public sealed class FinanceLegacyPersistenceTests
         Assert.Null(manual.MonthlyRepaidAmount);
         Assert.Equal(120m, manual.OutstandingAmount);
         Assert.Equal(reminder, Assert.Single(await DebtRecoveryReminderQuery.LoadAsync(db, month, onDay25, caseId: linked.Id)));
-        Assert.Equal("Unavailable", DebtRecoveryReminderQuery.Availability(month, nextLocalDay));
+        Assert.Equal("Unavailable", DebtRecoveryReminderQuery.Availability(dueDate, nextLocalDay));
         Assert.Empty(await DebtRecoveryReminderQuery.LoadAsync(db, month, nextLocalDay, caseId: linked.Id));
 
         var savedCases = await DebtRecoveryReminderQuery.LoadCasesAsync(db, CancellationToken.None, asOf: nextLocalDay);

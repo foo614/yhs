@@ -1421,7 +1421,7 @@ export default function App() {
           <div ref={moduleContentRef}>
           {pathname === "/dashboard" && <div className="dashboardOperational">
             <DashboardUpdatesPanel roles={currentRoles} onNavigate={navigateTo} />
-            {currentRoles.includes("BossAdmin") ? <DashboardPage dashboard={dashboard} dashboardLoadError={dashboardLoadError} reminders={reminders} priorityActions={priorityActions} reminderLoadError={reminderLoadError} vehicles={vehicles} staffUsers={staffUsers} lastCheckedAt={dashboardLastCheckedAt} refreshing={dashboardRefreshing} actionsLastCheckedAt={actionsLastCheckedAt} actionsRefreshing={actionsRefreshing} onRefreshActions={refreshDashboardActions} analyticsPeriod={dashboardPeriod} analyticsRangePreset={dashboardRangePreset} onRefresh={() => refreshDashboard()} onAnalyticsPeriodChange={changeDashboardPeriod} onNavigate={navigateTo} onOpenDelivery={currentRoles.includes("BossAdmin") || currentRoles.includes("Delivery") ? (deliveryId) => navigateTo(`/delivery?deliveryId=${encodeURIComponent(deliveryId)}`) : undefined} /> : <OperationsCalendar compact canViewDebt={currentRoles.includes("Finance")} onOpenDelivery={currentRoles.includes("Delivery") ? (id) => navigateTo(`/delivery?deliveryId=${encodeURIComponent(id)}`) : undefined} />}
+            {currentRoles.includes("BossAdmin") ? <DashboardPage dashboard={dashboard} dashboardLoadError={dashboardLoadError} reminders={reminders} priorityActions={priorityActions} reminderLoadError={reminderLoadError} vehicles={vehicles} staffUsers={staffUsers} lastCheckedAt={dashboardLastCheckedAt} refreshing={dashboardRefreshing} actionsLastCheckedAt={actionsLastCheckedAt} actionsRefreshing={actionsRefreshing} onRefreshActions={refreshDashboardActions} analyticsPeriod={dashboardPeriod} analyticsRangePreset={dashboardRangePreset} onRefresh={() => refreshDashboard()} onAnalyticsPeriodChange={changeDashboardPeriod} onNavigate={navigateTo} onOpenDelivery={currentRoles.includes("BossAdmin") || currentRoles.includes("Delivery") ? (deliveryId) => navigateTo(`/delivery?deliveryId=${encodeURIComponent(deliveryId)}`) : undefined} /> : <OperationsCalendar compact canViewDebt={currentRoles.includes("Finance") || currentRoles.includes("Loan")} canOpenDebtCase={currentRoles.includes("Finance")} onOpenDelivery={currentRoles.includes("Delivery") ? (id) => navigateTo(`/delivery?deliveryId=${encodeURIComponent(id)}`) : undefined} />}
           </div>}
           {pathname === "/vehicles" && (
             <VehiclePage
@@ -2707,7 +2707,7 @@ export function DashboardPage({
             </ProCard>
           </aside>
         </div>
-        <OperationsCalendar compact canManageTasks canViewDebt staffUsers={staffUsers} onOpenDelivery={onOpenDelivery} />
+        <OperationsCalendar compact canManageTasks canViewDebt canOpenDebtCase staffUsers={staffUsers} onOpenDelivery={onOpenDelivery} />
         <CollectionAgeingPanel refreshKey={lastCheckedAt?.getTime() ?? 0} />
       </section>
 

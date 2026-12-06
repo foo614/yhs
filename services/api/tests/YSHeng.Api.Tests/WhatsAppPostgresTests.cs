@@ -315,6 +315,7 @@ public sealed class WhatsAppPostgresTests
             await db.SaveChangesAsync();
             // Emulate the earlier test model, then exercise the additive upgrade without discarding its rows.
             await db.Database.ExecuteSqlRawAsync("""
+                DROP TABLE "DebtRecoveryReminderSchedules";
                 ALTER TABLE "WhatsAppConsents" DROP COLUMN "Language";
                 ALTER TABLE "WhatsAppOutbox" DROP COLUMN "EventKind";
                 ALTER TABLE "WhatsAppOutbox" DROP COLUMN "BusinessReference";
@@ -599,8 +600,44 @@ public sealed class WhatsAppPostgresTests
             }
             await VerifyWhatsAppDisbursementAsync(factory, admin, sales, anonymous, submitted, bossId);
             await VerifyCollectionAgeingApplicationAsync(factory, admin, sales, anonymous);
+            await VerifyDebtReminderScheduleApplicationAsync(factory, admin, sales, anonymous);
         }
         finally { foreach (var value in previous) Environment.SetEnvironmentVariable(value.Key, value.Value); }
+    }
+
+    private static async Task VerifyDebtReminderScheduleApplicationAsync(StaffApplicationFactory factory, HttpClient admin,
+        HttpClient sales, HttpClient anonymous)
+    {
+        const string debtSchedulePath = "/api/settings/debt-recovery-reminder-schedule";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(debtSchedulePath)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PutAsJsonAsync(debtSchedulePath, new { dayOfMonth = 31, localMinuteOfDay = 650 })).StatusCode);
+        var originalSchedule = await admin.GetFromJsonAsync<DebtRecoveryReminderScheduleView>(debtSchedulePath);
+        Assert.Equal(new DebtRecoveryReminderScheduleView(25, 540, null), originalSchedule);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsJsonAsync(debtSchedulePath, new { dayOfMonth = 32, localMinuteOfDay = 650 })).StatusCode);
+        using var updatedSchedule = await admin.PutAsJsonAsync(debtSchedulePath, new { dayOfMonth = 31, localMinuteOfDay = 650 });
+        Assert.Equal(HttpStatusCode.OK, updatedSchedule.StatusCode);
+        var schedule = await updatedSchedule.Content.ReadFromJsonAsync<DebtRecoveryReminderScheduleView>();
+        Assert.NotNull(schedule!.EffectiveMonth);
+        Assert.Equal(schedule, await admin.GetFromJsonAsync<DebtRecoveryReminderScheduleView>(debtSchedulePath));
+        using var createdLoan = await admin.PostAsJsonAsync("/api/admin/users", new
+        {
+            email = "loan-debt@example.test", displayName = "Synthetic Loan", password = "Synthetic-CI-123!", role = "Loan"
+        });
+        Assert.Equal(HttpStatusCode.Created, createdLoan.StatusCode);
+        using var loan = factory.CreateClient();
+        using var signedIn = await loan.PostAsJsonAsync("/api/auth/login?useCookies=true",
+            new { email = "loan-debt@example.test", password = "Synthetic-CI-123!" });
+        Assert.Equal(HttpStatusCode.OK, signedIn.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await loan.GetAsync("/api/debt-recoveries")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await loan.GetAsync(debtSchedulePath)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await loan.PutAsJsonAsync(debtSchedulePath, new { dayOfMonth = 31, localMinuteOfDay = 650 })).StatusCode);
+        var reminderMonth = BusinessClock.SingaporeDate(DateTimeOffset.UtcNow).Year + 1;
+        var reminderResponse = await loan.GetFromJsonAsync<JsonElement>($"/api/debt-recoveries/monthly-reminders?month={reminderMonth}-04");
+        Assert.Equal($"{reminderMonth}-04-30", reminderResponse.GetProperty("reminderDate").GetString());
+        Assert.Equal(650, reminderResponse.GetProperty("localMinuteOfDay").GetInt32());
+        Assert.Empty(reminderResponse.GetProperty("reminders").EnumerateArray());
+        Assert.Equal(HttpStatusCode.Forbidden, (await sales.GetAsync(debtSchedulePath)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await sales.PutAsJsonAsync(debtSchedulePath, new { dayOfMonth = 31, localMinuteOfDay = 650 })).StatusCode);
     }
 
     private static async Task VerifyWhatsAppDisbursementAsync(StaffApplicationFactory factory, HttpClient admin,

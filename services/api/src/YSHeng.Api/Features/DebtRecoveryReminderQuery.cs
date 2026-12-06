@@ -21,12 +21,11 @@ public static class DebtRecoveryReminderQuery
         DateOnly.TryParseExact(month is { Length: 7 } ? month + "-01" : null, "yyyy-MM-dd",
             CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
 
-    public static string Availability(DateOnly month, DateTimeOffset asOf)
+    public static string Availability(DateOnly dueDate, DateTimeOffset asOf)
     {
         var today = BusinessClock.SingaporeDate(asOf);
-        var due = new DateOnly(month.Year, month.Month, 25);
-        if (today < due) return "NotYetAvailable";
-        return today == due ? "Available" : "Unavailable";
+        if (today < dueDate) return "NotYetAvailable";
+        return today == dueDate ? "Available" : "Unavailable";
     }
 
     public static async Task<IReadOnlyList<DebtRecoveryMonthlyReminder>> LoadAsync(
@@ -34,12 +33,14 @@ public static class DebtRecoveryReminderQuery
         DateOnly month,
         DateTimeOffset asOf,
         CancellationToken cancellationToken = default,
-        Guid? caseId = null)
+        Guid? caseId = null,
+        DebtRecoveryReminderSchedule? schedule = null)
     {
-        if (Availability(month, asOf) != "Available") return [];
+        schedule ??= await DebtRecoveryReminderScheduleStore.ForMonthAsync(db, month, cancellationToken);
+        var due = DebtRecoveryReminderScheduleStore.DueDate(schedule, month);
+        if (Availability(due, asOf) != "Available") return [];
 
-        var due = new DateOnly(month.Year, month.Month, 25);
-        var monthStart = BusinessClock.SingaporeDayStartUtc(new DateOnly(month.Year, month.Month, 1));
+        var monthStart = BusinessClock.SingaporeDayStartUtc(DebtRecoveryReminderScheduleStore.MonthStart(month));
         var cutoff = asOf.UtcDateTime;
         var cases = db.DebtRecoveryCases.AsNoTracking()
             .Where(debt => debt.Status == DebtRecoveryStatus.Open || debt.Status == DebtRecoveryStatus.FollowedUp);
