@@ -808,3 +808,42 @@ test("finance details refresh external disbursement before showing its balance",
   await page.getByRole("tab", { name: /Sales Invoices & Collections/ }).click();
   await expect(row).toContainText("56,000.00");
 });
+test("vehicle inventory refreshes after returning from delivery", async ({ page, context, baseURL }) => {
+  const data = financeFixtures();
+  await context.addInitScript(() => {
+    for (const route of ["/vehicles", "/delivery"]) {
+      localStorage.setItem(`ysheng:module-guide:v2:${encodeURIComponent("responsive-test:BossAdmin")}:${encodeURIComponent(route)}`, "seen");
+    }
+  });
+  let vehicleFailure = "";
+  await context.route("**/api/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/vehicles" && vehicleFailure === "http") return route.fulfill({ status: 503, json: { message: "Synthetic inventory failure" } });
+    if (path === "/api/vehicles" && vehicleFailure === "network") return route.abort("failed");
+    await route.fulfill({ status: 200, json: data[path] ?? [] });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${baseURL}/vehicles`);
+  const row = page.locator(".ant-table-row:visible").filter({ hasText: "TEST1234" }).first();
+  await expect(row).toContainText("Available");
+  const plateFilter = page.getByPlaceholder("Plate number");
+  await plateFilter.fill("TEST1234");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(plateFilter).toHaveValue("TEST1234");
+  await page.getByRole("menuitem", { name: /Delivery/ }).click();
+  data["/api/vehicles"][0].status = "Sold";
+  await page.getByRole("menuitem", { name: /Vehicles/ }).click();
+  await expect(row).toContainText("Sold");
+  await page.getByRole("menuitem", { name: /Delivery/ }).click();
+  vehicleFailure = "http";
+  await page.getByRole("menuitem", { name: /Vehicles/ }).click();
+  await expect(page.getByText("Vehicle inventory could not be refreshed")).toBeVisible();
+  await expect(row).toBeHidden();
+  vehicleFailure = "network";
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page.getByText("Vehicle inventory could not be refreshed")).toBeVisible();
+  await expect(row).toBeHidden();
+  vehicleFailure = "";
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(row).toContainText("Sold");
+});

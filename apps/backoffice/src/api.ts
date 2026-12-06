@@ -2307,6 +2307,10 @@ export async function getVehicles(): Promise<Vehicle[]> {
   return getWithNetworkFallback("/api/vehicles", [sampleVehicle]);
 }
 
+export async function getVehiclesStrict(): Promise<Vehicle[]> {
+  return request<Vehicle[]>("/api/vehicles");
+}
+
 export async function getVehicleCatalogModels(): Promise<VehicleCatalogModel[]> {
   return getWithNetworkFallback("/api/vehicle-catalog/models", []);
 }
