@@ -70,6 +70,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
     public DbSet<HrPayslip> HrPayslips => Set<HrPayslip>();
     public DbSet<HrBrokerSwapRequest> HrBrokerSwapRequests => Set<HrBrokerSwapRequest>();
     public DbSet<HrWorkSchedule> HrWorkSchedules => Set<HrWorkSchedule>();
+    public DbSet<HrOfficeAdminMembership> HrOfficeAdminMemberships => Set<HrOfficeAdminMembership>();
+    public DbSet<HrOfficeAdminDuty> HrOfficeAdminDuties => Set<HrOfficeAdminDuty>();
     public DbSet<HrAttendanceCorrection> HrAttendanceCorrections => Set<HrAttendanceCorrection>();
     public DbSet<OcrJob> OcrJobs => Set<OcrJob>();
     public DbSet<AiServiceLimit> AiServiceLimits => Set<AiServiceLimit>();
@@ -314,6 +316,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
         builder.Entity<HrPayslip>().HasIndex(payslip => new { payslip.StaffUserId, payslip.PayPeriodId }).IsUnique();
         builder.Entity<HrPayslip>().Property(payslip => payslip.Version).IsConcurrencyToken();
         builder.Entity<HrWorkSchedule>().HasIndex(schedule => new { schedule.StaffUserId, schedule.AttendanceDate }).IsUnique();
+        builder.Entity<HrOfficeAdminMembership>().HasIndex(item => item.StaffUserId)
+            .HasFilter("\"ActiveThrough\" IS NULL").IsUnique();
+        builder.Entity<HrOfficeAdminDuty>().HasIndex(item => item.SundayDate).IsUnique();
         builder.Entity<HrAttendanceCorrection>().HasIndex(correction => new { correction.StaffUserId, correction.AttendanceDate });
         builder.Entity<BrokerMonthlyRestDayReview>().HasIndex(review => new { review.BrokerUserId, review.Month }).IsUnique();
         builder.Entity<OcrJob>().HasIndex(job => job.DocumentId);

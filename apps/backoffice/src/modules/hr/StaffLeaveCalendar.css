@@ -339,6 +339,118 @@
   column-gap: 12px;
 }
 
+.officeAdminCalendarHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.officeAdminCalendarHeader h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.officeAdminCalendar .hrEntryActions {
+  justify-content: flex-start;
+}
+
+.officeAdminCalendar .hrEntryActions .ant-btn {
+  min-height: 44px;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
+
+.officeAdminDuty {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+
+.officeAdminDuty .staffLeaveAgendaNames {
+  margin-top: 0;
+}
+
+.officeAdminDuty .staffLeaveAgendaNames li {
+  justify-content: space-between;
+}
+
+.officeAdminDuty .staffLeaveAgendaNames .ant-btn {
+  min-height: 44px;
+  padding-inline: 0;
+}
+
+.staffOfficeCalendarMarkers {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+}
+
+.staffOfficeCalendarMarker,
+.staffLeaveMonthLegend .staffOfficeCalendarLegendMarker {
+  display: block;
+  width: auto;
+  height: auto;
+  min-width: 16px;
+  margin-inline: auto;
+  padding: 0 2px;
+  color: #214b40;
+  background: #daf0e7;
+  border: 0;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.staffOfficeCalendarMarker[data-kind="duty"] {
+  color: #194477;
+  background: #e3eefc;
+}
+
+.staffOfficeCalendarMarker[data-kind="rest"] {
+  color: #503182;
+  background: #eee5fa;
+}
+
+.staffOfficeCalendarMarker[data-kind="holiday"] {
+  color: #633c17;
+  background: #fff0d8;
+}
+
+.staffOfficeCalendarMarker[data-kind="unassigned"] {
+  color: #5b5f65;
+  background: #edf0f3;
+}
+
+.staffOfficeCalendarMarkerFull {
+  display: none;
+}
+
+@container staff-leave (min-width: 580px) {
+  .staffOfficeCalendarMarker {
+    min-width: 0;
+    margin-inline: 0;
+    padding-inline: 4px;
+    text-align: left;
+  }
+
+  .staffOfficeCalendarMarkerCompact {
+    display: none;
+  }
+
+  .staffOfficeCalendarMarkerFull {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
 .staffShiftDateCount,
 .staffShiftMonthLegend span {
   color: #194477;

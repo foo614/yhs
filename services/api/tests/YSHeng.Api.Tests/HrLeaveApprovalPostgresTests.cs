@@ -282,6 +282,204 @@ public sealed class HrLeaveApprovalPostgresTests
         Assert.Equal(6, await db.HrLeaveRequests.CountAsync());
     }
 
+    // Concurrent requests, roster authorization and an atomic exchange must hold against the actual database.
+    [HrPostgresFact]
+    public async Task Office_admin_roster_rotates_around_holidays_and_preserves_authorized_rest_days()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var admin = factory.CreateClient();
+        using var firstStaff = factory.CreateClient();
+        using var secondStaff = factory.CreateClient();
+        using var anonymous = factory.CreateClient();
+        var firstId = await LoginAsync(admin, firstStaff);
+        var secondId = await CreateStaffAsync(admin, secondStaff, "duty-second@example.test");
+        const string endpoint = "/api/hr/office-admin-duty";
+        var today = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(8));
+        var sunday = today.AddDays(7 - (int)today.DayOfWeek);
+        var skippedSunday = sunday.AddDays(7);
+        var end = sunday.AddDays(21);
+        var range = $"{endpoint}?from={today.AddDays(-1):yyyy-MM-dd}&to={end:yyyy-MM-dd}";
+
+        using (var response = await anonymous.GetAsync(range))
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        using (var response = await firstStaff.PutAsJsonAsync($"{endpoint}/roster/{firstId}", new { included = true }))
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        foreach (var id in new[] { firstId, secondId })
+        {
+            using var response = await admin.PutAsJsonAsync($"{endpoint}/roster/{id}", new { included = true });
+            Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        }
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var testDates = await db.HrPublicHolidays.AsNoTracking().Where(item => item.StateCode == "JHR" && item.Date >= sunday && item.Date <= end).ToListAsync();
+        foreach (var existing in testDates) db.HrPublicHolidays.Remove(existing);
+        await db.SaveChangesAsync();
+        var firstTuesday = sunday.AddDays(2);
+        db.HrPublicHolidays.AddRange(
+            new HrPublicHoliday { Date = skippedSunday, Year = skippedSunday.Year, Name = "Synthetic Sunday holiday" },
+            new HrPublicHoliday { Date = firstTuesday, Year = firstTuesday.Year, Name = "Synthetic rest-week holiday" },
+            new HrPublicHoliday { Date = end, Year = end.Year, StateCode = "OTHER", Name = "Synthetic other-state holiday" });
+        await db.SaveChangesAsync();
+
+        Task<HttpResponseMessage> Generate(HttpClient client, DateOnly? from = null, DateOnly? to = null) =>
+            client.PostAsJsonAsync($"{endpoint}/generate", new { startDate = from ?? sunday, endDate = to ?? end });
+        using (var response = await Generate(secondStaff))
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var existingSunday = sunday.AddDays(14);
+        using (var response = await Generate(admin, existingSunday, existingSunday))
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var counts = await Task.WhenAll(Enumerable.Range(0, 2).Select(async _ =>
+        {
+            using var response = await Generate(admin);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(skippedSunday.ToString("yyyy-MM-dd"), Assert.Single(json.RootElement.GetProperty("skippedHolidayDates").EnumerateArray()).GetString());
+            Assert.Empty(json.RootElement.GetProperty("uncoveredDates").EnumerateArray());
+            return json.RootElement.GetProperty("created").GetInt32();
+        }));
+        Assert.Equal(new[] { 0, 2 }, counts.Order());
+
+        var duties = await db.HrOfficeAdminDuties.AsNoTracking().OrderBy(item => item.SundayDate).ToListAsync();
+        Assert.Equal(new[] { sunday, sunday.AddDays(14), end }, duties.Select(item => item.SundayDate));
+        Assert.NotEqual(duties[0].StaffUserId, duties[1].StaffUserId);
+        Assert.Equal(duties[0].StaffUserId, duties[2].StaffUserId);
+
+        var firstDuty = duties[0];
+        var secondDuty = duties[1];
+        var owner = firstDuty.StaffUserId == firstId ? firstStaff : secondStaff;
+        var other = firstDuty.StaffUserId == firstId ? secondStaff : firstStaff;
+        var firstWednesday = sunday.AddDays(3);
+        db.HrWorkSchedules.Add(new HrWorkSchedule
+        {
+            StaffUserId = firstDuty.StaffUserId,
+            AttendanceDate = firstWednesday,
+            StartAt = firstWednesday.ToDateTime(new TimeOnly(1, 0), DateTimeKind.Utc),
+            EndAt = firstWednesday.ToDateTime(new TimeOnly(10, 0), DateTimeKind.Utc)
+        });
+        await db.SaveChangesAsync();
+
+        using (var calendar = JsonDocument.Parse(await owner.GetStringAsync(range)))
+        {
+            Assert.Empty(calendar.RootElement.GetProperty("rosterCandidates").EnumerateArray());
+            Assert.All(calendar.RootElement.GetProperty("memberships").EnumerateArray(),
+                member => Assert.Equal(today.ToString("yyyy-MM-dd"), member.GetProperty("activeFrom").GetString()));
+            var selectedDuty = calendar.RootElement.GetProperty("duties")[0];
+            Assert.Equal(new[] { sunday.AddDays(4), sunday.AddDays(5), sunday.AddDays(6) }.Select(item => item.ToString("yyyy-MM-dd")),
+                selectedDuty.GetProperty("eligibleRestDates").EnumerateArray().Select(item => item.GetString()));
+            Assert.Empty(calendar.RootElement.GetProperty("duties")[1].GetProperty("eligibleRestDates").EnumerateArray());
+        }
+
+        Task<HttpResponseMessage> SetRest(HttpClient client, DateOnly restDate) =>
+            client.PutAsJsonAsync($"{endpoint}/duties/{firstDuty.Id}/rest-day", new { restDate });
+        using (var response = await SetRest(other, sunday.AddDays(4)))
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        foreach (var invalid in new[] { sunday.AddDays(1), firstTuesday, firstWednesday, sunday.AddDays(7) })
+        {
+            using var response = await SetRest(owner, invalid);
+            Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        }
+        var selectedRest = sunday.AddDays(4);
+        using (var response = await SetRest(owner, selectedRest))
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using (var operations = JsonDocument.Parse(await owner.GetStringAsync(
+            $"/api/operations-calendar?from={selectedRest:yyyy-MM-dd}&to={selectedRest:yyyy-MM-dd}")))
+        {
+            var sharedRest = Assert.Single(operations.RootElement.EnumerateArray(),
+                item => item.GetProperty("availabilityKind").GetString() == "CompensatoryRest");
+            Assert.Equal(selectedRest.ToString("yyyy-MM-dd"), sharedRest.GetProperty("startDate").GetString());
+        }
+
+        var exchangePath = $"{endpoint}/duties/{firstDuty.Id}/exchange";
+        var exchange = new { otherDutyId = secondDuty.Id, expectedStaffUserId = firstDuty.StaffUserId, expectedOtherStaffUserId = secondDuty.StaffUserId };
+        using (var response = await owner.PutAsJsonAsync(exchangePath, exchange))
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        foreach (var response in await Task.WhenAll(admin.PutAsJsonAsync(exchangePath, exchange), admin.PutAsJsonAsync(exchangePath, exchange)))
+        {
+            using (response) Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+        var exchanged = await db.HrOfficeAdminDuties.AsNoTracking().OrderBy(item => item.SundayDate).ToListAsync();
+        Assert.Equal(secondDuty.StaffUserId, exchanged[0].StaffUserId);
+        Assert.Equal(firstDuty.StaffUserId, exchanged[1].StaffUserId);
+        Assert.Null(exchanged[0].RestDate);
+
+        db.HrPublicHolidays.Add(new HrPublicHoliday { Date = sunday, Year = sunday.Year, Name = "Synthetic holiday announced later" });
+        await db.SaveChangesAsync();
+        using (var response = await Generate(admin))
+        {
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(0, json.RootElement.GetProperty("created").GetInt32());
+            Assert.Equal(new[] { sunday, skippedSunday }.Select(item => item.ToString("yyyy-MM-dd")),
+                json.RootElement.GetProperty("skippedHolidayDates").EnumerateArray().Select(item => item.GetString()));
+        }
+        using (var calendar = JsonDocument.Parse(await admin.GetStringAsync(range)))
+            Assert.True(calendar.RootElement.GetProperty("duties")[0].GetProperty("isHoliday").GetBoolean());
+        using (var operations = JsonDocument.Parse(await admin.GetStringAsync(
+            $"/api/operations-calendar?from={sunday:yyyy-MM-dd}&to={sunday:yyyy-MM-dd}")))
+            Assert.DoesNotContain(operations.RootElement.EnumerateArray(), item => item.GetProperty("kind").GetString() == "OfficeAdminDuty");
+        var uncoveredSunday = end.AddDays(14);
+        var nextSunday = end.AddDays(7);
+        var extraHolidays = await db.HrPublicHolidays.Where(item => item.StateCode == "JHR"
+            && item.Date >= nextSunday && item.Date <= uncoveredSunday.AddDays(6)).ToListAsync();
+        db.HrPublicHolidays.RemoveRange(extraHolidays);
+        db.HrBusinessTrips.Add(new HrBusinessTrip
+        {
+            StaffUserId = secondDuty.StaffUserId,
+            StartDate = nextSunday.AddDays(2),
+            EndDate = nextSunday.AddDays(6),
+            Status = HrBusinessTripStatus.Approved
+        });
+        foreach (var id in new[] { firstId, secondId })
+        {
+            db.HrBusinessTrips.Add(new HrBusinessTrip
+            {
+                StaffUserId = id,
+                StartDate = uncoveredSunday.AddDays(2),
+                EndDate = uncoveredSunday.AddDays(6),
+                Status = HrBusinessTripStatus.Approved
+            });
+        }
+        await db.SaveChangesAsync();
+        using (var response = await Generate(admin, nextSunday, uncoveredSunday))
+        {
+            using var outcome = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(1, outcome.RootElement.GetProperty("created").GetInt32());
+            Assert.Equal(uncoveredSunday.ToString("yyyy-MM-dd"),
+                Assert.Single(outcome.RootElement.GetProperty("uncoveredDates").EnumerateArray()).GetString());
+        }
+        var extraDuty = await db.HrOfficeAdminDuties.AsNoTracking().SingleAsync(item => item.SundayDate == nextSunday);
+        Assert.Equal(firstDuty.StaffUserId, extraDuty.StaffUserId);
+
+        var earlierMember = await db.HrOfficeAdminMemberships.SingleAsync(item => item.StaffUserId == firstDuty.StaffUserId);
+        db.Entry(earlierMember).CurrentValues.SetValues(earlierMember with { ActiveFrom = today.AddDays(-2) });
+        await db.SaveChangesAsync();
+        using (var response = await admin.PutAsJsonAsync($"{endpoint}/roster/{firstDuty.StaffUserId}", new { included = false }))
+            Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        using (var calendar = JsonDocument.Parse(await admin.GetStringAsync(range)))
+        {
+            var membership = Assert.Single(calendar.RootElement.GetProperty("memberships").EnumerateArray(),
+                item => item.GetProperty("staffUserId").GetString() == firstDuty.StaffUserId);
+            Assert.Equal(today.AddDays(-1).ToString("yyyy-MM-dd"), membership.GetProperty("activeThrough").GetString());
+            Assert.True(calendar.RootElement.GetProperty("duties")[1].GetProperty("assignmentConflicts").GetBoolean());
+        }
+        var disabled = await db.Users.SingleAsync(item => item.Id == secondDuty.StaffUserId);
+        disabled.LockoutEnd = DateTimeOffset.UtcNow.AddDays(30);
+        await db.SaveChangesAsync();
+        using (var calendar = JsonDocument.Parse(await admin.GetStringAsync(range)))
+        {
+            var member = Assert.Single(calendar.RootElement.GetProperty("roster").EnumerateArray());
+            Assert.Equal(secondDuty.StaffUserId, member.GetProperty("staffUserId").GetString());
+            Assert.False(member.GetProperty("isActive").GetBoolean());
+            Assert.DoesNotContain(calendar.RootElement.GetProperty("rosterCandidates").EnumerateArray(),
+                candidate => candidate.GetProperty("staffUserId").GetString() == secondDuty.StaffUserId);
+        }
+        using (var response = await admin.PutAsJsonAsync($"{endpoint}/roster/{secondDuty.StaffUserId}", new { included = false }))
+            Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Empty(await db.HrAttendanceRecords.ToListAsync());
+        Assert.Single(await db.HrWorkSchedules.ToListAsync());
+    }
+
+
     private static async Task<HrFactory> CreateFactoryAsync()
     {
         var config = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("WHATSAPP_TEST_POSTGRES")) { Pooling = false };
