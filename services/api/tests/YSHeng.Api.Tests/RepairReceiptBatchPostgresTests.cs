@@ -74,14 +74,42 @@ public sealed class RepairReceiptBatchPostgresTests
         using var denied = await Submit(unauthorized, supplier.Id, original, split);
         Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
 
+        using var failedPreviewForm = new MultipartFormDataContent();
+        AddPdf(failedPreviewForm, original, "file", "fail-preview.pdf");
+        using var failedPreview = await repairUser.PostAsync("/api/repairs/receipt-batch/ocr", failedPreviewForm);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, failedPreview.StatusCode);
+        using var oversizedForm = new MultipartFormDataContent();
+        AddPdf(oversizedForm, original, "file", "oversize-preview.pdf");
+        using var oversizedPreview = await repairUser.PostAsync("/api/repairs/receipt-batch/ocr", oversizedForm);
+        Assert.Equal(HttpStatusCode.OK, oversizedPreview.StatusCode);
+        using (var oversized = JsonDocument.Parse(await oversizedPreview.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal(JsonValueKind.Null, oversized.RootElement.GetProperty("ocrPreviewToken").ValueKind);
+            Assert.Contains(oversized.RootElement.GetProperty("warnings").EnumerateArray(), warning => warning.GetString()!.Contains("too large"));
+        }
         using var previewForm = new MultipartFormDataContent();
         AddPdf(previewForm, original, "file", "preview.pdf");
+        var previewStarted = DateTime.UtcNow;
         using var preview = await repairUser.PostAsync("/api/repairs/receipt-batch/ocr", previewForm);
+        var previewFinished = DateTime.UtcNow;
         Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
         using var previewData = JsonDocument.Parse(await preview.Content.ReadAsStringAsync());
         Assert.Equal("TST1001, TST1002", previewData.RootElement.GetProperty("fields").GetProperty("plates").GetString());
         Assert.Equal("2026-11-02", previewData.RootElement.GetProperty("fields").GetProperty("invoiceDate").GetString());
+        var previewToken = previewData.RootElement.GetProperty("ocrPreviewToken").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(previewToken));
+        var usageAfterPreview = await db.AiUsageRecords.CountAsync();
         Assert.False(await db.DocumentBlobs.AsNoTracking().AnyAsync(document => document.FileName == "preview.pdf"));
+
+        using (var deniedPreview = await Submit(admin, supplier.Id, original, split with { OcrPreviewToken = previewToken }))
+            Assert.Equal(HttpStatusCode.BadRequest, deniedPreview.StatusCode);
+        using (var deniedPreview = await Submit(repairUser, supplier.Id, [.. original, (byte)' '], split with { OcrPreviewToken = previewToken }))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, deniedPreview.StatusCode);
+            Assert.Contains("does not match", await deniedPreview.Content.ReadAsStringAsync());
+        }
+        using (var deniedPreview = await Submit(repairUser, supplier.Id, original, split with { OcrPreviewToken = "invalid" + previewToken }))
+            Assert.Equal(HttpStatusCode.BadRequest, deniedPreview.StatusCode);
 
         using var duplicate = await Submit(repairUser, supplier.Id, original, split, single with { InvoiceNumber = " HistorICAL " });
         Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
@@ -99,7 +127,7 @@ public sealed class RepairReceiptBatchPostgresTests
         using var encoded = bitmap.Encode(SKEncodedImageFormat.Jpeg, 90);
         var originalPhoto = encoded.ToArray();
         using var mixedUpload = new MultipartFormDataContent();
-        mixedUpload.Add(JsonContent.Create(new CreateRepairReceiptBatchRequest(supplier.Id, [split, single])), "batch");
+        mixedUpload.Add(JsonContent.Create(new CreateRepairReceiptBatchRequest(supplier.Id, [split with { OcrPreviewToken = previewToken }, single])), "batch");
         AddPdf(mixedUpload, original, "files", "receipt-0.pdf");
         var photo = new ByteArrayContent(originalPhoto);
         photo.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
@@ -137,6 +165,23 @@ public sealed class RepairReceiptBatchPostgresTests
         var secondRepairId = allocations[1].GetProperty("repair").GetProperty("id").GetGuid();
         var firstDocumentId = allocations[0].GetProperty("receipt").GetProperty("documentId").GetGuid();
         var secondDocumentId = allocations[1].GetProperty("receipt").GetProperty("documentId").GetGuid();
+        Assert.Equal(usageAfterPreview, await db.AiUsageRecords.CountAsync());
+        var savedScan = await db.OcrJobs.AsNoTracking().SingleAsync(job => job.DocumentId == firstDocumentId);
+        Assert.Equal(OcrJobStatus.Reviewed, savedScan.Status);
+        Assert.Equal(OcrReviewDecision.Reviewed, savedScan.ReviewDecision);
+        Assert.InRange(savedScan.CreatedAt, previewStarted, previewFinished);
+        Assert.Equal(savedScan.CreatedAt, savedScan.CompletedAt);
+        Assert.True(savedScan.ReviewedAt >= savedScan.CompletedAt);
+        Assert.Contains("2026-11-02", savedScan.ResultJson);
+        Assert.Contains("INV-2026", savedScan.ReviewedResultJson);
+        using (var raw = JsonDocument.Parse(savedScan.ResultJson))
+        {
+            Assert.Equal(25, raw.RootElement.GetProperty("LineItems").GetArrayLength());
+            Assert.Equal("", raw.RootElement.GetProperty("RawText").GetString());
+            Assert.Equal(JsonValueKind.Null, raw.RootElement.GetProperty("LineItems")[0].GetProperty("RawText").ValueKind);
+            Assert.True(raw.RootElement.GetProperty("Fields").TryGetProperty("field24", out _));
+        }
+        Assert.False(await db.OcrJobs.AsNoTracking().AnyAsync(job => job.DocumentId == photoDocumentId));
         var unconfirmed = new DocumentBlob { VehicleId = first.Id, RepairJobId = firstRepairId, Category = FileCategory.RepairInvoice,
             FileName = "unconfirmed.pdf", MimeType = "application/pdf", Content = original };
         var orphan = new RepairReceipt { RepairJobId = firstRepairId, DocumentId = Guid.NewGuid(), SupplierName = "Legacy", TotalAmount = 3m };
@@ -161,7 +206,7 @@ public sealed class RepairReceiptBatchPostgresTests
         Assert.Equal(firstDocumentId, batchRow.GetProperty("document").GetProperty("id").GetGuid());
         Assert.Equal(new[] { first.Id, second.Id }.Order(), batchRow.GetProperty("allocations").EnumerateArray().Select(row => row.GetProperty("vehicleId").GetGuid()).Order());
         Assert.Equal(new[] { "INV-2026 (1)", "INV-2026 (2)" }, batchRow.GetProperty("allocations").EnumerateArray().Select(row => row.GetProperty("invoiceNumber").GetString()).Order());
-        Assert.Equal(new[] { failedOcr.Id, secondOcr.Id }.Order(), batchRow.GetProperty("ocrJobs").EnumerateArray().Select(row => row.GetProperty("id").GetGuid()).Order());
+        Assert.Equal(new[] { savedScan.Id, failedOcr.Id, secondOcr.Id }.Order(), batchRow.GetProperty("ocrJobs").EnumerateArray().Select(row => row.GetProperty("id").GetGuid()).Order());
         Assert.Contains(listed.EnumerateArray(), row => row.GetProperty("document").ValueKind == JsonValueKind.Object && row.GetProperty("document").GetProperty("id").GetGuid() == unconfirmed.Id);
         Assert.Contains(listed.EnumerateArray(), row => row.GetProperty("id").GetString() == $"legacy:{orphan.DocumentId}" && row.GetProperty("document").ValueKind == JsonValueKind.Null);
         Assert.Contains(listed.EnumerateArray(), row => row.GetProperty("id").GetString() == $"legacy:{legacyFile.Id}" && row.GetProperty("totalAmount").GetDecimal() == 29m && row.GetProperty("document").GetProperty("id").GetGuid() == legacyFile.Id);
@@ -170,6 +215,10 @@ public sealed class RepairReceiptBatchPostgresTests
         var secondBatch = Assert.Single(fromSecond.EnumerateArray(), row => row.GetProperty("sourceReceiptId").ValueKind == JsonValueKind.String);
         Assert.Equal(sourceId, secondBatch.GetProperty("sourceReceiptId").GetGuid());
         Assert.Equal(firstDocumentId, secondBatch.GetProperty("document").GetProperty("id").GetGuid());
+        Assert.Contains(secondBatch.GetProperty("ocrJobs").EnumerateArray(), row => row.GetProperty("id").GetGuid() == savedScan.Id);
+        using (var scanRetry = await Submit(repairUser, supplier.Id, original, split with { OcrPreviewToken = previewToken }))
+            Assert.Equal(HttpStatusCode.Conflict, scanRetry.StatusCode);
+        Assert.Single(await db.OcrJobs.AsNoTracking().Where(job => job.DocumentId == firstDocumentId && job.Status == OcrJobStatus.Reviewed).ToListAsync());
         db.RemoveRange(unconfirmed, orphan, legacyFile, legacy, otherFile, wrongDocument, failedOcr, secondOcr, wrongOcr, unrelatedOcr);
         await db.SaveChangesAsync();
         var savedDueDates = await db.SupplierInvoices.AsNoTracking().Where(invoice => invoice.SourceRepairReceiptId == sourceId)
@@ -270,9 +319,15 @@ public sealed class RepairReceiptBatchPostgresTests
 
     private sealed class SyntheticReceiptExtractor : IOcrExtractor
     {
-        public Task<OcrExtractionResult> AnalyzeAsync(DocumentBlob document, IEnumerable<Vehicle> vehicles, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new OcrExtractionResult(FileCategory.RepairInvoice, 1m, [], new() { ["documentDate"] = "2026-11-02" },
-                "TST1001\nTST 1002", []));
+        public Task<OcrExtractionResult> AnalyzeAsync(DocumentBlob document, IEnumerable<Vehicle> vehicles, CancellationToken cancellationToken = default)
+        {
+            if (document.FileName == "fail-preview.pdf") throw new InvalidOperationException("Synthetic OCR failure");
+            var fields = Enumerable.Range(0, 25).ToDictionary(index => $"field{index}", index => (string?)$"value{index}");
+            fields["documentDate"] = "2026-11-02";
+            if (document.FileName == "oversize-preview.pdf") fields["longField"] = new string('x', 50_000);
+            var lines = Enumerable.Range(0, 25).Select(index => new OcrLineItem($"Item {index}", "1", "1", "1", 1m, "raw line")).ToArray();
+            return Task.FromResult(new OcrExtractionResult(FileCategory.RepairInvoice, 1m, [], fields, "TST1001\nTST 1002", [], lines));
+        }
     }
 
     private sealed class RepairPostgresFactAttribute : FactAttribute
