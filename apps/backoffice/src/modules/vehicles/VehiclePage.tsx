@@ -667,6 +667,23 @@ export function ownerIdentityCardReadFailed(preview?: OwnerIdentityCardPreview |
     .some((value) => typeof value === "string" && value.trim().length > 0);
 }
 
+function VehiclePartyDetails({ person, showName = false }: { person: Owner | Customer; showName?: boolean }) {
+  const email = "email" in person ? person.email : undefined;
+  const identityEnding = normalizeIdentityCardNumber(person.icNumber).length > 4 ? identityCardEnding(person.icNumber) : undefined;
+  const taxIdentifier = person.tinNumber?.replace(/[^a-z0-9]/gi, "") ?? "";
+
+  return (
+    <dl className="vehiclePartyDetails">
+      {showName && <div><dt>Name / 姓名</dt><dd>{person.name}</dd></div>}
+      <div><dt>Phone / 电话</dt><dd>{person.phone || "Not recorded / 未记录"}</dd></div>
+      {identityEnding && <div><dt>IC ending / 身份证尾号</dt><dd>••••{identityEnding}</dd></div>}
+      {taxIdentifier.length > 4 && <div><dt>TIN ending / 税号尾号</dt><dd>••••{taxIdentifier.slice(-4)}</dd></div>}
+      {email && <div className="vehiclePartyDetailsWide"><dt>Email / 电邮</dt><dd>{email}</dd></div>}
+      {person.address && <div className="vehiclePartyDetailsWide"><dt>Address / 地址</dt><dd>{person.address}</dd></div>}
+    </dl>
+  );
+}
+
 export function identityCardEnding(value?: string) {
   const normalized = normalizeIdentityCardNumber(value);
   return normalized.length >= 4 ? normalized.slice(-4) : undefined;
@@ -1179,18 +1196,18 @@ export function VehiclePage({
   const dealerPurchaseSource = selectedVehicle?.purchaseSource === "Carsome" || selectedVehicle?.purchaseSource === "Carro" || selectedVehicle?.purchaseSource === "KSA";
   const purchaseInvoiceGenerationBlocker = ownerPurchaseInvoiceGenerationBlockReason(selectedVehicle, selectedVehicleOwner, selectedPurchaseInvoiceSupplier);
   const personOwnedDocument = documentOwnershipTab !== "Vehicle" && vehicleDocumentAllowsPersonSelection(documentCategory);
-  const selectedDocumentPerson = documentOwnershipTab === "Seller" ? selectedVehicleOwner : documentOwnershipTab === "Buyer" ? selectedVehicleCustomer : undefined;
-  const documentOwnershipReady = !personOwnedDocument || Boolean(selectedDocumentPerson && selectedDocumentPerson.id === documentPersonId);
+  const linkedDocumentPerson = documentOwnershipTab === "Seller" ? selectedVehicleOwner : documentOwnershipTab === "Buyer" ? selectedVehicleCustomer : undefined;
+  const linkedDocumentPersonId = linkedDocumentPerson?.id;
+  const selectedDocumentPerson = linkedDocumentPersonId === documentPersonId ? linkedDocumentPerson : undefined;
+  const documentOwnershipReady = !personOwnedDocument || Boolean(selectedDocumentPerson);
   const documentUploadOwner: DocumentUploadOwner = personOwnedDocument
     ? documentOwnershipTab === "Seller"
       ? { ownershipType: "Seller", ownerId: documentPersonId }
       : { ownershipType: "Buyer", customerId: documentPersonId }
     : { ownershipType: "Vehicle" };
   useEffect(() => {
-    const defaultOwnership = documentCategory === "IdentityCard" ? documentOwnershipTab : vehicleDocumentOwnershipDefault(documentCategory);
-    const linkedPerson = defaultOwnership === "Seller" ? selectedVehicleOwner : defaultOwnership === "Buyer" ? selectedVehicleCustomer : undefined;
-    setDocumentPersonId(linkedPerson?.id ?? "");
-  }, [documentCategory, documentOwnershipTab, selectedVehicle?.id, selectedVehicle?.customerId, selectedVehicle?.ownerId]);
+    setDocumentPersonId(linkedDocumentPersonId ?? "");
+  }, [documentOwnershipTab, linkedDocumentPersonId, selectedVehicle?.id]);
 
   useEffect(() => {
     setVehicleLeadKeyword("");
@@ -1260,14 +1277,9 @@ export function VehiclePage({
   const selectedVehicleCaptureCount = receiptInvoiceOcrJobs.length;
   const visiblePhotos = photosVehicleId === selectedVehicleId ? photos : [];
   const selectedVehiclePhotoCount = visiblePhotos.length;
-  const selectedVehicleMissingDocuments = vehicleIntakeDocumentCategories.filter((category) => !documents.some((document) => document.category === category));
-  const selectedVehicleUploadReminders = [
-    ...vehicleIntakeDocumentCategories.map((category) => ({
-      label: documentCategoryLabel(category),
-      isPresent: !selectedVehicleMissingDocuments.includes(category)
-    })),
-    { label: "Website photos", isPresent: selectedVehiclePhotoCount > 0 }
-  ];
+  const hasMissingOptionalVehicleDocuments = vehicleIntakeDocumentCategories.some((category) => !documents.some((document) => document.category === category));
+  const vehicleDocumentGuidance = "Choose a document type, then upload the original file. / 请选择文件类型，然后上传原件。"
+    + (hasMissingOptionalVehicleDocuments ? " Optional: Add VOC, IC or AP when available. / 如有车辆登记证、身份证或准证，可一并上传。" : "");
   const documentCategories = vehicleDocumentCategoriesForOwnership(documentOwnershipTab, documents);
   const selectedVehicleHasOutstationPickup = selectedVehicle ? hasOutstationPickup(selectedVehicle) : false;
   const vehicleOptions = vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.plateNumber }));
@@ -2760,10 +2772,7 @@ export function VehiclePage({
           {selectedVehicle ? (
             <ProCard title="Owner record / 原车主资料">
               {selectedVehicleOwner ? (
-                <Descriptions size="small" column={{ xs: 1, md: 2 }}>
-                  <Descriptions.Item label="Name / 姓名">{selectedVehicleOwner.name}</Descriptions.Item>
-                  <Descriptions.Item label="Phone / 电话">{selectedVehicleOwner.phone}</Descriptions.Item>
-                </Descriptions>
+                <VehiclePartyDetails person={selectedVehicleOwner} showName />
               ) : (
                 <Typography.Paragraph type="secondary">No owner linked / 尚未关联原车主</Typography.Paragraph>
               )}
@@ -3184,18 +3193,48 @@ export function VehiclePage({
               </div>
               <div className="vehicleDocumentFlow" hidden={vehicleAssetTab !== "documents"}>
               <div className="vehicleDocumentSection">
-                <Typography.Text className="moduleEyebrow">Add a vehicle document<FieldHelp label="Vehicle document guidance">Choose a document type, then upload the original file.</FieldHelp>{selectedVehicleUploadReminders.length > 0 && <FieldHelp label="Optional document guidance">{"Optional: add VOC, IC or AP when available."}</FieldHelp>}</Typography.Text>
-
+                <Typography.Text className="moduleEyebrow">
+                  Add a vehicle document
+                  <FieldHelp label="Vehicle document guidance / 车辆文件说明">{vehicleDocumentGuidance}</FieldHelp>
+                </Typography.Text>
               </div>
               <Tabs
+                className="vehicleDocumentOwnershipTabs"
+                tabBarGutter={16}
                 activeKey={documentOwnershipTab}
                 onChange={(key) => selectDocumentOwnershipTab(key as DocumentOwnershipType)}
                 items={[
-                  { key: "Seller", label: "Previous owner / 原车主" },
-                  { key: "Buyer", label: "Buyer / 买家" },
-                  { key: "Vehicle", label: "Vehicle / 车辆" }
+                  { key: "Seller", label: <>Previous owner <span>/ 原车主</span></> },
+                  { key: "Buyer", label: <>Buyer <span>/ 买家</span></> },
+                  { key: "Vehicle", label: <>Vehicle <span>/ 车辆</span></> }
                 ]}
               />
+              {documentOwnershipTab !== "Vehicle" && (
+                <div className="vehicleDocumentParty">
+                  <Form.Item label={documentOwnershipTab === "Seller" ? "Linked previous owner / 已关联原车主" : "Linked buyer / 已关联买家"} htmlFor="vehicle-document-person">
+                    <Select
+                      id="vehicle-document-person"
+                      value={selectedDocumentPerson?.id}
+                      placeholder="Select the linked person / 选择已关联人员"
+                      onChange={setDocumentPersonId}
+                      options={linkedDocumentPerson ? [{ value: linkedDocumentPerson.id, label: linkedDocumentPerson.name }] : []}
+                    />
+                  </Form.Item>
+                  {selectedDocumentPerson && <VehiclePartyDetails person={selectedDocumentPerson} />}
+                  {!linkedDocumentPerson && (
+                    <Alert
+                      type="info"
+                      showIcon
+                      message={documentOwnershipTab === "Seller" ? "No previous owner linked / 尚未关联原车主" : "No buyer linked / 尚未关联买家"}
+                      action={(
+                        <Button size="small" onClick={() => openVehicleDetailsPersonCreate(documentOwnershipTab === "Seller" ? "owner" : "customer")}>
+                          Add person / 添加人员
+                        </Button>
+                      )}
+                    />
+                  )}
+                </div>
+              )}
               <Form.Item label="Document Type">
                 <Space wrap>
                   {documentCategories.map((category) => (
@@ -3207,59 +3246,14 @@ export function VehiclePage({
               </Form.Item>
               {documentCategory === "PurchaseInvoice" ? (
                 <Typography.Text strong>Previous owner purchase invoice / 原车主收车发票<FieldHelp label="Purchase invoice guidance">This formal invoice is generated from the approved vehicle intake and linked previous owner. Finance reviews every generated version before accounting export.</FieldHelp></Typography.Text>
-              ) : personOwnedDocument ? (
-                <Space direction="vertical" size={0} className="fullWidth">
-                  <Form.Item
-                    label="Document owner / 文件归属"
-                    tooltip={fieldTooltip("The active ownership selection is saved with the document.", "Document owner / 文件归属 guidance")}
-                  >
-                    <Tag color={documentOwnershipTab === "Seller" ? "gold" : "blue"}>
-                      {documentOwnershipTab === "Seller" ? "Previous owner / 原车主" : "Buyer / 买家"}
-                    </Tag>
-                  </Form.Item>
-                  <Form.Item label={documentOwnershipTab === "Seller" ? "Previous owner / 原车主" : "Buyer / 买家"}>
-                    <Select
-                      value={documentPersonId || undefined}
-                      placeholder="Select the linked person"
-                      onChange={setDocumentPersonId}
-                      options={documentOwnershipTab === "Seller"
-                        ? selectedVehicleOwner ? [{ value: selectedVehicleOwner.id, label: `${selectedVehicleOwner.name} / ${selectedVehicleOwner.phone}` }] : []
-                        : selectedVehicleCustomer ? [{ value: selectedVehicleCustomer.id, label: `${selectedVehicleCustomer.name} / ${selectedVehicleCustomer.phone}` }] : []}
-                    />
-                  </Form.Item>
-                  {!selectedDocumentPerson && (
-                    <Alert
-                      type="info"
-                      showIcon
-                      message={`Link a ${documentOwnershipTab === "Seller" ? "previous owner" : "Buyer / 买家"} before uploading`}
-                      description="Only a person already linked to this vehicle can be selected for a person-owned document."
-                      action={(
-                        <Button
-                          size="small"
-                          onClick={() => {
-                            if (documentOwnershipTab === "Seller") {
-                              setOwnerCreateForVehicleDetails(true);
-                              setOwnerCreateOpen(true);
-                            } else {
-                              setCustomerCreateForVehicleDetails(true);
-                              setCustomerCreateOpen(true);
-                            }
-                          }}
-                        >
-                          Add person
-                        </Button>
-                      )}
-                    />
-                  )}
-                </Space>
-              ) : (
+              ) : !personOwnedDocument ? (
                 <Alert
                   className="operationalInfoAlert"
                   type="info"
                   showIcon
                   message="Saved to this vehicle / 保存至此车辆"
                 />
-              )}
+              ) : null}
               <div hidden={documentCategory !== "PurchaseInvoice"}>
               <PurchaseInvoiceHistory
                 invoices={selectedVehicleInvoices}
