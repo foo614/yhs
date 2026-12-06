@@ -424,7 +424,7 @@ public sealed class BankInvoicePostgresTests
         };
         var cashPayment = payment with { Id = Guid.NewGuid(), VehicleId = cash.Id };
         var legacyPayment = payment with { Id = Guid.NewGuid(), VehicleId = legacy.Id };
-        var loan = new LoanApplication { VehicleId = financed.Id, CustomerId = buyer.Id, Status = LoanStatus.Approved };
+        var loan = new LoanApplication { VehicleId = financed.Id, CustomerId = buyer.Id, Status = LoanStatus.Approved, AgreementSignedAt = AutoCountDateRules.SingaporeAccountingDate(DateTime.UtcNow) };
         var otherLoan = loan with { Id = Guid.NewGuid(), VehicleId = cash.Id, CustomerId = otherBuyer.Id };
         var linkedLoan = loan with { Id = Guid.NewGuid(), VehicleId = legacy.Id };
         var selected = new LoanBankOption
@@ -450,6 +450,12 @@ public sealed class BankInvoicePostgresTests
         db.AddRange(buyer, otherBuyer, financed, cash, legacy, payment, cashPayment, legacyPayment,
             loan, otherLoan, linkedLoan, selected, legacyInvoice, issuedBankInvoice,
             selected with { Id = Guid.NewGuid(), LoanApplicationId = otherLoan.Id, BankName = "Wrong Buyer Bank" });
+        await db.SaveChangesAsync();
+
+        using var conflictingBuyer = await boss.PostAsync($"/api/payments/{cashPayment.Id}/invoice", null);
+        Assert.Equal(HttpStatusCode.BadRequest, conflictingBuyer.StatusCode);
+        Assert.Contains("sale_identity_ambiguous", await conflictingBuyer.Content.ReadAsStringAsync());
+        db.Entry(otherLoan).Property(item => item.Status).CurrentValue = LoanStatus.Rejected;
         await db.SaveChangesAsync();
 
         foreach (var receivable in new[] { payment, cashPayment })

@@ -41,12 +41,30 @@ internal static class BookingDeposits
     private static async Task<LoanApplication?> AuthorizedLoanAsync(Guid loanId, AppDbContext db, HttpContext context, CancellationToken ct)
     {
         var loan = await db.LoanApplications.AsNoTracking().SingleOrDefaultAsync(item => item.Id == loanId, ct);
-        if (loan is null) return null;
+        if (loan is null || loan.Status is not (LoanStatus.Draft or LoanStatus.Pending or LoanStatus.Submitted or LoanStatus.Approved or LoanStatus.Done)) return null;
+        var vehicle = await db.Vehicles.AsNoTracking().SingleOrDefaultAsync(item => item.Id == loan.VehicleId, ct);
+        if (vehicle?.CustomerId != loan.CustomerId || (vehicle.SaleKind == "Cash" && vehicle.SaleKindCustomerId == loan.CustomerId)) return null;
+        var activeLoanIds = await db.LoanApplications.AsNoTracking().Where(item => item.VehicleId == loan.VehicleId &&
+            (item.Status == LoanStatus.Draft || item.Status == LoanStatus.Pending || item.Status == LoanStatus.Submitted || item.Status == LoanStatus.Approved || item.Status == LoanStatus.Done))
+            .Select(item => item.Id).Take(2).ToListAsync(ct);
+        if (activeLoanIds.Count != 1 || activeLoanIds[0] != loan.Id) return null;
         var actor = StaffIdentity.CurrentUserId(context);
         if (context.User.IsInRole("BossAdmin") ||
             (context.User.IsInRole("Loan") && loan.TakenByUserId == actor)) return loan;
-        if (context.User.IsInRole("Sales") && await db.Vehicles.AsNoTracking().AnyAsync(item => item.Id == loan.VehicleId && item.CustomerId == loan.CustomerId && item.SalesAgentUserId == actor, ct)) return loan;
+        if (context.User.IsInRole("Sales") && vehicle.SalesAgentUserId == actor) return loan;
         return null;
+    }
+
+    private static async Task<bool> IsLoanInvoiceAsync(LoanApplication loan, Guid paymentId, AppDbContext db, CancellationToken ct)
+    {
+        var sales = await db.PaymentRecords.AsNoTracking().Where(item => item.VehicleId == loan.VehicleId && item.FinanceWorkflowVersion == 2).ToListAsync(ct);
+        if (sales.Count != 1 || sales[0].Id != paymentId || sales[0].CustomerId != loan.CustomerId || sales[0].SaleKind is not (null or "Financed")) return false;
+        var invoice = await db.FinanceInvoices.AsNoTracking().SingleOrDefaultAsync(item => item.PaymentRecordId == paymentId, ct);
+        var vehicle = await db.Vehicles.AsNoTracking().SingleOrDefaultAsync(item => item.Id == loan.VehicleId, ct);
+        if (sales[0].SaleKind is null && !await db.BankInvoices.AsNoTracking().AnyAsync(item => item.PaymentRecordId == paymentId && item.LoanId == loan.Id && item.VehicleId == loan.VehicleId && item.CustomerId == loan.CustomerId && item.IssuedAt != null, ct)) return false;
+        if (loan.SubmittedAt is { } submitted && invoice is not null && invoice.InvoiceDate < submitted) return false;
+        return invoice is not null && invoice.CustomerId == loan.CustomerId &&
+            FinanceV2Rules.ValidateCanonicalBuyer(sales[0], invoice, vehicle).IsValid && TradeInCredits.HasMatchingSalesInvoice(sales[0], invoice);
     }
 
     private static async Task<IResult> LoanLinkOptionsAsync(Guid loanId, AppDbContext db, HttpContext context, CancellationToken ct)
@@ -55,10 +73,13 @@ internal static class BookingDeposits
         if (loan is null) return Results.NotFound();
         var deposits = await db.BookingDeposits.AsNoTracking().Where(item => item.VehicleId == loan.VehicleId && item.CustomerId == loan.CustomerId && item.Status == BookingDepositStatus.Confirmed)
             .Select(item => new { item.Id, item.Amount, item.ReceivedDate, item.AccountingBook }).ToListAsync(ct);
-        var invoices = await (from invoice in db.FinanceInvoices.AsNoTracking()
+        var candidates = await (from invoice in db.FinanceInvoices.AsNoTracking()
                               join payment in db.PaymentRecords.AsNoTracking() on invoice.PaymentRecordId equals payment.Id
                               where invoice.VehicleId == loan.VehicleId && invoice.CustomerId == loan.CustomerId && payment.VehicleId == loan.VehicleId && payment.FinanceWorkflowVersion == 2
                               select new { paymentRecordId = payment.Id, invoice.InvoiceNumber, invoice.AccountingBook }).ToListAsync(ct);
+        var invoices = new List<object>();
+        foreach (var candidate in candidates)
+            if (await IsLoanInvoiceAsync(loan, candidate.paymentRecordId, db, ct)) invoices.Add(candidate);
         return Results.Ok(new { deposits, invoices });
     }
 
@@ -302,6 +323,7 @@ internal static class BookingDeposits
         {
             var loan = await AuthorizedLoanAsync(loanId.Value, db, context, ct);
             if (loan is null || loan.VehicleId != deposit.VehicleId || loan.CustomerId != deposit.CustomerId) return Results.NotFound();
+            if (!await IsLoanInvoiceAsync(loan, request.PaymentRecordId, db, ct)) return Conflict("Select the issued invoice for this active financed sale.");
         }
         if (scopedVehicleId.HasValue)
         {
