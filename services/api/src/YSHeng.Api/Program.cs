@@ -6251,8 +6251,8 @@ hr.MapPut("/work-schedules/swaps/{id:guid}/{accept:bool}", HrBrokerSwaps.DecideA
 hr.MapPost("/work-schedules/generate", async (HrWorkScheduleGenerationRequest request, AppDbContext db, UserManager<AppUser> userManager, HttpContext context) =>
 {
     if (!DepartmentAccess.IsHrManager(context.User)) return Results.Forbid();
-    if (request.StartDate == default || request.EndDate.Year > 2100 || request.EndDate < request.StartDate || request.EndDate.DayNumber - request.StartDate.DayNumber > 31)
-        return Results.BadRequest(new ApiError("Choose a future roster range of up to 32 days."));
+    if (!HrRosterRules.IsValidRange(request.StartDate, request.EndDate))
+        return Results.BadRequest(new ApiError("Choose a roster range of up to one calendar year."));
     if (request.StartDate < HrWorkflowRules.LocalDate(DateTime.UtcNow))
         return Results.BadRequest(new ApiError("The roster can only be generated from today onward."));
 

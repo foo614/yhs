@@ -5,6 +5,7 @@ import { staffAttendanceReview } from "./attendanceReview";
 
 import { FieldHelp, fieldTooltip } from "../shared/FieldHelp";
 import { dialogWidths } from "../shared/dialogSizing";
+import { HrAttendanceNotifications } from "./HrAttendanceNotifications";
 import { HrAttendanceWorkflow, malaysiaDate, malaysiaTime } from "./HrAttendanceWorkflow";
 import { HrPayrollReview, hasCompleteStatutory, payrollAmountLabel, statutoryFields } from "./HrPayrollReview";
 import { getHrAttendanceDashboard, getHrCheckOutPreview, getHrLoanReviewCandidates, humanizeApiError, previewHrPayslips, reviewHrLoanCandidate } from "../../api";
@@ -18,7 +19,7 @@ import { ProCard } from "@ant-design/pro-components";
 import type { ProColumns } from "@ant-design/pro-components";
 import { OperationsProTable, operationsKeywordFromFields } from "../shared/OperationsProTable";
 import { DocumentPreviewButton } from "../shared/DocumentPreviewButton";
-import { StaffLeaveCalendar } from "./StaffLeaveCalendar";
+import { StaffShiftCalendar } from "./StaffShiftCalendar";
 import dayjs from "dayjs";
 import { compareRecordDates, newestRecordsFirst } from "../../recordDates";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -1356,12 +1357,16 @@ export function HrSalaryPage({
           {
             key: "attendance",
             label: tabLabel("Attendance / 打卡记录", attendance.length),
-            children: <div className="hrAttendanceWorkspace">{personalPunch}<HrAttendanceDashboard staff={isHrManager ? staffUsers : undefined} summary={attendanceDashboard}
-              punchLog={punchLog} onReviewAttendance={() => setActiveTab("corrections")} /></div>
+            children: <div className="hrAttendanceWorkspace">
+              {personalPunch}
+              <HrAttendanceNotifications key={currentUser?.id} active={activeTab === "attendance"} />
+              <HrAttendanceDashboard staff={isHrManager ? staffUsers : undefined} summary={attendanceDashboard}
+                punchLog={punchLog} onReviewAttendance={() => setActiveTab("corrections")} />
+            </div>
           },
           {
             key: "corrections",
-            label: "Corrections & shifts / 更正与班次",
+            label: "Corrections / 打卡更正",
             children: <HrAttendanceWorkflow currentUser={currentUser} staff={staffUsers} attendance={attendance} onChanged={onWorkflowChanged} openRequestKey={correctionOpenKey} />
           },
           {
@@ -1448,12 +1453,14 @@ export function HrSalaryPage({
               </ProCard>
             )
           },
-          ...(isBossAdmin ? [{
+          {
             key: "staff-calendar",
             label: "Staff Calendar / 员工日历",
             destroyOnHidden: true,
-            children: <StaffLeaveCalendar loadMonth={onLoadBossCalendar} />
-          }, {
+            children: <StaffShiftCalendar key={currentUser?.id} currentUser={currentUser} staff={staffUsers}
+              loadLeaveMonth={isBossAdmin ? onLoadBossCalendar : undefined} onChanged={onWorkflowChanged} />
+          },
+          ...(isBossAdmin ? [{
             key: "office-network",
             label: "Office Network / 办公室网络",
             children: (

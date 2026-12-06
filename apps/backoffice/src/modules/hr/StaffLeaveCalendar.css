@@ -326,3 +326,117 @@
     gap: 20px;
   }
 }
+
+.staffCalendarDay {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.staffCalendarLegend {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+}
+
+.staffShiftDateCount,
+.staffShiftMonthLegend span {
+  color: #194477;
+  background: #e3eefc;
+}
+
+.staffShiftDateCount {
+  min-width: 19px;
+  padding-inline: 3px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 17px;
+}
+
+.staffShiftMonthLegend span {
+  border-color: #b1c9e8;
+}
+
+.staffShiftLoading {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.staffShiftAssign {
+  justify-content: flex-start;
+  margin-top: 8px;
+}
+
+.staffShiftAgendaNames li {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.staffShiftWeekHeader {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.staffShiftWeekHeader .ant-btn,
+.staffShiftAgendaNames .ant-btn {
+  min-width: 44px;
+  min-height: 44px;
+  height: auto;
+}
+
+.staffShiftWeekPeople,
+.staffShiftWeekDays {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.staffShiftWeekPeople > li {
+  display: grid;
+  gap: 6px;
+  padding-block: 10px;
+  border-top: 1px solid #dce6e1;
+  overflow-wrap: anywhere;
+}
+
+.staffShiftWeekDays {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.staffShiftWeekDays .ant-btn {
+  min-height: 44px;
+  height: auto;
+  padding: 4px 8px;
+  background: #f3f8f5;
+  white-space: normal;
+}
+
+.staffShiftWeekDays .ant-btn[aria-pressed="true"] {
+  background: #e3eefc;
+}
+
+@container staff-leave (min-width: 580px) {
+  .staffShiftDateCount {
+    position: absolute;
+    right: 6px;
+    top: 8px;
+  }
+
+  .staffLeaveDateCount + .staffShiftDateCount {
+    right: 27px;
+  }
+}
+
+@media (min-width: 768px) {
+  .staffShiftWeekPeople > li {
+    grid-template-columns: minmax(130px, 1fr) minmax(0, 3fr);
+  }
+}

@@ -3,7 +3,7 @@ import { Alert, Button, DatePicker, Spin } from "antd";
 import dayjs from "dayjs";
 import type { Dayjs } from "dayjs";
 import { useEffect, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import { humanizeApiError } from "../../api";
 import type { HrCalendarAvailability } from "../../api";
 import { malaysiaDate } from "./HrAttendanceWorkflow";
@@ -31,11 +31,14 @@ function staffByDate(entries: HrCalendarAvailability[], month: string) {
   return days;
 }
 
-export function StaffLeaveCalendar({ loadMonth }: {
-  loadMonth: (from: string, to: string) => Promise<HrCalendarAvailability[] | void>;
+export function StaffLeaveCalendar({ date, onSelectDate, shiftCounts, selectedDayShifts, loadMonth }: {
+  date: string;
+  onSelectDate: (date: string) => void;
+  shiftCounts: ReadonlyMap<string, number>;
+  selectedDayShifts: ReactNode;
+  loadMonth?: (from: string, to: string) => Promise<HrCalendarAvailability[] | void>;
 }) {
   const today = malaysiaDate(new Date());
-  const [date, setDate] = useState(today);
   const [requestVersion, setRequestVersion] = useState(0);
   const [result, setResult] = useState<{ key: string; state: LoadState }>();
   const month = date.slice(0, 7);
@@ -47,6 +50,7 @@ export function StaffLeaveCalendar({ loadMonth }: {
   const selectedStaff = loadState.status === "ready" ? loadState.days.get(date) : undefined;
 
   useEffect(() => {
+    if (!loadMonth) return;
     let active = true;
     const start = `${month}-01`;
     const end = dayjs(start).endOf("month").format(dateFormat);
@@ -64,7 +68,7 @@ export function StaffLeaveCalendar({ loadMonth }: {
 
   function showMonth(value: Dayjs) {
     if (value.format(monthFormat) !== month) setRequestVersion((version) => version + 1);
-    setDate(value.isSame(dayjs(today), "month") ? today : value.startOf("month").format(dateFormat));
+    onSelectDate(value.isSame(dayjs(today), "month") ? today : value.startOf("month").format(dateFormat));
   }
 
   function moveDayFocus(event: KeyboardEvent<HTMLButtonElement>, day: Dayjs) {
@@ -74,7 +78,7 @@ export function StaffLeaveCalendar({ loadMonth }: {
     const nextDay = day.add(offset, "day");
     if (!nextDay.isSame(firstDay, "month")) return;
     const nextDate = nextDay.format(dateFormat);
-    setDate(nextDate);
+    onSelectDate(nextDate);
     event.currentTarget.closest(".staffLeaveMonthGrid")?.querySelector<HTMLButtonElement>(`[data-leave-date="${nextDate}"]`)?.focus();
   }
 
@@ -82,7 +86,7 @@ export function StaffLeaveCalendar({ loadMonth }: {
     <section className="staffLeaveCalendar" aria-labelledby="staff-leave-calendar-title">
       <header className="staffLeaveCalendarHeader">
         <div>
-          <h2 id="staff-leave-calendar-title">Approved leave / 已批准的请假</h2>
+          <h2 id="staff-leave-calendar-title">Staff Calendar / 员工日历</h2>
           <p>Malaysia dates / 马来西亚日期</p>
         </div>
         <div className="staffLeaveCalendarControls">
@@ -102,12 +106,12 @@ export function StaffLeaveCalendar({ loadMonth }: {
         </div>
       </header>
 
-      {loadState.status === "loading" && (
+      {loadMonth && loadState.status === "loading" && (
         <div className="staffLeaveCalendarNotice" role="status">
           <Spin size="small" /> Loading approved leave / 正在加载已批准的请假
         </div>
       )}
-      {loadState.status === "error" && (
+      {loadMonth && loadState.status === "error" && (
         <Alert
           className="staffLeaveCalendarNotice"
           type="error"
@@ -117,7 +121,7 @@ export function StaffLeaveCalendar({ loadMonth }: {
           action={<Button onClick={() => setRequestVersion((version) => version + 1)}>Retry / 重试</Button>}
         />
       )}
-      {loadState.status === "ready" && loadState.days.size === 0 && (
+      {loadMonth && loadState.status === "ready" && loadState.days.size === 0 && (
         <p className="staffLeaveCalendarNotice" role="status">No approved leave this month / 本月没有已批准的请假</p>
       )}
 
@@ -126,13 +130,14 @@ export function StaffLeaveCalendar({ loadMonth }: {
           <div className="staffLeaveWeekdays" aria-hidden="true">
             {weekdays.map((weekday) => <span key={weekday}>{weekday}</span>)}
           </div>
-          <div className="staffLeaveMonthGrid" aria-busy={loadState.status === "loading"}>
+          <div className="staffLeaveMonthGrid" aria-busy={Boolean(loadMonth) && loadState.status === "loading"}>
             {Array.from({ length: cellCount }, (_, index) => {
               const day = firstDay.add(index - leadingDays, "day");
               const dayKey = day.format(dateFormat);
               if (day.format(monthFormat) !== month) return <span className="staffLeaveOutsideMonth" aria-hidden="true" key={dayKey} />;
               const staff = loadState.status === "ready" ? loadState.days.get(dayKey) : undefined;
               const count = staff?.size ?? 0;
+              const shiftCount = shiftCounts.get(dayKey) ?? 0;
               const preview = staff ? Array.from(staff.entries()).slice(0, 2) : [];
               return (
                 <button
@@ -143,14 +148,15 @@ export function StaffLeaveCalendar({ loadMonth }: {
                   tabIndex={dayKey === date ? 0 : -1}
                   aria-current={dayKey === today ? "date" : undefined}
                   aria-pressed={dayKey === date}
-                  aria-label={`${day.format("dddd, D MMMM YYYY")}${count ? `, ${count} on approved leave` : ""}`}
+                  aria-label={`${day.format("dddd, D MMMM YYYY")}${count ? `, ${count} on approved leave` : ""}${shiftCount ? `, ${shiftCount} scheduled shifts` : ""}`}
                   onKeyDown={(event) => moveDayFocus(event, day)}
-                  onClick={() => setDate(dayKey)}
+                  onClick={() => onSelectDate(dayKey)}
                 >
                   <span className="staffLeaveDateNumber" aria-hidden="true">{day.date()}</span>
                   {count > 0 && (
                     <span className="staffLeaveDateCount" aria-hidden="true">{count}</span>
                   )}
+                  {shiftCount > 0 && <span className="staffShiftDateCount" aria-hidden="true">{shiftCount}</span>}
                   {preview.length > 0 && (
                     <span className="staffLeaveDateNames" aria-hidden="true">
                       {preview.map(([id, name]) => <span key={id}>{name}</span>)}
@@ -161,29 +167,33 @@ export function StaffLeaveCalendar({ loadMonth }: {
               );
             })}
           </div>
-          {loadState.status === "ready" && loadState.days.size > 0 && (
-            <p className="staffLeaveMonthLegend"><span aria-hidden="true" /> Staff on leave / 请假人数</p>
-          )}
+          <div className="staffCalendarLegend">
+            <p className="staffLeaveMonthLegend staffShiftMonthLegend"><span aria-hidden="true" /> Shifts / 班次</p>
+            {loadMonth && <p className="staffLeaveMonthLegend"><span aria-hidden="true" /> Staff on leave / 请假人数</p>}
+          </div>
         </div>
 
-        <section className="staffLeaveAgenda" aria-labelledby="staff-leave-agenda-title">
-          <div className="staffLeaveAgendaHeader">
-            <CalendarOutlined aria-hidden="true" />
-            <div>
-              <h3 id="staff-leave-agenda-title">Selected day leave / 当日请假</h3>
-              <p>{dayjs(date).format("ddd, D MMM YYYY")}</p>
+        <div className="staffCalendarDay">
+          {selectedDayShifts}
+          {loadMonth && <section className="staffLeaveAgenda" aria-labelledby="staff-leave-agenda-title">
+            <div className="staffLeaveAgendaHeader">
+              <CalendarOutlined aria-hidden="true" />
+              <div>
+                <h3 id="staff-leave-agenda-title">Selected day leave / 当日请假</h3>
+                <p>{dayjs(date).format("ddd, D MMM YYYY")}</p>
+              </div>
             </div>
-          </div>
-          {loadState.status === "ready" && (
-            selectedStaff?.size
-              ? <ul className="staffLeaveAgendaNames">
-                  {Array.from(selectedStaff, ([id, name]) => (
-                    <li key={id}><UserOutlined aria-hidden="true" /> <span>{name}</span></li>
-                  ))}
-                </ul>
-              : <p className="staffLeaveAgendaEmpty">No approved leave on this date / 当日没有已批准的请假</p>
-          )}
-        </section>
+            {loadState.status === "ready" && (
+              selectedStaff?.size
+                ? <ul className="staffLeaveAgendaNames">
+                    {Array.from(selectedStaff, ([id, name]) => (
+                      <li key={id}><UserOutlined aria-hidden="true" /> <span>{name}</span></li>
+                    ))}
+                  </ul>
+                : <p className="staffLeaveAgendaEmpty">No approved leave on this date / 当日没有已批准的请假</p>
+            )}
+          </section>}
+        </div>
       </div>
     </section>
   );

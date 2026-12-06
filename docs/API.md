@@ -626,7 +626,7 @@ All HR endpoints require authenticated back-office access. Staff can access thei
 | `POST` | `/api/hr/pay-periods/{id}/generate-payslips` | HR/Admin prepare explicitly selected new payslips or explicitly recalculate editable ones from a current preview. Requires `selections`; never defaults to all staff. |
 | `GET` | `/api/hr/attendance/check-out-preview` | Own open session and scheduled finish; early-checkout indicator. |
 | `GET/PUT` | `/api/hr/work-schedules` | Staff see own dated schedules; HR/Admin set future shifts before attendance starts. Timestamps are UTC, attendance date is Malaysian. |
-| `POST` | `/api/hr/work-schedules/generate` | HR/Admin generate Broker shifts for an inclusive date range of up to 32 days. Targets two shifts per Broker per Monday–Sunday week and at least three Brokers per day. Returns dates with insufficient coverage in `uncoveredDates`. |
+| `POST` | `/api/hr/work-schedules/generate` | HR/Admin generate Broker shifts for up to one calendar year, including both selected dates. A range starting on 29 February can run through the following 28 February. Existing shifts are preserved. Targets two shifts per Broker per Monday–Sunday week and at least three Brokers per day. Returns dates with insufficient coverage in `uncoveredDates`. |
 | `POST` | `/api/hr/work-schedules/swap` | HR/Admin exchange two future shifts after schedule, attendance, and leave checks. |
 | `GET/POST` | `/api/hr/work-schedules/swaps` | Brokers see their sent and received requests. Submit `ownShiftId` and `peerShiftId` to request an exchange. |
 | `GET` | `/api/hr/work-schedules/swaps/options/{shiftId}` | Brokers see eligible peer shifts for their own future shift. |

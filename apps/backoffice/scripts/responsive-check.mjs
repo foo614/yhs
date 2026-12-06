@@ -32,7 +32,7 @@ const fixtures = {
   "/api/deliveries/workboard": [{ id: "test-delivery", vehicleId: vehicle.id, plateNumber: vehicle.plateNumber, vehicleLabel: "2024 Toyota Corolla Cross Hybrid Premium", customerName: "Synthetic Customer With A Longer Display Name", picName: "Layout Test", status: "PreparingDocuments", stage: "ClearDocuments", stageLabel: "Clear documents", nextAction: "Check insurance and road tax documents", scheduledDate: "2026-09-20", deliveryType: "Standard", financeCleared: false, canRelease: false, terminal: false, missingCategories: ["Policy", "RoadTaxReceipt"], evidence: [], polishDone: true, tintedDone: true, washDone: true, documentsPrepared: false, inspectionDone: true, notificationSent: false, twoDayNoticeSent: false, insuranceHandled: false, roadTaxHandled: false, windscreenInsuranceHandled: false }],
   "/api/dashboard/summary": { totalStock: 1, pendingLoan: 1, outstandingPayment: 0, settlementDue: 0, repairCost: 1200, estimatedProfit: 16800, vehicleAging: 0, agingBuckets: [], topSupplier: "Synthetic supplier", salesPerformance: 0, stockStatusMix: [], stockOwnerMix: [], moneyRiskBreakdown: [], workflowBlockers: { byType: [], dueBuckets: [] }, salesFunnel: { stages: [], conversionRate: 0 }, topEnquiredVehicles: [], repairCostByVehicle: [], topSellingModels: [], leadTrend: [], leadsAwaitingFirstResponse: 1, repairWorkInProgress: [], realisedProfit: 0, monthlyProfitTrend: [], profitBreakdown: [], supplierSpendTop: [], totalSales: 0, actualProfit: 0, outstandingCollection: 0, settlementDueAmount: 0, refurbishment: { finalRepairSpend: 1200, vehicleCount: 1, averageSpendPerVehicle: 1200, workInProgressCount: 1, overdueWorkCount: 0, highestCostVehicles: [] } },
   "/api/hr/dashboard": { checkedInToday: 0, checkedOutToday: 0, openSessionsToday: 0, officeQrSessionsToday: 0, manualSessionsToday: 0, outstationSessionsToday: 0, pendingBusinessTripRequests: 0, activeOutstationToday: 0, upcomingApprovedTrips: 0 },
-  "/api/hr/notifications": [],
+  "/api/hr/notifications": [{ id: "test-attendance-notice", message: "Synthetic correction approved.", createdAt: "2026-11-01T08:00:00Z" }],
   "/api/hr/broker-rest-day-reviews": [],
   "/api/hr/public-holidays": [
     { id: "holiday-1", stateCode: "JHR", year: 2026, date: "2026-09-16", name: "Hari Malaysia", isSubstitute: false, sourceTitle: "Cuti Umum Johor 2026", sourceUrl: "https://www.johor.gov.my/rakyat/cuti-umum-2", createdBy: "system", createdAt: "2026-01-01T00:00:00Z", updatedBy: "system", updatedAt: "2026-01-01T00:00:00Z" }
@@ -220,6 +220,14 @@ export async function runResponsiveWidth({ page, context, width, output, visualE
   const malaysiaToday = await page.evaluate(() => new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kuala_Lumpur", year: "numeric", month: "2-digit", day: "2-digit"
   }).format(new Date()));
+  fixtures["/api/hr/work-schedules"] = ["responsive-test", "other-shift-staff"].map(staffUserId => ({
+    id: `shift-${staffUserId}`, staffUserId, attendanceDate: malaysiaToday,
+    startAt: `${malaysiaToday}T01:00:00Z`, endAt: `${malaysiaToday}T10:00:00Z`
+  }));
+  fixtures["/api/hr/work-schedules/swaps"] = [{
+    id: "pending-swap", peerName: "Synthetic peer", ownStartAt: `${malaysiaToday}T01:00:00Z`,
+    peerStartAt: `${malaysiaToday}T02:00:00Z`, incoming: true, status: "Pending"
+  }];
   fixtures["/api/hr/boss-calendar"] = ["Alpha", "Beta", "Gamma", "Alpha"].map(name => ({
     staffUserId: "responsive-leave-" + name, staffName: "Synthetic Staff " + name,
     date: malaysiaToday, status: "Unavailable"
@@ -1272,6 +1280,28 @@ try {
           await expect(networkDialog).toBeHidden();
           await expect(page.getByText("SYNTHETIC WORKSPACE", { exact: true }).filter({ visible: true })).toBeVisible();
 
+          if (width === 390) {
+            await activateSection("Corrections / 打卡更正");
+            await expect(page.getByRole("button", { name: /Request correction/ })).toBeVisible();
+            await expect(page.getByRole("button", { name: /Notifications/ })).toHaveCount(0);
+            await activateSection("Attendance / 打卡记录");
+            const inboxButton = page.getByRole("button", { name: /^Notifications \/ 通知/ });
+            await expect(inboxButton).toContainText("1 unread");
+            await inboxButton.click();
+            const inbox = page.getByRole("dialog", { name: /Attendance notifications/ });
+            await expect(inbox.getByText("Synthetic correction approved.")).toBeVisible();
+            await page.route("**/api/hr/notifications/test-attendance-notice/read", async route => {
+              expect(route.request().method()).toBe("PUT");
+              const notice = fixtures["/api/hr/notifications"][0];
+              notice.readAt = "2026-11-01T09:00:00Z";
+              await route.fulfill({ json: notice });
+            }, { times: 1 });
+            await inbox.getByRole("button", { name: /Mark read/ }).click();
+            await expect(inbox.getByRole("button", { name: /Mark read/ })).toHaveCount(0);
+            await inbox.getByRole("button", { name: "Close" }).click();
+            await expect(inboxButton).not.toContainText("1 unread");
+          }
+
           await activateSection("Staff Calendar / 员工日历");
           const calendar = page.locator(".staffLeaveCalendar");
           const leaveCell = calendar.locator(`[data-leave-date="${malaysiaToday}"]`);
@@ -1280,6 +1310,10 @@ try {
           const agenda = calendar.getByRole("region", { name: "Selected day leave / 当日请假" });
           await expect(agenda.getByRole("listitem")).toHaveCount(3);
           await expect(agenda).toContainText("Synthetic Staff Gamma");
+          const shiftAgenda = calendar.getByRole("region", { name: "Selected day shifts / 当日班次" });
+          await expect(shiftAgenda.getByRole("listitem")).toHaveCount(2);
+          await expect(shiftAgenda).toContainText("09:00–18:00");
+          await expect(calendar.getByRole("button", { name: /2 scheduled shifts/ })).toBeVisible();
           if (visualEvidence) await calendar.screenshot({ path: `${output}/approved-leave-${width}.png` });
           await inspect("hr-calendar-selected-day", width);
           expectedHrErrors.set("/api/hr/boss-calendar", "Failed to load resource: the server responded with a status of 503 (Service Unavailable)");
@@ -1291,6 +1325,56 @@ try {
           await expect(calendar.getByText(/本月没有已批准的请假/)).toBeVisible();
           await calendar.getByRole("button", { name: "Today / 今天" }).click();
           await expect(agenda.getByRole("listitem")).toHaveCount(3);
+
+          if (width === 390) {
+            const nextWeek = new Date(`${malaysiaToday}T12:00:00Z`);
+            nextWeek.setUTCDate(nextWeek.getUTCDate() + 7);
+            const selectedDate = nextWeek.toISOString().slice(0, 10);
+            await page.getByRole("button", { name: "Next week" }).click();
+            await expect(calendar.locator(`[data-leave-date="${selectedDate}"]`)).toHaveAttribute("aria-pressed", "true");
+            await shiftAgenda.getByRole("button", { name: /Add shift/ }).click();
+            const shiftDialog = page.getByRole("dialog", { name: /Add shift/ });
+            await shiftDialog.getByRole("combobox", { name: "Staff / 员工" }).click();
+            await page.locator(".ant-select-item-option:visible").filter({ hasText: "Layout Test With A Longer Staff Name" }).click();
+            await page.route("**/api/hr/work-schedules", async route => {
+              if (route.request().method() !== "PUT") return route.fallback();
+              const submitted = route.request().postDataJSON();
+              const saved = { ...submitted, id: "new-shift" };
+              fixtures["/api/hr/work-schedules"].push(saved);
+              await route.fulfill({ json: saved });
+            }, { times: 1 });
+            const shiftSave = page.waitForRequest(request => request.url().endsWith("/api/hr/work-schedules") && request.method() === "PUT");
+            await shiftDialog.getByRole("button", { name: /Save schedule/ }).click();
+            expect((await shiftSave).postDataJSON()).toMatchObject({
+              staffUserId: "responsive-test", attendanceDate: selectedDate,
+              startAt: `${selectedDate}T01:00:00.000Z`, endAt: `${selectedDate}T10:00:00.000Z`
+            });
+            await expect(shiftDialog).toBeHidden();
+            await expect(shiftAgenda).toContainText("09:00–18:00");
+            await expect(page.locator(".staffShiftWeekPeople").getByRole("button", { name: /09:00–18:00/ })).toHaveAttribute("aria-pressed", "true");
+            await page.getByRole("button", { name: /Auto-generate Broker roster/ }).click();
+            const rosterDialog = page.getByRole("dialog", { name: /Auto-generate Broker roster/ });
+            await expect(rosterDialog.getByLabel(/Roster from/)).toHaveValue(selectedDate);
+            const endDate = rosterDialog.getByLabel(/Roster to/);
+            const anniversary = new Date(nextWeek);
+            anniversary.setUTCFullYear(anniversary.getUTCFullYear() + 1);
+            await endDate.fill(anniversary.toISOString().slice(0, 10));
+            await endDate.press("Enter");
+            await rosterDialog.getByRole("button", { name: /^Generate roster/ }).click();
+            await expect(rosterDialog.getByText(/Choose a roster range of at most one calendar year/)).toBeVisible();
+
+            anniversary.setUTCDate(anniversary.getUTCDate() - 1);
+            const maximumEndDate = anniversary.toISOString().slice(0, 10);
+            await endDate.fill(maximumEndDate);
+            await endDate.press("Enter");
+            await page.route("**/api/hr/work-schedules/generate", route => route.fulfill({
+              json: { created: 0, skipped: 0, staffCount: 3, uncoveredDates: [] }
+            }), { times: 1 });
+            const generate = page.waitForRequest(request => request.url().endsWith("/api/hr/work-schedules/generate") && request.method() === "POST");
+            await rosterDialog.getByRole("button", { name: /^Generate roster/ }).click();
+            expect((await generate).postDataJSON()).toEqual({ startDate: selectedDate, endDate: maximumEndDate });
+            await expect(rosterDialog).toBeHidden();
+          }
 
           await activateSection("Leave / MC");
           const requestLeave = page.getByRole("button", { name: /Request leave/ });
@@ -1706,6 +1790,17 @@ try {
           await inspect("commission-due-date-editor", width);
           await closeOverlay();
         }
+      }
+      if (checkInteractions && route === "hr-salary" && width === 390) {
+        fixtures["/api/auth/me"] = { ...fixtures["/api/auth/me"], roles: ["Sales"] };
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await page.locator(".hrMobileSectionPicker .fullWidth").waitFor();
+        await activateSection("Staff Calendar / 员工日历");
+        const personalCalendar = page.locator(".staffShiftCalendar");
+        await expect(personalCalendar.getByRole("region", { name: "Selected day shifts / 当日班次" }).getByRole("listitem")).toHaveCount(1);
+        await expect(personalCalendar.getByRole("region", { name: "Selected day leave / 当日请假" })).toHaveCount(0);
+        await expect(personalCalendar.getByRole("button", { name: /Add shift/ })).toHaveCount(0);
+        await expect(personalCalendar.getByRole("button", { name: /Accept \/ 接受/ })).toBeVisible();
       }
       if (checkInteractions && route === "vehicles") {
         // Exercise the Sales-only request action, without submitting a mutation.
