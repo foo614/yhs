@@ -174,9 +174,9 @@ public sealed class ApiDocumentationTests
         var program = File.ReadAllText(Path.Combine(root, "services", "api", "src", "YSHeng.Api", "Program.cs"));
         var apiDocumentation = File.ReadAllText(Path.Combine(root, "docs", "API.md"));
 
-        var createRoute = program[
-            program.IndexOf("backOffice.MapPost(\"/loans\"", StringComparison.Ordinal)..
-            program.IndexOf("backOffice.MapPost(\"/loans/{id:guid}/decision\"", StringComparison.Ordinal)];
+        var createStart = program.IndexOf("backOffice.MapPost(\"/loans\"", StringComparison.Ordinal);
+        var createEnd = program.IndexOf("backOffice.Map", createStart + 1, StringComparison.Ordinal);
+        var createRoute = program[createStart..createEnd];
         var decisionRoute = program[
             program.IndexOf("backOffice.MapPost(\"/loans/{id:guid}/decision\"", StringComparison.Ordinal)..
             program.IndexOf("backOffice.MapPut(\"/loans/{id:guid}\"", StringComparison.Ordinal)];
