@@ -1919,8 +1919,8 @@ export type CurrentUser = {
   roles: string[];
 };
 
-export type StaffRole = "BossAdmin" | "Sales" | "Loan" | "Delivery" | "Finance" | "Repair" | "HrSalary";
-export const staffRoleValues: StaffRole[] = ["BossAdmin", "Sales", "Loan", "Delivery", "Finance", "Repair", "HrSalary"];
+export type StaffRole = "BossAdmin" | "Sales" | "Loan" | "Delivery" | "Finance" | "Repair" | "HrSalary" | "OfficeAdmin";
+export const staffRoleValues: StaffRole[] = ["BossAdmin", "Sales", "Loan", "Delivery", "Finance", "Repair", "HrSalary", "OfficeAdmin"];
 
 export type StaffUser = {
   id: string;
@@ -4374,7 +4374,7 @@ function fallbackHrLeaveBalances(): HrLeaveBalance[] {
 }
 
 function fallbackHrLeavePolicies(): HrLeavePolicy[] {
-  return staffRoleValues.map((role) => ({
+  return staffRoleValues.filter(role => role !== "OfficeAdmin").map((role) => ({
     id: `policy-demo-${role}`,
     role,
     annualLeaveDays: 12,

@@ -73,7 +73,7 @@ import {
 import type { InputProps, InputRef } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import type { TablePaginationConfig } from "antd/es/table/interface";
-import { assignableStaffRoles, backOfficeDataKeysForRoles, canAccessRoute, canApproveVehicles, canAssignStaffRoles, firstAccessiblePath, isRouteVisibleInNavigation, roleDataKeys, routeAccess, type AppRoutePath, type BackOfficeDataKey } from "./access";
+import { isOfficeAdminOnly, assignableStaffRoles, backOfficeDataKeysForRoles, canAccessRoute, canApproveVehicles, canAssignStaffRoles, firstAccessiblePath, isRouteVisibleInNavigation, roleDataKeys, routeAccess, type AppRoutePath, type BackOfficeDataKey } from "./access";
 import { canCreateManualLoan, canUploadLoanChecklistDocument, filterLoanApplications, loanHistoryDocumentCategories, loanDocumentUploadOwner, loanRequiredDocumentCategories, markLoanDone, nextLoanDocumentReloadKey, type LoanFilters } from "./loan";
 import {
   activeLeadCountByVehicle,
@@ -699,7 +699,9 @@ export default function App() {
     ] = await Promise.all([
       canLoad("dashboard") ? getDashboard(requestedDashboardPeriod) : Promise.resolve({ dashboard: null as DashboardSummary | null, error: undefined as string | undefined }),
       canLoad("reminders") ? getDashboardReminders() : Promise.resolve({ reminders: [] as DashboardReminder[], error: undefined as string | undefined }),
-      getPriorityActions(),
+      isOfficeAdminOnly(roles)
+        ? Promise.resolve({ actions: [] as PriorityActionItem[], error: undefined as string | undefined })
+        : getPriorityActions(),
       canLoad("vehicles") ? getVehicles() : Promise.resolve([]),
       canLoad("vehicleLookup") ? getVehicleLookup() : Promise.resolve([]),
       canLoad("financeVehicleOptions")
@@ -1361,7 +1363,7 @@ export default function App() {
               {menuActionBadge(menuActionBadges[item.path])}
             </button>
           ))}
-          <Button onClick={() => { setMobileNavOpen(false); setWhatsAppConnectionOpen(true); }}>My WhatsApp</Button>
+          {!isOfficeAdminOnly(currentRoles) && <Button onClick={() => { setMobileNavOpen(false); setWhatsAppConnectionOpen(true); }}>My WhatsApp</Button>}
         </Space>
       </Drawer>
       <ProLayout
@@ -1376,7 +1378,7 @@ export default function App() {
           <div className="headerSession" key="session">
             <span className="headerSessionUser">{currentUser.name ?? "staff"}</span>
             <span className="headerSessionRole">{currentRoles.map(displayRoleLabel).join(", ") || "none"}</span>
-            <Button size="small" onClick={() => setWhatsAppConnectionOpen(true)}>My WhatsApp</Button>
+            {!isOfficeAdminOnly(currentRoles) && <Button size="small" onClick={() => setWhatsAppConnectionOpen(true)}>My WhatsApp</Button>}
             <Button size="small" icon={<LogoutOutlined />} onClick={handleLogout}>Logout</Button>
           </div>
         ]}
@@ -2050,7 +2052,7 @@ function ModuleCommandBar({
       </div>
       <div className="moduleCommandAside">
         {((pathname !== "/dashboard" && pathname !== "/admin") || roles.includes("BossAdmin")) && <div className="moduleStats">
-          {stats.map((stat) => (
+          {stats.filter(stat => stat.label !== "payslips" || !isOfficeAdminOnly(roles)).map((stat) => (
             <span key={stat.label}>
               <strong>{stat.value}</strong>
               {stat.label}
@@ -5831,7 +5833,7 @@ function AdminPage({
                   <span><strong>{staffUsers.length}</strong>Total staff</span>
                   <span><strong>{activeStaffCount}</strong>Active</span>
                   <span><strong>{disabledStaffCount}</strong>Disabled</span>
-                  <span><strong>{adminStaffCount}</strong>Admin</span>
+                  <span><strong>{adminStaffCount}</strong>Boss Admin</span>
                 </div>
                 <Space className="toolbarForm staffFilterBar pageFilterMobileOnly" wrap>
                   <Input.Search
@@ -6268,6 +6270,11 @@ function SystemFlowReference() {
       role: "Finance" as StaffRole,
       owns: "Manage sales invoices, customer receipts, disbursement and reconciliation. / 管理销售发票、客户收据、放款及对账。",
       handoff: "Flag unresolved collection or disbursement issues before close. / 结案前标记未解决的收款或放款问题。"
+    },
+    {
+      role: "OfficeAdmin" as StaffRole,
+      owns: "Check attendance, request leave and view the Office Admin roster. / 打卡、申请请假并查看文员班表。",
+      handoff: "Choose an eligible rest day after Sunday duty. / 周日值班后选择合资格补休日。"
     },
     {
       role: "HrSalary" as StaffRole,

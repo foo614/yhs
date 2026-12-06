@@ -72,6 +72,18 @@ describe("backoffice role access", () => {
     expect(canAssignStaffRoles(["Unknown"])).toBe(false);
   });
 
+  it("restricts office clerks to self-service and combines separately assigned departments", () => {
+    expect(canAssignStaffRoles(["OfficeAdmin"])).toBe(true);
+    expect(firstAccessiblePath(["OfficeAdmin"])).toBe("/hr-salary");
+    expect(canAccessRoute(["OfficeAdmin"], "/hr-salary")).toBe(true);
+    for (const path of ["/dashboard", "/loans", "/delivery", "/finance", "/admin"]) {
+      expect(canAccessRoute(["OfficeAdmin"], path)).toBe(false);
+    }
+    expect(canAccessRoute(["OfficeAdmin", "Loan"], "/loans")).toBe(true);
+    expect(canAccessRoute(["OfficeAdmin", "Loan"], "/finance")).toBe(false);
+    expect(backOfficeDataKeysForRoles(["OfficeAdmin"])).toEqual(["hrAttendance", "hrLeaveRequests", "hrPublicHolidays", "hrLeaveBalances"]);
+  });
+
   it("allows only Boss/Admin to approve vehicle intake", () => {
     expect(canApproveVehicles(["BossAdmin"])).toBe(true);
     expect(canApproveVehicles(["Sales"])).toBe(false);

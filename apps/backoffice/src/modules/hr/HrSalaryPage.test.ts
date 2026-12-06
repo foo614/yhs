@@ -286,6 +286,16 @@ describe("HR attendance dashboard", () => {
     expect(markup).not.toContain("Attendance Dashboard / 打卡概览");
     expect(markup).toContain("Today’s workforce / 今日员工状态");
     expect(markup).toContain('aria-label="Punch log / 打卡明细"');
+
+    const officeMarkup = renderToStaticMarkup(createElement(HrSalaryPage, {
+      ...props,
+      currentUser: { isAuthenticated: true, id: "staff-1", name: "Alicia Tan", roles: ["OfficeAdmin"] }
+    }));
+    expect(officeMarkup).toContain("Staff Calendar / 员工日历");
+    expect(officeMarkup).toContain("Leave / MC");
+    expect(officeMarkup).toContain("Manual Check In / 手动上班");
+    expect(officeMarkup).not.toContain("Payroll setup / 薪资设置");
+    expect(officeMarkup).not.toContain("Request HR correction / 申请HR更正");
   });
 });
 

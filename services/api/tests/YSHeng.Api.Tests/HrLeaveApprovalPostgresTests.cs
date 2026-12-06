@@ -15,6 +15,68 @@ namespace YSHeng.Api.Tests;
 
 public sealed class HrLeaveApprovalPostgresTests
 {
+    // Verify the new role through the real endpoint policies and staff ownership checks.
+    [HrPostgresFact]
+    public async Task Office_admin_can_use_self_service_without_other_department_or_manager_access()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var admin = factory.CreateClient();
+        using var staff = factory.CreateClient();
+        Assert.True((await admin.PostAsJsonAsync("/api/auth/login?useCookies=true", new { email = "hr-admin@example.test", password = "Synthetic-CI-123!" })).IsSuccessStatusCode);
+        using var created = await admin.PostAsJsonAsync("/api/admin/users", new { email = "office@example.test", displayName = "Office", password = "Synthetic-CI-123!", role = "OfficeAdmin" });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var user = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var id = user.RootElement.GetProperty("id").GetString()!;
+        Assert.True((await staff.PostAsJsonAsync("/api/auth/login?useCookies=true", new { email = "office@example.test", password = "Synthetic-CI-123!" })).IsSuccessStatusCode);
+        foreach (var path in new[] { "/api/hr/attendance", "/api/hr/leave-requests", "/api/hr/leave-balances", "/api/hr/work-schedules", "/api/hr/public-holidays?year=2026", "/api/hr/office-admin-duty?from=2026-12-01&to=2026-12-31" })
+        {
+            var result = await staff.GetAsync(path);
+            Assert.True(result.StatusCode == HttpStatusCode.OK, $"{path}: {result.StatusCode}");
+        }
+        foreach (var path in new[] { "/api/hr/staff", "/api/hr/payroll-profiles", "/api/admin/users", "/api/loans", "/api/deliveries", "/api/finance/collection-ageing" })
+            Assert.Equal(HttpStatusCode.Forbidden, (await staff.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await staff.PostAsJsonAsync("/api/hr/leave-requests", new { staffUserId = "someone-else", type = "AnnualLeave", startDate = "2026-12-21", endDate = "2026-12-21" })).StatusCode);
+        using var leave = await staff.PostAsJsonAsync("/api/hr/leave-requests", new { staffUserId = id, type = "AnnualLeave", startDate = "2026-12-21", endDate = "2026-12-21" });
+        Assert.Equal(HttpStatusCode.Created, leave.StatusCode);
+        using var leaveJson = JsonDocument.Parse(await leave.Content.ReadAsStringAsync());
+        var leaveId = leaveJson.RootElement.GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.Forbidden, (await staff.PutAsJsonAsync($"/api/hr/leave-requests/{leaveId}/decision", new { status = "Approved" })).StatusCode);
+
+        Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/admin/users/{id}/roles", new { roles = new[] { "OfficeAdmin", "Loan" } })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await staff.GetAsync("/api/hr/attendance")).StatusCode);
+        Assert.True((await staff.PostAsJsonAsync("/api/auth/login?useCookies=true", new { email = "office@example.test", password = "Synthetic-CI-123!" })).IsSuccessStatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await staff.GetAsync("/api/loans")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await staff.GetAsync("/api/deliveries")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await staff.GetAsync("/api/finance/collection-ageing")).StatusCode);
+    }
+
+    // Revoking a role must revoke both cookie and bearer access immediately.
+    [HrPostgresFact]
+    public async Task Office_role_change_revokes_prior_boss_access_from_existing_sessions()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var admin = factory.CreateClient();
+        using var priorCookie = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        using var priorBearer = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        Assert.True((await admin.PostAsJsonAsync("/api/auth/login?useCookies=true", new { email = "hr-admin@example.test", password = "Synthetic-CI-123!" })).IsSuccessStatusCode);
+        using var created = await admin.PostAsJsonAsync("/api/admin/users", new { email = "formerboss@example.test", displayName = "Former boss", password = "Synthetic-CI-123!", role = "BossAdmin" });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var json = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var id = json.RootElement.GetProperty("id").GetString()!;
+        Assert.True((await priorCookie.PostAsJsonAsync("/api/auth/login?useCookies=true", new { email = "formerboss@example.test", password = "Synthetic-CI-123!" })).IsSuccessStatusCode);
+        using var bearerLogin = await priorBearer.PostAsJsonAsync("/api/auth/login", new { email = "formerboss@example.test", password = "Synthetic-CI-123!" });
+        Assert.True(bearerLogin.IsSuccessStatusCode);
+        using var bearerJson = JsonDocument.Parse(await bearerLogin.Content.ReadAsStringAsync());
+        priorBearer.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", bearerJson.RootElement.GetProperty("accessToken").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await priorBearer.GetAsync("/api/admin/users")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/admin/users/{id}/roles", new { roles = new[] { "OfficeAdmin" } })).StatusCode);
+        Assert.NotEqual(HttpStatusCode.OK, (await priorCookie.GetAsync("/api/admin/users")).StatusCode);
+        Assert.NotEqual(HttpStatusCode.OK, (await priorBearer.GetAsync("/api/admin/users")).StatusCode);
+        Assert.True((await priorCookie.PostAsJsonAsync("/api/auth/login?useCookies=true", new { email = "formerboss@example.test", password = "Synthetic-CI-123!" })).IsSuccessStatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await priorCookie.GetAsync("/api/auth/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await priorCookie.GetAsync("/api/admin/users")).StatusCode);
+    }
+
     // Pure deduction tests cannot catch tracked-state bugs or concurrent approval overwrites.
     [HrPostgresFact]
     public async Task Approval_uses_uploaded_mc_and_current_balance_once_under_concurrency()

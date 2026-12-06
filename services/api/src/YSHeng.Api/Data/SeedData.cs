@@ -7,7 +7,28 @@ namespace YSHeng.Api.Data;
 
 public static class SeedData
 {
-    public static readonly string[] Roles = ["BossAdmin", "Sales", "Loan", "Delivery", "Finance", "Repair", "HrSalary"];
+    public static readonly string[] OperationalRoles = ["BossAdmin", "Sales", "Loan", "Delivery", "Finance", "Repair", "HrSalary"];
+    public static readonly string[] Roles = [.. OperationalRoles, "OfficeAdmin"];
+
+    public static async Task EnsureOfficeAdminRoleAsync(WebApplication app)
+    {
+        using var scope = app.Services.CreateScope();
+        var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
+        if (await roles.RoleExistsAsync("OfficeAdmin")) return;
+        try
+        {
+            var result = await roles.CreateAsync(new IdentityRole("OfficeAdmin"));
+            if (result.Succeeded) return;
+        }
+        catch (DbUpdateException)
+        {
+            // Another instance may have created the role during startup.
+        }
+        using var retryScope = app.Services.CreateScope();
+        var retryRoles = retryScope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
+        if (!await retryRoles.RoleExistsAsync("OfficeAdmin"))
+            throw new InvalidOperationException("Unable to create the Office Admin role.");
+    }
 
     public static async Task SeedAsync(WebApplication app)
     {

@@ -792,7 +792,9 @@ The additive assistant schema includes `WhatsAppVehicleIntakeDrafts`; enable it 
 
 ## Office Admin duty in Staff Calendar
 
-Office Admin membership is a scheduling designation. HR Payroll and Boss Admin maintain the list. Membership changes take effect on the Malaysia business date and preserve earlier membership dates. A roster member normally works Monday–Saturday. A generated Sunday has one assigned member. Johor public holidays are skipped. The assignee can select one available Tuesday–Saturday in the week following that Sunday for compensatory rest. HR can also record the selection. These calendar entries do not create attendance punches or salary entries.
+Assign `OfficeAdmin` (Office Admin / 文员) in Settings → Staff Users for attendance, leave, viewing the staff schedule and selecting compensatory rest for an assigned Sunday. Select additional department roles on the same account for Loan, Delivery or Finance access. Boss Admin is a separate role. Existing staff keep their assigned roles.
+
+Staff Calendar roster membership controls participation in the Sunday rotation. HR Payroll and Boss Admin maintain the list. Membership changes take effect on the Malaysia business date and preserve earlier membership dates. A roster member normally works Monday–Saturday. A generated Sunday has one assigned member. Johor public holidays are skipped. The assignee can select one available Tuesday–Saturday in the week following that Sunday for compensatory rest. HR can also record the selection. These calendar entries do not create attendance punches or salary entries.
 
 | Method | Route under `/api/hr/office-admin-duty` | Purpose |
 | --- | --- | --- |
