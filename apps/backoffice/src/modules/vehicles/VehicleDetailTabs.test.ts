@@ -38,13 +38,9 @@ describe("vehicle detail tab layout", () => {
 
   it("uses bilingual buyer wording for every document-owner label", () => {
     const section = vehicleDetailTabSection();
-    const buyerLabel = "Buyer / 买家";
-
-    expect(section.match(new RegExp(buyerLabel, "g"))).toHaveLength(4);
-    expect(section).toContain('{ key: "Buyer", label: "Buyer / 买家" }');
-    expect(section).toContain('{documentOwnershipTab === "Seller" ? "Previous owner / 原车主" : "Buyer / 买家"}');
-    expect(section).toContain('<Form.Item label={documentOwnershipTab === "Seller" ? "Previous owner / 原车主" : "Buyer / 买家"}>');
-    expect(section).toContain('message={`Link a ${documentOwnershipTab === "Seller" ? "previous owner" : "Buyer / 买家"} before uploading`}');
+    expect(section).toContain('key: "Buyer", label: <>Buyer <span>/ 买家</span></>');
+    expect(section).toContain("Linked buyer / 已关联买家");
+    expect(section).toContain("No buyer linked / 尚未关联买家");
     expect(section).not.toContain("Buyer / Customer");
     expect(section).not.toContain("buyer / customer");
     expect(vehiclePageSource).toContain("return `Buyer / 买家: ${contactFor(customers, document.customerId)}`;");
