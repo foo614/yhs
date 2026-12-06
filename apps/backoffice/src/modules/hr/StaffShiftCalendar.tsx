@@ -51,7 +51,7 @@ type Props = {
 export function StaffShiftCalendar(props: Props) {
   const [date, setDate] = useState(() => malaysiaDate(new Date()));
   const isOfficeOnly = isOfficeAdminOnly(props.currentUser?.roles);
-  const [view, setView] = useState<"shift" | "office-admin">(isOfficeOnly ? "office-admin" : "shift");
+  const [view, setView] = useState<"shift" | "office-admin">(props.currentUser?.roles.includes("OfficeAdmin") ? "office-admin" : "shift");
   return <Space orientation="vertical" className="fullWidth staffShiftCalendar" size={16}>
     {!isOfficeOnly && <Segmented aria-label="Staff Calendar views / 员工日历视图" block value={view} onChange={setView} options={[
       { value: "shift", label: "Shifts / 班次" },

@@ -432,6 +432,20 @@ public sealed class HrLeaveApprovalPostgresTests
             Assert.Empty(calendar.RootElement.GetProperty("duties")[1].GetProperty("eligibleRestDates").EnumerateArray());
         }
 
+        // The personal summary is independent of the visible month and never uses another employee's duty.
+        var narrowRange = $"{endpoint}?from={today:yyyy-MM-dd}&to={today:yyyy-MM-dd}";
+        using (var calendar = JsonDocument.Parse(await owner.GetStringAsync(narrowRange)))
+        {
+            var personalDuty = calendar.RootElement.GetProperty("nextPersonalDuty");
+            Assert.Equal(firstDuty.Id, personalDuty.GetProperty("id").GetGuid());
+            Assert.Equal(new[] { sunday.AddDays(4), sunday.AddDays(5), sunday.AddDays(6) }.Select(item => item.ToString("yyyy-MM-dd")),
+                personalDuty.GetProperty("eligibleRestDates").EnumerateArray().Select(item => item.GetString()));
+        }
+        using (var calendar = JsonDocument.Parse(await other.GetStringAsync(narrowRange)))
+            Assert.Equal(secondDuty.Id, calendar.RootElement.GetProperty("nextPersonalDuty").GetProperty("id").GetGuid());
+        using (var calendar = JsonDocument.Parse(await admin.GetStringAsync(narrowRange)))
+            Assert.Equal(JsonValueKind.Null, calendar.RootElement.GetProperty("nextPersonalDuty").ValueKind);
+
         Task<HttpResponseMessage> SetRest(HttpClient client, DateOnly restDate) =>
             client.PutAsJsonAsync($"{endpoint}/duties/{firstDuty.Id}/rest-day", new { restDate });
         using (var response = await SetRest(other, sunday.AddDays(4)))
@@ -444,6 +458,8 @@ public sealed class HrLeaveApprovalPostgresTests
         var selectedRest = sunday.AddDays(4);
         using (var response = await SetRest(owner, selectedRest))
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using (var calendar = JsonDocument.Parse(await owner.GetStringAsync(narrowRange)))
+            Assert.Equal(selectedRest.ToString("yyyy-MM-dd"), calendar.RootElement.GetProperty("nextPersonalDuty").GetProperty("restDate").GetString());
         using (var operations = JsonDocument.Parse(await owner.GetStringAsync(
             $"/api/operations-calendar?from={selectedRest:yyyy-MM-dd}&to={selectedRest:yyyy-MM-dd}")))
         {
@@ -467,6 +483,8 @@ public sealed class HrLeaveApprovalPostgresTests
 
         db.HrPublicHolidays.Add(new HrPublicHoliday { Date = sunday, Year = sunday.Year, Name = "Synthetic holiday announced later" });
         await db.SaveChangesAsync();
+        using (var calendar = JsonDocument.Parse(await other.GetStringAsync(narrowRange)))
+            Assert.Equal(JsonValueKind.Null, calendar.RootElement.GetProperty("nextPersonalDuty").ValueKind);
         using (var response = await Generate(admin))
         {
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());

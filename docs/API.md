@@ -798,7 +798,7 @@ Staff Calendar roster membership controls participation in the Sunday rotation. 
 
 | Method | Route under `/api/hr/office-admin-duty` | Purpose |
 | --- | --- | --- |
-| GET | `?from=YYYY-MM-DD&to=YYYY-MM-DD` | Staff view duty dates, assigned staff, rest days and holidays. HR also receives roster candidates. |
+| GET | `?from=YYYY-MM-DD&to=YYYY-MM-DD` | Returns the requested calendar and `nextPersonalDuty`, the signed-in employee's next assigned non-holiday Sunday from today in Malaysia, including its eligible and saved rest dates. It can fall outside the requested range and is null when no duty is scheduled. HR also receives roster candidates. |
 | PUT | `/roster/{staffUserId}` | HR sets `included` for one staff member. |
 | POST | `/generate` | HR generates the rotation for `startDate` through `endDate`. The result identifies skipped holidays and dates with no available member. Repeating the request preserves assignments. |
 | PUT | `/duties/{id}/assignee` | HR assigns another available roster member by `staffUserId`. |

@@ -94,6 +94,18 @@ internal static class HrOfficeAdminDutyEndpoints
             .Where(item => item.SundayDate >= earliestSunday && item.SundayDate <= to)
             .OrderBy(item => item.SundayDate).ToListAsync(ct);
         var inputs = await ReadInputsAsync(db, earliestSunday, to.AddDays(6), today, ct);
+        var nextPersonalAssignment = await db.HrOfficeAdminDuties.AsNoTracking()
+            .Where(item => item.StaffUserId == actor && item.SundayDate >= today
+                && !db.HrPublicHolidays.Any(holiday => holiday.StateCode == "JHR" && holiday.Date == item.SundayDate))
+            .OrderBy(item => item.SundayDate).FirstOrDefaultAsync(ct);
+        Duty? nextPersonalDuty = null;
+        if (nextPersonalAssignment is not null)
+        {
+            var personalInputs = nextPersonalAssignment.SundayDate >= earliestSunday && nextPersonalAssignment.SundayDate <= to
+                ? inputs
+                : await ReadInputsAsync(db, nextPersonalAssignment.SundayDate, nextPersonalAssignment.SundayDate.AddDays(6), today, ct);
+            nextPersonalDuty = ToDuty(nextPersonalAssignment, personalInputs, today, manager, actor);
+        }
         var memberships = inputs.Memberships
             .Where(item => item.ActiveFrom <= to && (item.ActiveThrough == null || item.ActiveThrough >= from))
             .Select(item => new Membership(item.StaffUserId, inputs.Staff(item.StaffUserId).StaffDisplayName, item.ActiveFrom, item.ActiveThrough, inputs.ActiveStaff.Contains(item.StaffUserId)))
@@ -110,6 +122,7 @@ internal static class HrOfficeAdminDutyEndpoints
             roster,
             memberships,
             rosterCandidates = candidates,
+            nextPersonalDuty,
             duties = duties.Select(item => ToDuty(item, inputs, today, manager, actor))
                 .Where(item => item.SundayDate >= from || item.RestDate is { } rest && rest >= from && rest <= to
                     || item.EligibleRestDates.Any(date => date >= from && date <= to)),

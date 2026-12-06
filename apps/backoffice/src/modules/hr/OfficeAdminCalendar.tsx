@@ -1,4 +1,4 @@
-import { Alert, Button, DatePicker, Form, Select, Space, Spin, Typography } from "antd";
+import { Alert, Button, DatePicker, Form, Radio, Select, Space, Spin, Typography } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
 import { useEffect, useState } from "react";
 import {
@@ -71,7 +71,7 @@ export function OfficeAdminCalendar({ currentUser, date, onSelectDate }: {
   const [generation, setGeneration] = useState<HrOfficeAdminGeneration>();
   const [result, setResult] = useState<{ key: string; calendar?: HrOfficeAdminCalendar; error?: string }>();
   const month = date.slice(0, 7);
-  const requestKey = `${month}:${revision}`;
+  const requestKey = `${currentUser?.id}:${month}:${revision}`;
   const firstOfMonth = dayjs(`${month}-01`);
   const calendar = result?.key === requestKey ? result.calendar : undefined;
   const error = result?.key === requestKey ? result.error : undefined;
@@ -99,6 +99,9 @@ export function OfficeAdminCalendar({ currentUser, date, onSelectDate }: {
     }
   }
   const duty = day?.duty;
+  const personalDuty = calendar?.nextPersonalDuty?.staffUserId === currentUser?.id ? calendar?.nextPersonalDuty : undefined;
+  const showPersonalDuty = calendar && (personalDuty || currentUser?.roles.includes("OfficeAdmin") ||
+    calendar.roster.some(member => member.staffUserId === currentUser?.id));
   const today = dayjs(calendar?.today ?? date);
   const generationDate = dayjs(date).isBefore(today, "day") ? today : dayjs(date);
 
@@ -112,6 +115,23 @@ export function OfficeAdminCalendar({ currentUser, date, onSelectDate }: {
         <Button type="primary" disabled={!calendar?.roster.some(member => member.isActive)} onClick={() => setEntry({ kind: "generate" })}>Generate Sunday duty / 生成周日排班</Button>
       </div>}
     </header>
+    {showPersonalDuty && <section className="officePersonalDuty" aria-labelledby="personal-sunday-heading">
+      <div>
+        <h3 id="personal-sunday-heading">My next Sunday duty / 我的下次周日值班</h3>
+        {personalDuty ? <>
+          <strong>{displayDate(personalDuty.sundayDate)}</strong>
+          {personalDuty.assignmentConflicts && <p>Duty conflicts with your availability / 值班与可用时间冲突</p>}
+          {personalDuty.restDate && <p role="status">{personalDuty.restDateConflicts
+            ? "Rest date needs review / 补休日期需重选"
+            : "Confirmed rest day / 补休已定"} · {displayDate(personalDuty.restDate)}</p>}
+          {!personalDuty.eligibleRestDates.length && !personalDuty.restDate && <p>No eligible rest date available / 没有可选补休日期</p>}
+        </> : <p>No upcoming Sunday duty / 暂无周日值班安排</p>}
+      </div>
+      {personalDuty && personalDuty.eligibleRestDates.length > 0 &&
+        <Button type={personalDuty.restDate ? "default" : "primary"} onClick={() => setEntry({ kind: "rest", duty: personalDuty })}>
+          {personalDuty.restDate ? "Change rest day / 更改补休" : "Choose rest day / 选择补休"}
+        </Button>}
+    </section>}
     {error && <Alert type="error" showIcon title="Office Admin calendar could not be loaded / 无法加载办公室行政日历"
       description={error} action={<Button onClick={refresh}>Retry / 重试</Button>} />}
     {!calendar && !error && <div className="staffShiftLoading" role="status"><Spin size="small" /> Loading Office Admin calendar / 正在加载办公室行政日历</div>}
@@ -204,7 +224,7 @@ export function OfficeAdminCalendar({ currentUser, date, onSelectDate }: {
       onFinish={async values => { await saveHrOfficeAdminRestDay(entry.duty.id, values.restDate); refresh(); }}>
       <Typography.Paragraph>{entry.duty.staffDisplayName} · {displayDate(entry.duty.sundayDate)}</Typography.Paragraph>
       <Form.Item name="restDate" label="Rest date / 补休日期" rules={[{ required: true }]}>
-        <Select options={entry.duty.eligibleRestDates.map(value => ({ value, label: displayDate(value) }))} />
+        <Radio.Group className="officeRestDates" options={entry.duty.eligibleRestDates.map(value => ({ value, label: displayDate(value) }))} />
       </Form.Item>
     </HrEntryDialog>}
     {canManage && calendar && entry?.kind === "reassign" && <HrEntryDialog name="office-admin-reassign" title="Reassign Sunday duty / 更换周日值班人员"
