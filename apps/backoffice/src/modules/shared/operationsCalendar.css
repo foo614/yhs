@@ -23,6 +23,7 @@
 .operationsCalendarCompact .operationsCalendarCellCount { font-size: 12px; font-weight: 600; line-height: 17px; }
 .operationsCalendarCompact .operationsCalendarCellCue, .operationsCalendarLegend span > span { display: inline-block; width: 5px; height: 5px; border-radius: 50%; }
 .operationsCalendarCompact .operationsCalendarCellCueDelivery, .operationsCalendarLegendDelivery { background: #08765f; }
+.operationsCalendarCompact .operationsCalendarCellCueOfficeDuty, .operationsCalendarLegendOfficeDuty { background: #237aab; }
 .operationsCalendarCompact .operationsCalendarCellCueBusy, .operationsCalendarLegendBusy { background: #c37a20; }
 .operationsCalendarCompact .operationsCalendarCellCueHoliday, .operationsCalendarLegendHoliday { background: #d4a017; }
 .operationsCalendarCompact .operationsCalendarCellCueDebt, .operationsCalendarLegendDebt { background: #ad4526; }

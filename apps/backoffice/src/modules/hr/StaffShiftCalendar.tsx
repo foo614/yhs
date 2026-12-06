@@ -1,5 +1,5 @@
 import { LeftOutlined, RightOutlined } from "@ant-design/icons";
-import { Alert, Button, Card, DatePicker, Form, Select, Space, Spin, Typography } from "antd";
+import { Alert, Button, Card, DatePicker, Form, Segmented, Select, Space, Spin, Typography } from "antd";
 import dayjs from "dayjs";
 import { useEffect, useState } from "react";
 import {
@@ -17,6 +17,7 @@ import { FieldHelp } from "../shared/FieldHelp";
 import { BrokerShiftSwaps } from "./BrokerShiftSwaps";
 import { malaysiaDate, malaysiaInput, malaysiaTime, malaysiaUtc } from "./HrAttendanceWorkflow";
 import { HrEntryDialog } from "./HrEntryDialog";
+import { OfficeAdminCalendar } from "./OfficeAdminCalendar";
 import { StaffLeaveCalendar } from "./StaffLeaveCalendar";
 
 const dateFormat = "YYYY-MM-DD";
@@ -39,15 +40,33 @@ function shiftHours(shift: HrWorkSchedule) {
   return `${start?.format("HH:mm")}–${end?.format(start?.isSame(end, "day") ? "HH:mm" : "ddd D MMM, HH:mm")}`;
 }
 
-export function StaffShiftCalendar({ currentUser, staff, loadLeaveMonth, onChanged }: {
+type Props = {
   currentUser: CurrentUser | null;
   staff: StaffUser[];
   loadLeaveMonth?: (from: string, to: string) => Promise<HrCalendarAvailability[] | void>;
   onChanged?: () => Promise<void>;
+};
+
+export function StaffShiftCalendar(props: Props) {
+  const [date, setDate] = useState(() => malaysiaDate(new Date()));
+  const [view, setView] = useState<"shift" | "office-admin">("shift");
+  return <Space orientation="vertical" className="fullWidth staffShiftCalendar" size={16}>
+    <Segmented aria-label="Staff Calendar views / 员工日历视图" block value={view} onChange={setView} options={[
+      { value: "shift", label: "Shifts / 班次" },
+      { value: "office-admin", label: "Office Admin / 办公室行政" }
+    ]} />
+    {view === "office-admin"
+      ? <OfficeAdminCalendar currentUser={props.currentUser} date={date} onSelectDate={setDate} />
+      : <StaffShifts {...props} date={date} onSelectDate={setDate} />}
+  </Space>;
+}
+
+function StaffShifts({ currentUser, staff, loadLeaveMonth, onChanged, date, onSelectDate: setDate }: Props & {
+  date: string;
+  onSelectDate: (date: string) => void;
 }) {
   const isHr = Boolean(currentUser?.roles.some(role => role === "HrSalary" || role === "BossAdmin"));
   const today = malaysiaDate(new Date());
-  const [date, setDate] = useState(today);
   const [schedules, setSchedules] = useState<HrWorkSchedule[]>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);

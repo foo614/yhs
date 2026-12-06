@@ -1595,6 +1595,38 @@ export type HrCalendarAvailability = {
   status: "Unavailable";
 };
 
+export type HrOfficeAdminMember = {
+  staffUserId: string;
+  staffDisplayName: string;
+  isActive: boolean;
+};
+
+export type HrOfficeAdminDuty = Pick<HrOfficeAdminMember, "staffUserId" | "staffDisplayName"> & {
+  id: string;
+  sundayDate: string;
+  restDate: string | null;
+  eligibleRestDates: string[];
+  canReassign: boolean;
+  isHoliday: boolean;
+  assignmentConflicts: boolean;
+  restDateConflicts: boolean;
+};
+
+export type HrOfficeAdminCalendar = {
+  today: string;
+  roster: HrOfficeAdminMember[];
+  rosterCandidates: HrOfficeAdminMember[];
+  memberships: (HrOfficeAdminMember & { activeFrom: string; activeThrough: string | null })[];
+  duties: HrOfficeAdminDuty[];
+  holidayDates: string[];
+};
+
+export type HrOfficeAdminGeneration = {
+  created: number;
+  skippedHolidayDates: string[];
+  uncoveredDates: string[];
+};
+
 export type HrLeaveRequest = {
   id: string;
   staffUserId: string;
@@ -2667,8 +2699,8 @@ export async function getHrAvailabilityCalendar(): Promise<HrAvailabilityCalenda
 
 export type OperationsCalendarEvent = {
   id: string;
-  kind: "Delivery" | "Busy" | "Task" | "Inspection" | "Holiday";
-  availabilityKind?: "Leave" | "BusinessTrip" | null;
+  kind: "Delivery" | "Busy" | "Task" | "Inspection" | "Holiday" | "OfficeAdminDuty";
+  availabilityKind?: "Leave" | "BusinessTrip" | "CompensatoryRest" | null;
   title: string;
   vehicleYear?: number | null;
   vehicleMake?: string | null;
@@ -2678,7 +2710,7 @@ export type OperationsCalendarEvent = {
   startTime?: string | null;
   endTime?: string | null;
   time: string | null;
-  status: DeliveryStatus | CalendarTaskStatus | InspectionStatus | null;
+  status: DeliveryStatus | CalendarTaskStatus | InspectionStatus | "CheckRoster" | null;
   customerName?: string | null;
   customerContact?: string | null;
   customerAccess?: "Full" | "Hidden" | "NotLinked" | null;
@@ -4527,6 +4559,18 @@ export type HrStatutoryInput = { version: number; employeeEpf: number; employerE
 export type HrPayrollAction = "Submit" | "FinanceApprove" | "BossApprove" | "Return";
 export const getHrCheckOutPreview = () => request<HrCheckOutPreview>("/api/hr/attendance/check-out-preview");
 export const getHrWorkSchedules = () => request<HrWorkSchedule[]>("/api/hr/work-schedules");
+export const getHrOfficeAdminCalendar = (from: string, to: string) =>
+  request<HrOfficeAdminCalendar>(`/api/hr/office-admin-duty?${new URLSearchParams({ from, to })}`);
+export const setHrOfficeAdminRosterMember = (staffUserId: string, included: boolean) =>
+  request<void>(`/api/hr/office-admin-duty/roster/${encodeURIComponent(staffUserId)}`, { method: "PUT", body: JSON.stringify({ included }) });
+export const generateHrOfficeAdminDuties = (startDate: string, endDate: string) =>
+  request<HrOfficeAdminGeneration>("/api/hr/office-admin-duty/generate", { method: "POST", body: JSON.stringify({ startDate, endDate }) });
+export const reassignHrOfficeAdminDuty = (id: string, staffUserId: string) =>
+  request<HrOfficeAdminDuty>(`/api/hr/office-admin-duty/duties/${encodeURIComponent(id)}/assignee`, { method: "PUT", body: JSON.stringify({ staffUserId }) });
+export const exchangeHrOfficeAdminDuties = (id: string, input: { otherDutyId: string; expectedStaffUserId: string; expectedOtherStaffUserId: string }) =>
+  request<HrOfficeAdminDuty[]>(`/api/hr/office-admin-duty/duties/${encodeURIComponent(id)}/exchange`, { method: "PUT", body: JSON.stringify(input) });
+export const saveHrOfficeAdminRestDay = (id: string, restDate: string) =>
+  request<HrOfficeAdminDuty>(`/api/hr/office-admin-duty/duties/${encodeURIComponent(id)}/rest-day`, { method: "PUT", body: JSON.stringify({ restDate }) });
 export const saveHrWorkSchedule = (input: Omit<HrWorkSchedule, "id">) => request<HrWorkSchedule>("/api/hr/work-schedules", { method: "PUT", body: JSON.stringify(input) });
 export const generateHrWorkSchedules = (input: HrWorkScheduleGenerationRequest) => request<{ created: number; skipped: number; staffCount: number; uncoveredDates: string[] }>("/api/hr/work-schedules/generate", { method: "POST", body: JSON.stringify(input) });
 export type HrBrokerSwapChoice = { shiftId: string; staffName: string; startAt: string };

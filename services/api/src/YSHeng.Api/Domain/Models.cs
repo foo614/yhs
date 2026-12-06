@@ -1281,6 +1281,22 @@ public sealed record HrWorkSchedule
     public DateTime EndAt { get; init; }
 }
 
+public sealed record HrOfficeAdminMembership
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public string StaffUserId { get; init; } = "";
+    public DateOnly ActiveFrom { get; init; }
+    public DateOnly? ActiveThrough { get; init; }
+}
+
+public sealed record HrOfficeAdminDuty
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public DateOnly SundayDate { get; init; }
+    public string StaffUserId { get; init; } = "";
+    public DateOnly? RestDate { get; init; }
+}
+
 public enum HrBrokerSwapStatus { Pending, Accepted, Declined }
 
 public sealed record HrBrokerSwapRequest

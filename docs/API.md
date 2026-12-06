@@ -790,6 +790,21 @@ Send images/documents with caption `VOC <draft-id>` or `IC <draft-id>`. Then sen
 
 The additive assistant schema includes `WhatsAppVehicleIntakeDrafts`; enable it through the existing assistant schema setup gate. Actual provider delivery and PostgreSQL rollout must be verified separately from synthetic local tests.
 
+## Office Admin duty in Staff Calendar
+
+Office Admin membership is a scheduling designation. HR Payroll and Boss Admin maintain the list. Membership changes take effect on the Malaysia business date and preserve earlier membership dates. A roster member normally works Monday–Saturday. A generated Sunday has one assigned member. Johor public holidays are skipped. The assignee can select one available Tuesday–Saturday in the week following that Sunday for compensatory rest. HR can also record the selection. These calendar entries do not create attendance punches or salary entries.
+
+| Method | Route under `/api/hr/office-admin-duty` | Purpose |
+| --- | --- | --- |
+| GET | `?from=YYYY-MM-DD&to=YYYY-MM-DD` | Staff view duty dates, assigned staff, rest days and holidays. HR also receives roster candidates. |
+| PUT | `/roster/{staffUserId}` | HR sets `included` for one staff member. |
+| POST | `/generate` | HR generates the rotation for `startDate` through `endDate`. The result identifies skipped holidays and dates with no available member. Repeating the request preserves assignments. |
+| PUT | `/duties/{id}/assignee` | HR assigns another available roster member by `staffUserId`. |
+| PUT | `/duties/{id}/exchange` | HR exchanges two scheduled Sundays in one operation using `otherDutyId`, `expectedStaffUserId` and `expectedOtherStaffUserId`. |
+| PUT | `/duties/{id}/rest-day` | The assignee or HR selects `restDate`. Reassigning a Sunday clears the previous assignee's rest choice. |
+
+The Dashboard Operations calendar shows the assignee on a duty Sunday and the staff member on a selected rest day. A public holiday that supersedes the Sunday suppresses both entries.
+
 ## Johor public holidays
 
 HR Payroll and Boss Admin can view the Johor Holiday Calendar in Settings. Boss Admin can also add or edit dates and review the automatic sync status there.

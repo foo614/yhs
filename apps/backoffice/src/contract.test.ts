@@ -82,6 +82,12 @@ describe("backoffice API contract types", () => {
     expect(program).toContain("hr.MapLoanCommissionClaims()");
     const loanClaims = readFileSync(join(root, "services", "api", "src", "YSHeng.Api", "Features", "HrLoanCommissionClaims.cs"), "utf8");
     for (const route of extractBackendRoutes(loanClaims)) backendRoutes.add(route);
+    expect(program).toContain("hr.MapOfficeAdminDuty()");
+    const officeAdmin = readFileSync(join(root, "services", "api", "src", "YSHeng.Api", "Features", "HrOfficeAdminDutyEndpoints.cs"), "utf8");
+    expect(officeAdmin).toContain('hr.MapGroup("/office-admin-duty")');
+    for (const match of officeAdmin.matchAll(/roster\.Map(?:Get|Post|Put)\("([^"]*)"/g)) {
+      backendRoutes.add(normalizeRoute("/api/hr/office-admin-duty" + match[1]));
+    }
     const identityRoutes = new Set(["/api/auth/login"]);
 
     const missingRoutes = extractClientApiPaths(apiClient)

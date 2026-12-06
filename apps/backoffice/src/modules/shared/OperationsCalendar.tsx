@@ -31,8 +31,26 @@ export function operationsCalendarCellKinds(events: OperationsCalendarEvent[]) {
   return {
     delivery: events.filter(event => event.kind === "Delivery").length,
     busy: events.filter(event => event.kind === "Busy").length,
+    officeDuty: events.filter(event => event.kind === "OfficeAdminDuty").length,
     holiday: events.filter(event => event.kind === "Holiday").length
   };
+}
+
+function eventLabel(event: OperationsCalendarEvent) {
+  switch (event.kind) {
+    case "OfficeAdminDuty": return "Office Admin duty / 文员值班";
+    case "Inspection": return "Inspection / 验车";
+    case "Delivery": return "Delivery / 出车";
+    case "Task": return "Task / 任务";
+    case "Holiday": return "Public holiday / 公共假期";
+    case "Busy":
+      switch (event.availabilityKind) {
+        case "Leave": return "On Leave / 休假";
+        case "BusinessTrip": return "Business Trip / 出差";
+        case "CompensatoryRest": return "Compensatory rest / 补休";
+        default: return "Busy / 忙碌";
+      }
+  }
 }
 
 export function hasScheduledDeliveryTime(event: OperationsCalendarEvent) {
@@ -64,7 +82,8 @@ export function SelectedDayEvents({
           <List.Item key={`${event.kind}-${event.id}`} className="operationsCalendarEvent">
             <div className="operationsCalendarEventBody">
               <Space size={6} wrap>
-                <Tag color={event.kind === "Delivery" ? "blue" : event.kind === "Task" ? "purple" : event.kind === "Holiday" ? "gold" : "orange"}>{event.kind === "Inspection" ? "Inspection / 验车" : event.kind === "Delivery" ? "Delivery / 出车" : event.kind === "Task" ? "Task / 任务" : event.kind === "Holiday" ? "Public holiday / 公共假期" : event.availabilityKind === "Leave" ? "On Leave / 休假" : event.availabilityKind === "BusinessTrip" ? "Business Trip / 出差" : "Busy / 忙碌"}</Tag>
+                <Tag color={event.kind === "OfficeAdminDuty" ? "cyan" : event.kind === "Delivery" ? "blue" : event.kind === "Task" ? "purple" : event.kind === "Holiday" ? "gold" : "orange"}>{eventLabel(event)}</Tag>
+                {event.status === "CheckRoster" && <Tag color="warning">Check roster / 请核对排班</Tag>}
                 {detail.status && <Tag>{detail.status}</Tag>}
               </Space>
               <Space size={6} wrap>
@@ -227,7 +246,7 @@ export function OperationsCalendar({ onOpenDelivery, compact = false, canManageT
     </div>
     {error && <Alert type="error" showIcon message="Calendar unavailable" description={error} />}
     {currentDebt?.error && <Alert type="warning" showIcon message={currentDebt.error} action={<Button onClick={() => setRefresh(value => value + 1)}>Retry</Button>} />}
-     {compact && <div className="operationsCalendarLegend"><span><span className="operationsCalendarLegendDelivery" aria-hidden="true" />Delivery / 出车</span><span><span className="operationsCalendarLegendBusy" aria-hidden="true" />Staff busy / 员工忙碌</span><span><span className="operationsCalendarLegendHoliday" aria-hidden="true" />Public holiday / 公共假期</span>{canViewDebt && <span><span className="operationsCalendarLegendDebt" aria-hidden="true" />Debt follow-up / 欠款跟进</span>}<span>Numbers show events that day / 数字为当天安排数量</span></div>}
+     {compact && <div className="operationsCalendarLegend"><span><span className="operationsCalendarLegendDelivery" aria-hidden="true" />Delivery / 出车</span><span><span className="operationsCalendarLegendOfficeDuty" aria-hidden="true" />Office Admin duty / 文员值班</span><span><span className="operationsCalendarLegendBusy" aria-hidden="true" />Staff busy / 员工忙碌</span><span><span className="operationsCalendarLegendHoliday" aria-hidden="true" />Public holiday / 公共假期</span>{canViewDebt && <span><span className="operationsCalendarLegendDebt" aria-hidden="true" />Debt follow-up / 欠款跟进</span>}<span>Numbers show events that day / 数字为当天安排数量</span></div>}
     <Spin spinning={loading}>
       <div className="operationsCalendarLayout" ref={calendarRegionRef} tabIndex={-1} aria-label="Operations calendar">
         <div id="operations-month-grid" hidden={monthCollapsed}><Calendar fullscreen={false} value={date} onSelect={(nextDate, info) => { selectCalendarDate(nextDate); if (shouldOpenCalendarDayDrawer(info.source, isMobile)) setMobileDayDrawerOpen(true); }} headerRender={() => <Space wrap className="operationsCalendarToolbar"><Button aria-label="Previous month" onClick={() => navigateMonth(-1)}>‹</Button><DatePicker picker="month" format="MMMM YYYY" allowClear={false} value={date} onChange={value => { if (value) { setDate(value); setMobileDayDrawerOpen(false); } }} /><Button aria-label="Next month" onClick={() => navigateMonth(1)}>›</Button><Button onClick={() => { selectCalendarDate(dayjs()); setMobileDayDrawerOpen(false); }}>Today</Button></Space>} cellRender={(value, info) => {
@@ -239,11 +258,12 @@ export function OperationsCalendar({ onOpenDelivery, compact = false, canManageT
           const count = dateEvents.length + debtCases;
           if (count === 0 && !hasDebtReminder) return null;
           const kinds = operationsCalendarCellKinds(dateEvents);
-          const eventLabel = compact ? `${count} events: ${kinds.delivery} deliveries, ${kinds.busy} staff busy, ${kinds.holiday} public holidays` : `${count} events`;
+          const eventLabel = compact ? `${count} events: ${kinds.delivery} deliveries, ${kinds.busy} staff busy, ${kinds.officeDuty} office duties, ${kinds.holiday} public holidays` : `${count} events`;
           return <span className="operationsCalendarCellState" role="img" aria-label={hasDebtReminder ? `${eventLabel}, debt follow-up scheduled` : eventLabel}>
             {compact && count > 0 && <span className="operationsCalendarCellCount">{count}</span>}
             {hasDebtReminder && <span className="operationsCalendarCellCue operationsCalendarCellCueDebt" aria-hidden="true" />}
             {kinds.delivery > 0 && <span className="operationsCalendarCellCue operationsCalendarCellCueDelivery" aria-hidden="true" />}
+            {kinds.officeDuty > 0 && <span className="operationsCalendarCellCue operationsCalendarCellCueOfficeDuty" aria-hidden="true" />}
             {kinds.busy > 0 && <span className="operationsCalendarCellCue operationsCalendarCellCueBusy" aria-hidden="true" />}
             {kinds.holiday > 0 && <span className="operationsCalendarCellCue operationsCalendarCellCueHoliday" aria-hidden="true" />}
           </span>;

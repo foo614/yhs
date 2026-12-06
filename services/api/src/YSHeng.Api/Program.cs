@@ -542,6 +542,16 @@ backOffice.MapGet("/operations-calendar", async (DateOnly from, DateOnly to, App
     events.AddRange(trips.Select(item => new { Id = item.Id.ToString(), Kind = "Busy", AvailabilityKind = (string?)"BusinessTrip", Title = staff.GetValueOrDefault(item.StaffUserId, "Staff"), VehicleYear = (int?)null, VehicleMake = (string?)null, VehicleModel = (string?)null, StartDate = item.StartDate < from ? from : item.StartDate, EndDate = item.EndDate > to ? to : item.EndDate, Time = (string?)null, StartTime = (string?)null, EndTime = (string?)null, Status = (string?)null, CustomerName = (string?)null, CustomerContact = (string?)null, CustomerAccess = (string?)null, AssignedToUserId = (string?)null, AssignedToName = (string?)null, Description = (string?)null }));
     events.AddRange(holidays.Select(item => new { Id = $"holiday-{item.Id}", Kind = "Holiday", AvailabilityKind = (string?)null, Title = item.Name, VehicleYear = (int?)null, VehicleMake = (string?)null, VehicleModel = (string?)null, StartDate = item.Date, EndDate = item.Date, Time = (string?)null, StartTime = (string?)null, EndTime = (string?)null, Status = (string?)null, CustomerName = (string?)null, CustomerContact = (string?)null, CustomerAccess = (string?)null, AssignedToUserId = (string?)null, AssignedToName = (string?)null, Description = (string?)(item.IsSubstitute ? $"Replacement day · {item.SourceTitle}" : item.SourceTitle) }));
     events.AddRange(tasks.Select(item => new { Id = item.Id.ToString(), Kind = "Task", AvailabilityKind = (string?)null, Title = item.Title, VehicleYear = (int?)null, VehicleMake = (string?)null, VehicleModel = (string?)null, StartDate = item.StartDate, EndDate = item.EndDate, Time = item.StartTime?.ToString("HH:mm"), StartTime = item.StartTime?.ToString("HH:mm"), EndTime = item.EndTime?.ToString("HH:mm"), Status = (string?)item.Status.ToString(), CustomerName = (string?)null, CustomerContact = (string?)null, CustomerAccess = (string?)null, AssignedToUserId = (string?)item.AssignedToUserId, AssignedToName = (string?)item.AssignedToName, Description = item.Description }));
+    var officeDays = await HrOfficeAdminDutyEndpoints.ReadSharedDaysAsync(from, to, db, context.RequestAborted);
+    events.AddRange(officeDays.Select(day => new
+    {
+        Id = $"office-{day.DutyId}-{day.Date:yyyyMMdd}", Kind = day.IsRest ? "Busy" : "OfficeAdminDuty",
+        AvailabilityKind = day.IsRest ? "CompensatoryRest" : (string?)null, Title = staff.GetValueOrDefault(day.StaffUserId, "Staff"),
+        VehicleYear = (int?)null, VehicleMake = (string?)null, VehicleModel = (string?)null,
+        StartDate = day.Date, EndDate = day.Date, Time = (string?)null, StartTime = (string?)null, EndTime = (string?)null,
+        Status = day.NeedsReview ? "CheckRoster" : (string?)null, CustomerName = (string?)null, CustomerContact = (string?)null, CustomerAccess = (string?)null,
+        AssignedToUserId = (string?)null, AssignedToName = (string?)null, Description = (string?)null
+    }));
     return Results.Ok(events.OrderBy(item => item.StartDate).ThenBy(item => item.Time).ThenBy(item => item.Title));
 });
 
@@ -5653,6 +5663,7 @@ hr.AddEndpointFilter(async (invocation, next) =>
     return result;
 });
 hr.MapLoanCommissionClaims();
+hr.MapOfficeAdminDuty();
 hr.MapGet("/staff", async (UserManager<AppUser> userManager, HttpContext context) =>
 {
     if (!DepartmentAccess.IsHrManager(context.User)) return Results.Forbid();

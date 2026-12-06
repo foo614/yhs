@@ -20,6 +20,13 @@ const dateFormat = "YYYY-MM-DD";
 const monthFormat = "YYYY-MM";
 const dayKeyOffsets: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
 
+export type StaffCalendarMarker = {
+  kind: "work" | "duty" | "rest" | "holiday" | "unassigned";
+  label: string;
+  shortLabel: string;
+  preview?: string;
+};
+
 function staffByDate(entries: HrCalendarAvailability[], month: string) {
   const days = new Map<string, Map<string, string>>();
   for (const { date, staffUserId, staffName } of entries) {
@@ -31,12 +38,14 @@ function staffByDate(entries: HrCalendarAvailability[], month: string) {
   return days;
 }
 
-export function StaffLeaveCalendar({ date, onSelectDate, shiftCounts, selectedDayShifts, loadMonth }: {
+export function StaffLeaveCalendar({ date, onSelectDate, shiftCounts, selectedDayShifts, loadMonth, markers, legend }: {
   date: string;
   onSelectDate: (date: string) => void;
-  shiftCounts: ReadonlyMap<string, number>;
+  shiftCounts?: ReadonlyMap<string, number>;
   selectedDayShifts: ReactNode;
   loadMonth?: (from: string, to: string) => Promise<HrCalendarAvailability[] | void>;
+  markers?: ReadonlyMap<string, readonly StaffCalendarMarker[]>;
+  legend?: readonly StaffCalendarMarker[];
 }) {
   const today = malaysiaDate(new Date());
   const [requestVersion, setRequestVersion] = useState(0);
@@ -137,7 +146,8 @@ export function StaffLeaveCalendar({ date, onSelectDate, shiftCounts, selectedDa
               if (day.format(monthFormat) !== month) return <span className="staffLeaveOutsideMonth" aria-hidden="true" key={dayKey} />;
               const staff = loadState.status === "ready" ? loadState.days.get(dayKey) : undefined;
               const count = staff?.size ?? 0;
-              const shiftCount = shiftCounts.get(dayKey) ?? 0;
+              const shiftCount = shiftCounts?.get(dayKey) ?? 0;
+              const dayMarkers = markers?.get(dayKey) ?? [];
               const preview = staff ? Array.from(staff.entries()).slice(0, 2) : [];
               return (
                 <button
@@ -148,7 +158,12 @@ export function StaffLeaveCalendar({ date, onSelectDate, shiftCounts, selectedDa
                   tabIndex={dayKey === date ? 0 : -1}
                   aria-current={dayKey === today ? "date" : undefined}
                   aria-pressed={dayKey === date}
-                  aria-label={`${day.format("dddd, D MMMM YYYY")}${count ? `, ${count} on approved leave` : ""}${shiftCount ? `, ${shiftCount} scheduled shifts` : ""}`}
+                  aria-label={[
+                    day.format("dddd, D MMMM YYYY"),
+                    ...(count ? [`${count} on approved leave`] : []),
+                    ...(shiftCount ? [`${shiftCount} scheduled shifts`] : []),
+                    ...dayMarkers.map(marker => marker.preview ? `${marker.label} · ${marker.preview}` : marker.label)
+                  ].join(", ")}
                   onKeyDown={(event) => moveDayFocus(event, day)}
                   onClick={() => onSelectDate(dayKey)}
                 >
@@ -157,6 +172,12 @@ export function StaffLeaveCalendar({ date, onSelectDate, shiftCounts, selectedDa
                     <span className="staffLeaveDateCount" aria-hidden="true">{count}</span>
                   )}
                   {shiftCount > 0 && <span className="staffShiftDateCount" aria-hidden="true">{shiftCount}</span>}
+                  {dayMarkers.length > 0 && <span className="staffOfficeCalendarMarkers" aria-hidden="true">
+                    {dayMarkers.map(marker => <span key={marker.kind} className="staffOfficeCalendarMarker" data-kind={marker.kind}>
+                      <span className="staffOfficeCalendarMarkerCompact">{marker.shortLabel}</span>
+                      <span className="staffOfficeCalendarMarkerFull">{marker.preview ?? marker.label.split(" / ")[0]}</span>
+                    </span>)}
+                  </span>}
                   {preview.length > 0 && (
                     <span className="staffLeaveDateNames" aria-hidden="true">
                       {preview.map(([id, name]) => <span key={id}>{name}</span>)}
@@ -168,8 +189,11 @@ export function StaffLeaveCalendar({ date, onSelectDate, shiftCounts, selectedDa
             })}
           </div>
           <div className="staffCalendarLegend">
-            <p className="staffLeaveMonthLegend staffShiftMonthLegend"><span aria-hidden="true" /> Shifts / 班次</p>
+            {shiftCounts && <p className="staffLeaveMonthLegend staffShiftMonthLegend"><span aria-hidden="true" /> Shifts / 班次</p>}
             {loadMonth && <p className="staffLeaveMonthLegend"><span aria-hidden="true" /> Staff on leave / 请假人数</p>}
+            {legend?.map(marker => <p className="staffLeaveMonthLegend" key={marker.kind}>
+              <span className="staffOfficeCalendarMarker staffOfficeCalendarLegendMarker" data-kind={marker.kind} aria-hidden="true">{marker.shortLabel}</span> {marker.label}
+            </p>)}
           </div>
         </div>
 
