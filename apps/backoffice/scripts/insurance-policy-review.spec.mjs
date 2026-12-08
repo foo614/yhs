@@ -86,3 +86,51 @@ for (const width of [375, 1440]) {
     expect(previews).toBe(2);
   });
 }
+for (const width of [375, 1440]) {
+  test(`Office Admin can only edit optional insurance identity at ${width}px`, async ({ page, context, baseURL }) => {
+    const fixtures = structuredClone(fixtureTemplate);
+    fixtures["/api/auth/me"] = { isAuthenticated: true, id: "office-qa", name: "Office QA", roles: ["OfficeAdmin"] };
+    const record = { id: "case-qa", plateNumber: "TEST1234", customerName: "Synthetic Customer", identityNumber: "QA-123456", expiryDate: "2027-12-01", version: 1 };
+    const reads = [];
+    const writes = [];
+    let conflict = true;
+    await context.addInitScript(() => localStorage.setItem(`ysheng:module-guide:v2:${encodeURIComponent("office-qa:OfficeAdmin")}:${encodeURIComponent("/insurance")}`, "seen"));
+    await context.route("**/api/**", async route => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "GET") {
+        reads.push(path);
+        if (path === "/api/insurance/identity") return route.fulfill({ json: [record] });
+        return route.fulfill({ json: fixtures[path] ?? [] });
+      }
+      writes.push({ method: request.method(), path, data: request.postDataJSON() });
+      if (path !== "/api/insurance/identity/case-qa" || request.method() !== "PATCH") return route.fulfill({ status: 403 });
+      if (conflict) { conflict = false; return route.fulfill({ status: 409, json: { message: "Case changed. Refresh before saving." } }); }
+      Object.assign(record, { identityNumber: request.postDataJSON().identityNumber, version: record.version + 1 });
+      return route.fulfill({ json: record });
+    });
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`${baseURL}/insurance`);
+    await expect(page.getByText("TEST1234", { exact: false }).first()).toBeVisible();
+    await expect(page.getByText("QA-123456")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /New case|Import listing/ })).toHaveCount(0);
+    await page.getByRole("button", { name: "Edit / 编辑" }).click();
+    const modal = page.getByRole("dialog", { name: "Edit identity number / 编辑身份证号码" });
+    const identity = modal.getByRole("textbox", { name: /IC \/ company number/ });
+    await expect(identity).toHaveValue("QA-123456");
+    await identity.fill("");
+    await modal.getByRole("button", { name: "Save / 保存" }).click();
+    await expect(modal.getByText("Case changed. Refresh before saving.")).toBeVisible();
+    await modal.getByRole("button", { name: "Refresh case list / 刷新名单" }).click();
+    await page.getByRole("button", { name: "Edit / 编辑" }).click();
+    await modal.getByRole("textbox", { name: /IC \/ company number/ }).fill("");
+    await modal.getByRole("button", { name: "Save / 保存" }).click();
+    await expect(modal).toBeHidden();
+    expect(writes).toEqual([
+      { method: "PATCH", path: "/api/insurance/identity/case-qa", data: { identityNumber: null, version: 1 } },
+      { method: "PATCH", path: "/api/insurance/identity/case-qa", data: { identityNumber: null, version: 1 } }
+    ]);
+    expect(reads).not.toContain("/api/insurance");
+    expect(reads).not.toContain("/api/insurance/autocount-monthly");
+  });
+}

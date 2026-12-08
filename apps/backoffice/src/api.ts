@@ -4681,6 +4681,23 @@ export type InsuranceCaseView = { record: InsuranceCase; receipts: InsuranceRece
 export type InsuranceImportInput = { headers: string[]; rows: string[][] };
 export type InsuranceImportPreview = { records: InsuranceCase[]; errors: string[] };
 export function getInsuranceChargeItems() { return request<{ itemCode: string; description: string }[]>("/api/insurance/charge-items"); }
+export type InsuranceIdentityCase = {
+  id: string;
+  plateNumber: string;
+  customerName: string;
+  identityNumber: string | null;
+  expiryDate: string;
+  version: number;
+};
+
+export function getInsuranceIdentityCases() {
+  return request<InsuranceIdentityCase[]>("/api/insurance/identity");
+}
+
+export function updateInsuranceIdentity(id: string, input: { identityNumber: string | null; version: number }) {
+  return request<InsuranceIdentityCase>(`/api/insurance/identity/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(input) });
+}
+
 export function getInsuranceCases() { return request<InsuranceCaseView[]>("/api/insurance"); }
 export function getInsuranceCase(id: string) { return request<InsuranceCaseView>(`/api/insurance/${encodeURIComponent(id)}`); }
 export function saveInsuranceCase(record: InsuranceCase, existing: boolean) { return request<InsuranceCaseView>(existing ? `/api/insurance/${encodeURIComponent(record.id)}` : "/api/insurance", { method: existing ? "PUT" : "POST", body: JSON.stringify(record) }); }

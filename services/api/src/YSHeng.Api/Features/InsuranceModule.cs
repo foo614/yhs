@@ -19,6 +19,8 @@ public sealed record InsuranceConfirmRequest(bool Confirmed);
 public sealed record InsuranceRenewRequest(long Version, bool Confirmed);
 public sealed record InsuranceImportRequest(string[] Headers, string[][] Rows, string? IdempotencyKey = null);
 public sealed record InsuranceImportPreview(IReadOnlyList<InsuranceCase> Records, IReadOnlyList<string> Errors);
+public sealed record InsuranceIdentityView(Guid Id, string PlateNumber, string CustomerName, string? IdentityNumber, DateOnly ExpiryDate, long Version);
+public sealed record InsuranceIdentityRequest(string? IdentityNumber, long Version);
 
 public static class InsuranceRules
 {
@@ -77,8 +79,8 @@ public static class InsuranceRules
         var headers = request.Headers.Select(header => (header ?? "").Trim().ToUpperInvariant()).ToArray();
         if (headers.Distinct(StringComparer.Ordinal).Count() != headers.Length
             || headers.Any(header => !ImportHeaders.Contains(header, StringComparer.Ordinal))
-            || ImportHeaders.Where(header => header != "CUSTOMER PHONE NUMBER").Any(header => !headers.Contains(header, StringComparer.Ordinal)))
-            return new([], ["Include each required listing header exactly once; CUSTOMER PHONE NUMBER is optional. Recommended order: " + string.Join(", ", ImportHeaders)]);
+            || ImportHeaders.Where(header => header is not ("CUSTOMER PHONE NUMBER" or "IC NO.")).Any(header => !headers.Contains(header, StringComparer.Ordinal)))
+            return new([], ["Include each required listing header exactly once; IC NO. and CUSTOMER PHONE NUMBER are optional. Recommended order: " + string.Join(", ", ImportHeaders)]);
         var columns = headers.Select((header, index) => (header, index)).ToDictionary(pair => pair.header, pair => pair.index, StringComparer.Ordinal);
         if (request.Rows == null || request.Rows.Length is 0 or > 1000) return new([], ["Import between 1 and 1000 rows at a time."]);
         var keys = new HashSet<string>();
@@ -86,13 +88,13 @@ public static class InsuranceRules
         {
             var row = request.Rows[i]?.Select(x => x ?? "").ToArray();
             if (row == null || row.Length != headers.Length) { errors.Add($"Row {i + 1}: expected {headers.Length} columns."); continue; }
-            string Cell(string header) => row[columns[header]];
+            string Cell(string header) => columns.TryGetValue(header, out var column) ? row[column] : "";
             if (!DateOnly.TryParseExact(Cell("EXP DATE").Trim(), ["d/M/yyyy", "dd/MM/yyyy", "yyyy-MM-dd"], CultureInfo.InvariantCulture, DateTimeStyles.None, out var expiry)) { errors.Add($"Row {i + 1}: expiry must be day/month/year or YYYY-MM-DD."); continue; }
             decimal? ncd = null;
             if (Cell("NCD").Trim().Length > 0) { if (decimal.TryParse(Cell("NCD"), NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed)) ncd = parsed; else { errors.Add($"Row {i + 1}: invalid NCD."); continue; } }
             var renewal = Cell("RENEWAL/NEW").Trim().ToUpperInvariant();
             if (renewal != "N" && !Regex.IsMatch(renewal, @"\AR(?:\s*\([^()\r\n]+\))?\z")) { errors.Add($"Row {i + 1}: RENEWAL/NEW must be N or R (with optional source note)."); continue; }
-            var item = Normalize(new InsuranceCase { CustomerName = Cell("NAME"), IdentityNumber = Cell("IC NO."), PlateNumber = Cell("VEHICLE NO."), ExpiryDate = expiry, Insurer = Cell("INSURANCE"), Coverage = Cell("COVERAGE"), Ncd = ncd, CaseType = renewal == "N" ? "New" : "Renewal", Remark = renewal.Length > 1 ? Cell("REMARK") + "\nSource RENEWAL/NEW: " + Cell("RENEWAL/NEW") : Cell("REMARK"), CustomerPhone = columns.TryGetValue("CUSTOMER PHONE NUMBER", out var phoneColumn) ? row[phoneColumn] : null, RunnerFee = 0 });
+            var item = Normalize(new InsuranceCase { CustomerName = Cell("NAME"), IdentityNumber = string.IsNullOrWhiteSpace(Cell("IC NO.")) ? null : Cell("IC NO.").Trim(), PlateNumber = Cell("VEHICLE NO."), ExpiryDate = expiry, Insurer = Cell("INSURANCE"), Coverage = Cell("COVERAGE"), Ncd = ncd, CaseType = renewal == "N" ? "New" : "Renewal", Remark = renewal.Length > 1 ? Cell("REMARK") + "\nSource RENEWAL/NEW: " + Cell("RENEWAL/NEW") : Cell("REMARK"), CustomerPhone = columns.TryGetValue("CUSTOMER PHONE NUMBER", out var phoneColumn) ? row[phoneColumn] : null, RunnerFee = 0 });
             var key = item.PlateNumber + ":" + item.ExpiryDate.ToString("yyyy-MM-dd");
             if (!keys.Add(key)) errors.Add($"Row {i + 1}: duplicate plate and expiry in import.");
             var error = Validate(item); if (error != null) errors.Add($"Row {i + 1}: {error}");
@@ -106,6 +108,27 @@ public static class InsuranceModule
 {
     public static void MapRoutes(RouteGroupBuilder backOffice)
     {
+        var identity = backOffice.MapGroup("/insurance/identity").RequireAuthorization(policy => policy.RequireRole("BossAdmin", "OfficeAdmin"));
+        identity.MapGet("", async (AppDbContext db, HttpContext context) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(await db.InsuranceCases.AsNoTracking().OrderBy(x => x.ExpiryDate)
+                .Select(x => new InsuranceIdentityView(x.Id, x.PlateNumber, x.CustomerName, x.IdentityNumber, x.ExpiryDate, x.Version)).ToListAsync());
+        });
+        identity.MapPatch("/{id:guid}", async (Guid id, InsuranceIdentityRequest request, AppDbContext db, HttpContext context) =>
+        {
+            var number = string.IsNullOrWhiteSpace(request.IdentityNumber) ? null : request.IdentityNumber.Trim();
+            if (number is { Length: > 50 } || (number?.Any(char.IsControl) ?? false)) return Results.BadRequest(new ApiError("Identity number must be at most 50 characters without control characters."));
+            var current = await db.InsuranceCases.SingleOrDefaultAsync(x => x.Id == id);
+            if (current == null) return Results.NotFound();
+            if (current.Version != request.Version) return Results.Conflict(new ApiError("Case changed. Reload before saving."));
+            var updated = current with { IdentityNumber = number, Version = current.Version + 1, UpdatedAt = DateTimeOffset.UtcNow };
+            db.Entry(current).CurrentValues.SetValues(updated);
+            ApiAudit.Add(db, context.User, "insurance.identityUpdated", nameof(InsuranceCase), id);
+            try { await db.SaveChangesAsync(); } catch (DbUpdateConcurrencyException) { return Results.Conflict(new ApiError("Case changed. Reload before saving.")); }
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(new InsuranceIdentityView(updated.Id, updated.PlateNumber, updated.CustomerName, updated.IdentityNumber, updated.ExpiryDate, updated.Version));
+        });
         var group = backOffice.MapGroup("/insurance").RequireAuthorization("BossAdmin");
         group.MapGet("", async (AppDbContext db) =>
         {

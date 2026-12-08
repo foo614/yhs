@@ -116,6 +116,7 @@ import { VehiclePage } from "./modules/vehicles/VehiclePage";
 import { ResponsiveSectionTabs } from "./modules/shared/ResponsiveSectionTabs";
 import { DeliveryWorkboardPage } from "./modules/delivery/DeliveryWorkboardPage";
 import { InsurancePage } from "./modules/insurance/InsurancePage";
+import { InsuranceIdentityPage } from "./modules/insurance/InsuranceIdentityPage";
 import { InspectionPage } from "./modules/inspection/InspectionPage";
 import { SalesMyCarsPanel } from "./modules/leads/SalesMyCarsPanel";
 import { SalesCommissionClaimsPanel } from "./modules/leads/SalesCommissionClaimsPanel";
@@ -1609,7 +1610,7 @@ export default function App() {
               onOpenCustomer={(customerId) => navigateTo(`/customer-360?customerId=${customerId}`)}
             />
           )}
-          {pathname === "/insurance" && <InsurancePage />}
+          {pathname === "/insurance" && (currentRoles.includes("BossAdmin") ? <InsurancePage /> : <InsuranceIdentityPage />)}
           {pathname === "/inspection" && <InspectionPage vehicles={vehicleLookup} canExportAutoCount={currentRoles.includes("BossAdmin")} />}
           {pathname === "/finance" && (
             <FinancePage
