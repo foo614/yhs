@@ -68,6 +68,12 @@ describe("backoffice API contract types", () => {
       expect(program).toContain(`${feature}.MapRoutes(backOffice)`);
       const source = readFileSync(featurePath, "utf8");
       for (const match of source.matchAll(/(?:group|insurance)\.Map(?:Get|Post|Put|Delete)\("(?<path>[^"\n]*)"/g)) backendRoutes.add(normalizeRoute(`/api/insurance${match.groups!.path}`));
+      if (feature === "InsuranceModule") {
+        expect(source).toContain('backOffice.MapGroup("/insurance/identity")');
+        for (const match of source.matchAll(/identity\.Map(?:Get|Patch)\("(?<path>[^"\n]*)"/g)) {
+          backendRoutes.add(normalizeRoute(`/api/insurance/identity${match.groups!.path}`));
+        }
+      }
       for (const route of extractBackendRoutes(source.replaceAll("api.Map", "backOffice.Map"))) backendRoutes.add(route);
     }
     for (const [file, prefix, registration] of [

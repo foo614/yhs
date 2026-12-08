@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { Alert, Button, Card, Empty, Form, Grid, Input, Modal, Space, Table, Typography, message } from "antd";
+import { Alert, Button, Card, Empty, Form, Grid, Input, Modal, Space, Typography, message } from "antd";
 import { getInsuranceIdentityCases, updateInsuranceIdentity, type InsuranceIdentityCase } from "../../api";
 import { formatDisplayDate } from "../../dateDisplay";
+import { OperationsProTable } from "../shared/OperationsProTable";
 import "./insurance.css";
 
 export function InsuranceIdentityPage() {
@@ -72,7 +73,8 @@ export function InsuranceIdentityPage() {
             <div className="mobileRecordCardActions"><Button disabled={loading || Boolean(error)} onClick={() => edit(item)}>Edit / 编辑</Button></div>
           </article>
         ) : <Empty description="No matching cases / 没有符合的个案" />}
-      </div> : <Table<InsuranceIdentityCase>
+      </div> : <OperationsProTable<InsuranceIdentityCase>
+        search={false}
         rowKey="id"
         loading={loading}
         dataSource={filtered}
