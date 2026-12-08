@@ -58,7 +58,7 @@ export const routeAccess: RouteAccess[] = [
   { path: "/loans", roles: ["BossAdmin", "Loan", "Sales"] },
   { path: "/delivery", roles: ["BossAdmin", "Delivery"] },
   { path: "/inspection", roles: ["BossAdmin", "Delivery"] },
-  { path: "/insurance", roles: ["BossAdmin"] },
+  { path: "/insurance", roles: ["BossAdmin", "OfficeAdmin"] },
   { path: "/finance", roles: ["BossAdmin", "Sales", "Finance"] },
   { path: "/customer-360", roles: ["BossAdmin", "Sales", "Loan", "Delivery", "Finance"] },
   { path: "/leads", roles: ["BossAdmin", "Sales"] },
@@ -159,7 +159,7 @@ export function canAccessRoute(userRoles: string[] | undefined, path: string) {
 }
 
 export function firstAccessiblePath(userRoles: string[] | undefined): AppRoutePath {
-  return routeAccess.find((item) => (item.path !== "/dashboard" || userRoles?.includes("BossAdmin")) && canAccessRoute(userRoles, item.path))?.path ?? "/vehicles";
+  return routeAccess.find((item) => ((item.path !== "/dashboard" && item.path !== "/insurance") || userRoles?.includes("BossAdmin")) && canAccessRoute(userRoles, item.path))?.path ?? "/vehicles";
 }
 
 export function canAssignStaffRoles(roles: string[] | undefined) {

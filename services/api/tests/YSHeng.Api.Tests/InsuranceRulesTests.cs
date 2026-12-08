@@ -4,6 +4,8 @@ using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -343,10 +345,48 @@ public sealed class InsuranceRulesTests
         Assert.NotEmpty(InsuranceRules.PreviewImport(new(duplicateHeaders, [blankPhone])).Errors);
         var unknownHeaders = preferred.ToArray(); unknownHeaders[2] = "UNKNOWN PHONE";
         Assert.NotEmpty(InsuranceRules.PreviewImport(new(unknownHeaders, [blankPhone])).Errors);
-        Assert.NotEmpty(InsuranceRules.PreviewImport(new(preferred.Where(header => header != "IC NO.").ToArray(), [blankPhone[..9]])).Errors);
+        var withoutIdentity = preferred.Where(header => header != "IC NO.").ToArray();
+        var missingIdentity = InsuranceRules.PreviewImport(new(withoutIdentity, [withoutIdentity.Select(header => values[header]).ToArray()]));
+        Assert.Empty(missingIdentity.Errors); Assert.Null(Assert.Single(missingIdentity.Records).IdentityNumber);
         Assert.NotEmpty(InsuranceRules.PreviewImport(new(preferred, [blankPhone[..9]])).Errors);
         Assert.NotEmpty(InsuranceRules.PreviewImport(new(legacy[..9], [blankPhone])).Errors);
         Assert.NotEmpty(InsuranceRules.PreviewImport(new(preferred, [blankPhone, blankPhone])).Errors);
+    }
+
+    [Fact]
+    public async Task Identity_correction_is_role_scoped_versioned_and_does_not_change_other_insurance_data()
+    {
+        using var connection = new SqliteConnection("Data Source=:memory:"); await connection.OpenAsync();
+        var builder = WebApplication.CreateBuilder(); builder.WebHost.UseTestServer();
+        builder.Services.AddDbContext<AppDbContext>(options => options.UseSqlite(connection));
+        builder.Services.AddAuthentication("insurance-test").AddScheme<AuthenticationSchemeOptions, InsuranceTestAuth>("insurance-test", _ => { });
+        builder.Services.AddAuthorization(options => { options.AddPolicy("BackOffice", p => p.RequireAssertion(c => c.User.IsInRole("BossAdmin") || c.User.IsInRole("Finance") || (c.User.IsInRole("OfficeAdmin") && c.Resource is HttpContext http && OfficeAdminAccess.Allows(http.Request.Method, (http.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText)))); options.AddPolicy("BossAdmin", p => p.RequireRole("BossAdmin")); options.AddPolicy("Finance", p => p.RequireRole("BossAdmin", "Finance")); });
+        await using var app = builder.Build(); app.UseAuthentication(); app.UseAuthorization();
+        InsuranceModule.MapRoutes(app.MapGroup("/api").RequireAuthorization("BackOffice"));
+        var item = new InsuranceCase { PlateNumber = "QA123", CustomerName = "Synthetic", IdentityNumber = null, ExpiryDate = new(2027, 1, 1), Version = 1, InsuranceAmount = 123m, Remark = "preserve" };
+        using (var scope = app.Services.CreateScope()) { var db = scope.ServiceProvider.GetRequiredService<AppDbContext>(); await db.Database.EnsureCreatedAsync(); db.InsuranceCases.Add(item); await db.SaveChangesAsync(); }
+        await app.StartAsync(); using var client = app.GetTestClient();
+        var path = $"/api/insurance/identity/{item.Id}";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/insurance/identity")).StatusCode);
+        client.DefaultRequestHeaders.Add("X-Test-Role", "Finance");
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/insurance/identity")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PatchAsJsonAsync(path, new InsuranceIdentityRequest("QA-ID", 1))).StatusCode);
+        client.DefaultRequestHeaders.Remove("X-Test-Role"); client.DefaultRequestHeaders.Add("X-Test-Role", "OfficeAdmin");
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/insurance")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/insurance/{item.Id}", item)).StatusCode);
+        var listResponse = await client.GetAsync("/api/insurance/identity"); Assert.Equal(HttpStatusCode.OK, listResponse.StatusCode); Assert.True(listResponse.Headers.CacheControl?.NoStore);
+        var listed = Assert.Single((await listResponse.Content.ReadFromJsonAsync<InsuranceIdentityView[]>())!); Assert.Null(listed.IdentityNumber);
+        var saved = await client.PatchAsJsonAsync(path, new InsuranceIdentityRequest(" QA-ID ", 1)); Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var updated = (await saved.Content.ReadFromJsonAsync<InsuranceIdentityView>())!; Assert.Equal("QA-ID", updated.IdentityNumber); Assert.Equal(2, updated.Version);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PatchAsJsonAsync(path, new InsuranceIdentityRequest("STALE", 1))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PatchAsJsonAsync(path, new InsuranceIdentityRequest(new string('X', 51), 2))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PatchAsJsonAsync($"/api/insurance/identity/{Guid.NewGuid()}", new InsuranceIdentityRequest("QA", 2))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PatchAsJsonAsync(path, new InsuranceIdentityRequest(" ", 2))).StatusCode);
+        using var check = app.Services.CreateScope(); var checkDb = check.ServiceProvider.GetRequiredService<AppDbContext>();
+        var final = await checkDb.InsuranceCases.AsNoTracking().SingleAsync(); Assert.Null(final.IdentityNumber); Assert.Equal(3, final.Version); Assert.Equal(123m, final.InsuranceAmount); Assert.Equal("preserve", final.Remark);
+        Assert.Equal(2, await checkDb.AuditLogs.CountAsync(x => x.EntityId == item.Id && x.Action == "insurance.identityUpdated"));
+        client.DefaultRequestHeaders.Remove("X-Test-Role"); client.DefaultRequestHeaders.Add("X-Test-Role", "BossAdmin");
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/insurance/identity")).StatusCode);
     }
 }
 

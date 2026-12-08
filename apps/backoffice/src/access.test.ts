@@ -76,6 +76,9 @@ describe("backoffice role access", () => {
     expect(canAssignStaffRoles(["OfficeAdmin"])).toBe(true);
     expect(firstAccessiblePath(["OfficeAdmin"])).toBe("/hr-salary");
     expect(canAccessRoute(["OfficeAdmin"], "/hr-salary")).toBe(true);
+    expect(canAccessRoute(["OfficeAdmin"], "/insurance")).toBe(true);
+    expect(canAccessRoute(["OfficeAdmin", "Loan"], "/insurance")).toBe(true);
+    expect(canAccessRoute(["Loan"], "/insurance")).toBe(false);
     for (const path of ["/dashboard", "/loans", "/delivery", "/finance", "/admin"]) {
       expect(canAccessRoute(["OfficeAdmin"], path)).toBe(false);
     }

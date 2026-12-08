@@ -1473,6 +1473,19 @@ const guidesByPath: Record<AppRoutePath, ModuleGuideDefinition> = {
 };
 
 export function moduleGuideForPath(path: AppRoutePath, roles: readonly string[]): ModuleGuideDefinition {
+  if (path === "/insurance" && !roles.includes("BossAdmin")) {
+    return {
+      path: "/insurance", title: "Insurance & Road Tax / 保险路税", roleLabel: "Office Admin / 文员",
+      summary: "Find insurance cases and update identity numbers.",
+      quickSteps: [
+        { title: "Find a case / 查找个案", description: "Search by plate or customer name." },
+        { title: "Update identity / 更新号码", description: "Open Edit, enter the IC or company number and save. The field can be left blank." }
+      ],
+      sections: [{ key: "identity", label: "Identity numbers / 身份证号码", kind: "section", audience: "Office Admin", purpose: "Keep the case identity number current.", actions: ["Find the case and edit the number."], requiredItems: [], completeWhen: "The verified number is saved.", warnings: [] }],
+      completionReminder: "Check the selected plate before saving."
+    };
+  }
+
   if (path === "/finance") {
     const canManageFinance = roles.includes("BossAdmin") || roles.includes("Finance");
     return canManageFinance ? financeManagementGuide : financeSalesGuide;
