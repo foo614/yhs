@@ -1000,6 +1000,7 @@ public static class SeedData
             CREATE INDEX IF NOT EXISTS "IX_HrAttendanceCorrections_StaffUserId_AttendanceDate" ON "HrAttendanceCorrections" ("StaffUserId", "AttendanceDate");
             ALTER TABLE "HrAttendanceRecords" ADD COLUMN IF NOT EXISTS "ScheduledEndAt" timestamp with time zone NULL;
             ALTER TABLE "HrAttendanceRecords" ADD COLUMN IF NOT EXISTS "EarlyCheckOutReason" text NULL;
+            ALTER TABLE "HrAttendanceRecords" ADD COLUMN IF NOT EXISTS "LateCheckInReason" text NULL;
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "EmployeeEpf" numeric NULL;
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "EmployerEpf" numeric NULL;
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "EmployeeSocso" numeric NULL;
@@ -1416,6 +1417,8 @@ public static class SeedData
             CREATE UNIQUE INDEX IF NOT EXISTS "UX_SettlementReplacement" ON "SettlementReminders" ("ReplacesSettlementId") WHERE "ReplacesSettlementId" IS NOT NULL;
             CREATE UNIQUE INDEX IF NOT EXISTS "UX_SettlementPaymentDocument" ON "SettlementReminders" ("PaymentDocumentId") WHERE "PaymentDocumentId" IS NOT NULL;
 
+            ALTER TABLE "AspNetUsers" ADD COLUMN IF NOT EXISTS "WorkSchedule" text NULL;
+            ALTER TABLE "AspNetUsers" ADD COLUMN IF NOT EXISTS "ScheduleHistoryJson" text NULL;
             ALTER TABLE "AspNetUsers" ADD COLUMN IF NOT EXISTS "BrokerGrade" integer NULL;
 
             ALTER TABLE "DeliverySchedules" ADD COLUMN IF NOT EXISTS "InsuranceExpiryDate" date NULL;

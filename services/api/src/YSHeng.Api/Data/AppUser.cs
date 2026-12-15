@@ -6,5 +6,11 @@ namespace YSHeng.Api.Data;
 public sealed class AppUser : IdentityUser
 {
     public string DisplayName { get; set; } = "";
+    public string? WorkSchedule { get; set; }
+    public string? ScheduleHistoryJson { get; set; }
+    public string ScheduleFor(bool broker) => broker && WorkSchedule is null or "BrokerRotation"
+        ? "BrokerRotation" : WorkSchedule == "SaturdayOff" ? "SaturdayOff" : "SundayOff";
+    public static bool ValidSchedule(string? value, bool broker) =>
+        value is null or "SaturdayOff" or "SundayOff" || (broker && value == "BrokerRotation");
     public BrokerGrade? BrokerGrade { get; set; }
 }

@@ -1029,6 +1029,7 @@ public sealed record HrAttendanceRecord
     public string? OfficeNetworkLabel { get; init; }
     public DateTime? ScheduledEndAt { get; init; }
     public string? EarlyCheckOutReason { get; init; }
+    public string? LateCheckInReason { get; init; }
     public string? Notes { get; init; }
 }
 

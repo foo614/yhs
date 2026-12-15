@@ -1,63 +1,35 @@
 import { test, expect } from "playwright/test";
 import { fixtureTemplate, routes, widths } from "./responsive-check.mjs";
 
-test("Office Admin staff save only their own rest day and HR exchanges Sunday duties", async ({ page, context }, testInfo) => {
+test("fixed weekly rest is visible to staff and editable by HR", async ({ page, context }, testInfo) => {
   test.skip(!routes.includes("hr-salary"));
   test.setTimeout(60_000);
   page.setDefaultTimeout(12_000);
-  const path = "/api/hr/office-admin-duty";
-  const alice = { staffUserId: "office-alice", staffDisplayName: "Synthetic Alice Office Administrator", isActive: true };
-  const ben = { staffUserId: "office-ben", staffDisplayName: "Synthetic Ben Office Administrator", isActive: true };
-  const candidates = [alice, ben];
-  const memberships = candidates.map(member => ({ ...member, activeFrom: "2026-12-01", activeThrough: null }));
-  const duties = [
-    { id: "alice-duty", ...alice, sundayDate: "2027-01-03", restDate: null, eligibleRestDates: ["2027-01-05", "2027-01-06"] },
-    { id: "ben-duty", ...ben, sundayDate: "2027-01-17", restDate: null, eligibleRestDates: ["2027-01-19"] }
-  ];
+  const path = "/api/hr/weekly-schedules";
+  const alice = { staffUserId: "office-alice", staffDisplayName: "Synthetic Alice Office Administrator", workSchedule: "SaturdayOff" };
+  const ben = { staffUserId: "office-ben", staffDisplayName: "Synthetic Ben Office Administrator", workSchedule: "SundayOff" };
+  const broker = { staffUserId: "broker", staffDisplayName: "Synthetic Broker", workSchedule: "BrokerRotation" };
   const writes = [];
-  let role = "Loan";
+  let role = "OfficeAdmin";
   await page.clock.setFixedTime(new Date("2026-12-30T04:00:00Z"));
   await context.addInitScript(() => {
-    for (const identity of ["office-alice:Loan", "office-hr:HrSalary"]) localStorage.setItem(
+    for (const identity of ["office-alice:OfficeAdmin", "office-hr:HrSalary"]) localStorage.setItem(
       `ysheng:module-guide:v2:${encodeURIComponent(identity)}:${encodeURIComponent("/hr-salary")}`, "seen");
   });
   await context.route("**/api/**", route => {
     const request = route.request();
     const url = new URL(request.url());
     const manager = role === "HrSalary";
-    const reply = json => route.fulfill({ json });
     if (request.method() === "GET") {
-      if (url.pathname === "/api/auth/me") return reply({ id: manager ? "office-hr" : alice.staffUserId, isAuthenticated: true, roles: [role], name: "Synthetic Office Admin" });
-      if (url.pathname === path) {
-        const from = url.searchParams.get("from");
-        const to = url.searchParams.get("to");
-        return reply({
-          today: "2026-12-30", roster: candidates, rosterCandidates: manager ? candidates : [], memberships,
-          holidayDates: ["2027-01-10"].filter(date => date >= from && date <= to),
-          nextPersonalDuty: manager ? null : {
-            ...duties.find(duty => duty.staffUserId === alice.staffUserId),
-            canReassign: false, isHoliday: false, assignmentConflicts: false, restDateConflicts: false
-          },
-          duties: duties.filter(duty => duty.sundayDate >= from && duty.sundayDate <= to).map(duty => ({
-            ...duty, canReassign: manager, isHoliday: false, assignmentConflicts: false, restDateConflicts: false,
-            eligibleRestDates: manager || duty.staffUserId === alice.staffUserId ? duty.eligibleRestDates : []
-          }))
-        });
-      }
-      return reply(fixtureTemplate[url.pathname] ?? []);
+      if (url.pathname === "/api/auth/me") return route.fulfill({ json: { id: manager ? "office-hr" : alice.staffUserId, isAuthenticated: true, roles: [role], name: "Synthetic Office Admin" } });
+      if (url.pathname === path) return route.fulfill({ json: manager ? [alice, ben, broker] : [alice] });
+      return route.fulfill({ json: fixtureTemplate[url.pathname] ?? [] });
     }
-    const body = request.postDataJSON();
-    writes.push([url.pathname, body]);
-    if (url.pathname === `${path}/duties/alice-duty/rest-day`) {
-      expect(role).toBe("Loan");
-      duties[0].restDate = body.restDate;
-      return reply(duties[0]);
-    }
-    if (url.pathname === `${path}/duties/alice-duty/exchange`) {
-      expect(role).toBe("HrSalary");
-      Object.assign(duties[0], ben, { restDate: null });
-      Object.assign(duties[1], alice, { restDate: null });
-      return reply(duties);
+    if (request.method() === "PUT" && url.pathname === `${path}/${alice.staffUserId}` && manager) {
+      const body = request.postDataJSON();
+      writes.push([url.pathname, body]);
+      alice.workSchedule = body.workSchedule;
+      return route.fulfill({ status: 200, json: alice });
     }
     return route.fulfill({ status: 422, json: { message: "Unexpected synthetic mutation." } });
   });
@@ -68,43 +40,23 @@ test("Office Admin staff save only their own rest day and HR exchanges Sunday du
     if (width < 768) {
       await page.locator(".hrMobileSectionPicker .fullWidth").click();
       await page.locator(".hrSectionOptions .ant-select-item-option").filter({ hasText: "Staff Calendar" }).click();
-    } else {
-      await page.getByRole("tab", { name: /Staff Calendar/ }).click();
-    }
-    await page.getByText("Office Admin / 办公室行政", { exact: true }).click();
+    } else await page.getByRole("tab", { name: /Staff Calendar/ }).click();
     await page.getByRole("button", { name: "Next month" }).click();
   };
-  const calendarDate = (date, label) => page.getByRole("button", { name: new RegExp(`^[A-Za-z]+, ${date} January 2027,.*${label}`) });
-  const chooseDate = (date, label) => calendarDate(date, label).click();
+  const dateButton = date => page.locator(`[data-leave-date="2027-01-${String(date).padStart(2, "0")}"]`);
   const fits = async () => expect(await page.evaluate(() => ({
     pageFits: document.documentElement.scrollWidth <= innerWidth + 1,
     calendarFits: document.querySelector(".staffLeaveMonthGrid").scrollWidth <= document.querySelector(".staffLeaveMonthGrid").clientWidth + 1
   }))).toEqual({ pageFits: true, calendarFits: true });
   const capture = async width => {
-    if (process.env.RESPONSIVE_VISUAL_EVIDENCE === "1") {
-      await page.locator(".officeAdminCalendar").screenshot({ path: testInfo.outputPath(`office-admin-${width}.png`), animations: "disabled" });
-    }
+    if (process.env.RESPONSIVE_VISUAL_EVIDENCE === "1") await page.locator(".staffShiftCalendar").screenshot({ path: testInfo.outputPath(`weekly-rest-${width}.png`), animations: "disabled" });
   };
 
   await openCalendar(360);
-  await chooseDate(4, "Regular work");
-  await expect(page.getByRole("region", { name: /Office Admin coverage/ }).getByText(alice.staffDisplayName)).toBeVisible();
-  await chooseDate(10, "Public holiday");
-  await expect(page.getByRole("region", { name: /Office Admin coverage/ }).getByText(/Public holiday/)).toBeVisible();
-  await chooseDate(17, ben.staffDisplayName);
-  const coverage = page.getByRole("region", { name: /Office Admin coverage/ });
-  await expect(coverage.getByRole("button", { name: /Choose rest day|Manage roster|Exchange Sundays/ })).toHaveCount(0);
-  const personalDuty = page.getByRole("region", { name: /My next Sunday duty/ });
-  await expect(personalDuty.getByText("Sun, 3 Jan 2027")).toBeVisible();
-  await personalDuty.getByRole("button", { name: /Choose rest day/ }).click();
-  let dialog = page.getByRole("dialog");
-  await dialog.getByRole("radio", { name: "Tue, 5 Jan 2027" }).check();
-  await dialog.getByRole("button", { name: /Save rest day/ }).click();
-  await expect(personalDuty.getByText(/Confirmed rest day.*Tue, 5 Jan 2027/)).toBeVisible();
-  await chooseDate(5, "Compensatory rest.*" + alice.staffDisplayName);
-  const restAgenda = page.getByRole("region", { name: /Office Admin coverage/ });
-  await expect(restAgenda.getByText(alice.staffDisplayName)).toBeVisible();
-  await expect(restAgenda.getByText(ben.staffDisplayName)).toBeVisible();
+  await expect(dateButton(2)).toHaveAccessibleName(/Weekly rest day/);
+  await dateButton(2).click();
+  await expect(page.getByRole("region", { name: /Weekly rest/ })).toContainText(alice.staffDisplayName);
+  await expect(page.getByRole("button", { name: /Change weekly rest/ })).toHaveCount(0);
   await fits();
   await capture(360);
   await page.setViewportSize({ width: 820, height: 960 });
@@ -113,19 +65,23 @@ test("Office Admin staff save only their own rest day and HR exchanges Sunday du
 
   role = "HrSalary";
   await openCalendar(1440);
-  await chooseDate(3, alice.staffDisplayName);
-  await page.getByRole("button", { name: /Exchange Sundays/ }).click();
-  dialog = page.getByRole("dialog");
-  await dialog.getByRole("combobox", { name: /Exchange with/ }).click();
-  await page.locator(".ant-select-item-option:visible").filter({ hasText: ben.staffDisplayName }).click();
-  await dialog.getByRole("button", { name: /Confirm exchange/ }).click();
-  await expect(calendarDate(3, ben.staffDisplayName)).toBeVisible();
+  await dateButton(2).click();
+  await expect(page.getByRole("region", { name: /Weekly rest/ })).toContainText(alice.staffDisplayName);
+  await page.getByRole("button", { name: /Change weekly rest/ }).click();
+  const dialog = page.getByRole("dialog", { name: /Change weekly rest/ });
+  await dialog.getByRole("combobox", { name: /Staff/ }).click();
+  await expect(page.locator(".ant-select-item-option:visible").filter({ hasText: broker.staffDisplayName })).toHaveCount(0);
+  await page.locator(".ant-select-item-option:visible").filter({ hasText: alice.staffDisplayName }).click();
+  await dialog.getByRole("combobox", { name: /Weekly rest/ }).click();
+  await page.locator(".ant-select-item-option:visible").filter({ hasText: "Sunday / 星期日" }).click();
+  await dialog.getByRole("button", { name: /Save/ }).click();
+  await expect(dialog).toBeHidden();
+  await dateButton(3).click();
+  await expect(page.getByRole("region", { name: /Weekly rest/ })).toContainText(alice.staffDisplayName);
+  await expect(page.getByRole("region", { name: /Weekly rest/ })).toContainText(ben.staffDisplayName);
   await fits();
   await capture(1440);
-  expect(writes).toEqual([
-    [`${path}/duties/alice-duty/rest-day`, { restDate: "2027-01-05" }],
-    [`${path}/duties/alice-duty/exchange`, { otherDutyId: "ben-duty", expectedStaffUserId: alice.staffUserId, expectedOtherStaffUserId: ben.staffUserId }]
-  ]);
+  expect(writes).toEqual([[`${path}/${alice.staffUserId}`, { workSchedule: "SundayOff" }]]);
 });
 
 test("retries a failed medical certificate upload on the saved leave request after a refresh failure", async ({ page, context }) => {

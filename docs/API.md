@@ -651,7 +651,7 @@ FOO-177 payroll access: HR/Admin and Finance may read payroll slips/PDFs for rev
 
 FOO-203 preview returns `{ staffUserId, staffName, existingPayslip, draft, action, blockingReason, previewToken }[]`. `action` is `Prepare` for a staff member without a payslip in the period or `Recalculate` for an editable existing one. Blocked candidates have null draft/action/token and do not prevent other eligible staff from being selected. Generation requires `{ selections: [{ staffUserId, action, previewToken }] }`; missing/empty selections, duplicate staff, unknown staff, mismatched actions and stale previews are rejected. The server validates the entire selection against current inputs before any save; a conflict requires a fresh preview and confirmation, not automatic resubmission. Unselected payslips remain unchanged. Recalculation replaces the selected editable record and clears its statutory amounts/reference for rechecking; it is not a new revision of a published slip. Existing approval and legacy locks remain enforced.
 
-Early checkout accepts `{ confirmEarly: true, reason: "..." }` on check-out, including QR redemption. The server enforces the reason against the schedule captured at check-in. No schedule means no early warning; check-out finds open sessions across midnight. Approved time corrections derive early-checkout notes from corrected times. Pending corrections do not affect hourly pay. Payroll submission is allowed only after the period ends and rejects unresolved corrections, pending leave, incomplete hourly attendance and stale calculation inputs. Attendance edits and leave decisions cannot change a period under review or locked. New pay periods cannot overlap.
+Check-in uses 09:30 Malaysia time, with the 15-minute grace period ending at 09:45. From 09:46, manual and QR check-in require `{ reason: "..." }`. For check-out before 17:45 Malaysia time, manual and QR check-out require `{ confirmEarly: true, reason: "..." }`. Check-out finds open sessions across midnight. Reasons are retained in the attendance record. Approved time corrections derive early-checkout notes from corrected times. Pending corrections do not affect hourly pay. Payroll submission is allowed only after the period ends and rejects unresolved corrections, pending leave, incomplete hourly attendance and stale calculation inputs. Attendance edits and leave decisions cannot change a period under review or locked. New pay periods cannot overlap.
 
 Statutory amounts are entered per payslip from the official applicable employee/month assessment and independently reviewed. Employee EPF/SOCSO/EIS/PCB reduce net pay; employer EPF/SOCSO/EIS are displayed separately and never reduce net pay. Explicit zero requires supporting context in the calculation reference. Automatic statutory assessment, remittance/file submission, published-payroll amendments and employee tax profiles are not implemented. An approved unpaid-leave request crossing periods blocks preparation rather than deducting its full day total twice; per-period day allocation remains a follow-up.
 
@@ -662,7 +662,7 @@ Payslip formula:
 ```text
 dailySalary = monthlyBaseSalary / workingDays
 unpaidLeaveDeduction = dailySalary * approvedUnpaidLeaveDays
-grossPay = monthlyBaseSalary + overtimePay + allowances
+grossPay = monthlyBaseSalary + allowances + workerExtraDayPay
 netPay = grossPay - unpaidLeaveDeduction - manualDeductions
 
 hourlyWorkedHours = completed Present, Late, and HalfDay check-out minus check-in within the pay period
@@ -797,22 +797,13 @@ Send images/documents with caption `VOC <draft-id>` or `IC <draft-id>`. Then sen
 
 The additive assistant schema includes `WhatsAppVehicleIntakeDrafts`; enable it through the existing assistant schema setup gate. Actual provider delivery and PostgreSQL rollout must be verified separately from synthetic local tests.
 
-## Office Admin duty in Staff Calendar
+## Weekly schedules in Staff Calendar
 
-Assign `OfficeAdmin` (Office Admin / 文员) in Settings → Staff Users for attendance, leave, viewing the staff schedule and selecting compensatory rest for an assigned Sunday. Select additional department roles on the same account for Loan, Delivery or Finance access. Boss Admin is a separate role. Existing staff keep their assigned roles.
+Staff Users accepts a separate `workSchedule` on create and update. `SaturdayOff` and `SundayOff` set recurring rest days. Only Sales (Broker) staff can use `BrokerRotation`. Unconfigured Brokers rotate and other staff default to Sunday off. Work schedules grant no permissions.
 
-Staff Calendar roster membership controls participation in the Sunday rotation. HR Payroll and Boss Admin maintain the list. Membership changes take effect on the Malaysia business date and preserve earlier membership dates. A roster member normally works Monday–Saturday. A generated Sunday has one assigned member. Johor public holidays are skipped. The assignee can select one available Tuesday–Saturday in the week following that Sunday for compensatory rest. HR can also record the selection. These calendar entries do not create attendance punches or salary entries.
+GET `/api/hr/weekly-schedules` returns active schedules to HR managers and only the caller's own schedule to staff. PUT `/api/hr/weekly-schedules/{id}` accepts a fixed `workSchedule` from HR managers for staff outside rotation. The former Sunday duty endpoint retains read access for history and rejects mutations. Fixed leave calculations exclude the weekly rest day and Johor public holidays.
 
-| Method | Route under `/api/hr/office-admin-duty` | Purpose |
-| --- | --- | --- |
-| GET | `?from=YYYY-MM-DD&to=YYYY-MM-DD` | Returns the requested calendar and `nextPersonalDuty`, the signed-in employee's next assigned non-holiday Sunday from today in Malaysia, including its eligible and saved rest dates. It can fall outside the requested range and is null when no duty is scheduled. HR also receives roster candidates. |
-| PUT | `/roster/{staffUserId}` | HR sets `included` for one staff member. |
-| POST | `/generate` | HR generates the rotation for `startDate` through `endDate`. The result identifies skipped holidays and dates with no available member. Repeating the request preserves assignments. |
-| PUT | `/duties/{id}/assignee` | HR assigns another available roster member by `staffUserId`. |
-| PUT | `/duties/{id}/exchange` | HR exchanges two scheduled Sundays in one operation using `otherDutyId`, `expectedStaffUserId` and `expectedOtherStaffUserId`. |
-| PUT | `/duties/{id}/rest-day` | The assignee or HR selects `restDate`. Reassigning a Sunday clears the previous assignee's rest choice. |
-
-The Dashboard Operations calendar shows the assignee on a duty Sunday and the staff member on a selected rest day. A public holiday that supersedes the Sunday suppresses both entries.
+All shifts run 09:30–18:00 Malaysia time. Periods ending on or after 15 December 2026 ignore legacy overtime profile fields. Earlier periods retain their original calculation. For a period spanning the change, retain OT already recorded on a slip when recalculating. Rest-day changes apply from their Malaysia business date. Existing submitted leave keeps its recorded days. Late arrival and early departure carry no penalty. Hourly workers continue to be paid for actual recorded hours.
 
 ## Johor public holidays
 

@@ -7,6 +7,22 @@ namespace YSHeng.Api.Features;
 
 public static class HrBrokerSwaps
 {
+    public static IQueryable<AppUser> Rotation(AppDbContext db) =>
+        Members(db).Where(user => user.LockoutEnd == null || user.LockoutEnd <= DateTimeOffset.UtcNow);
+
+    public static IQueryable<AppUser> Members(AppDbContext db) =>
+        from user in db.Users
+        join membership in db.UserRoles on user.Id equals membership.UserId
+        join role in db.Roles on membership.RoleId equals role.Id
+        where role.Name == "Sales" && (user.WorkSchedule == null || user.WorkSchedule == "BrokerRotation")
+        select user;
+
+    private static DateTime DisplayStart(DateTime original)
+    {
+        var day = HrWorkflowRules.LocalDate(original);
+        return day >= WeeklyHours.EffectiveFrom ? WeeklyHours.Start(day) : original;
+    }
+
     public sealed record Choice(Guid ShiftId, string StaffName, DateTime StartAt);
     public sealed record Request(Guid OwnShiftId, Guid PeerShiftId);
     public sealed record Item(Guid Id, string PeerName, DateTime OwnStartAt, DateTime PeerStartAt, bool Incoming, HrBrokerSwapStatus Status);
@@ -19,8 +35,8 @@ public static class HrBrokerSwaps
             .Where(item => item.RequesterId == actor || item.PeerId == actor)
             .OrderByDescending(item => item.CreatedAt).Take(100).ToListAsync();
         return Results.Ok(rows.Select(item => item.RequesterId == actor
-            ? new Item(item.Id, item.PeerName, item.RequesterStartAt, item.PeerStartAt, false, item.Status)
-            : new Item(item.Id, item.RequesterName, item.PeerStartAt, item.RequesterStartAt, true, item.Status)));
+            ? new Item(item.Id, item.PeerName, DisplayStart(item.RequesterStartAt), DisplayStart(item.PeerStartAt), false, item.Status)
+            : new Item(item.Id, item.RequesterName, DisplayStart(item.PeerStartAt), DisplayStart(item.RequesterStartAt), true, item.Status)));
     }
 
     public static async Task<IResult> OptionsAsync(Guid shiftId, AppDbContext db, UserManager<AppUser> users, HttpContext context)
@@ -29,19 +45,19 @@ public static class HrBrokerSwaps
         var actor = StaffIdentity.CurrentUserId(context);
         var now = DateTime.UtcNow;
         var first = await db.HrWorkSchedules.AsNoTracking()
-            .SingleOrDefaultAsync(item => item.Id == shiftId && item.StaffUserId == actor && item.StartAt > now);
-        if (first is null) return Results.Ok(Array.Empty<Choice>());
+            .SingleOrDefaultAsync(item => item.Id == shiftId && item.StaffUserId == actor && item.AttendanceDate >= HrWorkflowRules.LocalDate(now));
+        if (first is null || DisplayStart(first.StartAt) <= now) return Results.Ok(Array.Empty<Choice>());
         var names = (await users.GetUsersInRoleAsync("Sales")).Where(item => Active(item) && item.Id != actor)
             .ToDictionary(item => item.Id, item => item.DisplayName);
         var ids = names.Keys.ToArray();
         var peers = await db.HrWorkSchedules.AsNoTracking()
-            .Where(item => ids.Contains(item.StaffUserId) && item.StartAt > now && item.AttendanceDate != first.AttendanceDate)
+            .Where(item => ids.Contains(item.StaffUserId) && item.AttendanceDate >= HrWorkflowRules.LocalDate(now) && item.AttendanceDate != first.AttendanceDate)
             .OrderBy(item => item.StartAt).ToListAsync();
         var choices = new List<Choice>();
         foreach (var peer in peers)
         {
             if (await ConflictAsync(db, first, peer, now) is null && !await HasPendingAsync(db, first.Id, peer.Id))
-                choices.Add(new Choice(peer.Id, names[peer.StaffUserId], peer.StartAt));
+                choices.Add(new Choice(peer.Id, names[peer.StaffUserId], DisplayStart(peer.StartAt)));
         }
         return Results.Ok(choices);
     }
@@ -110,8 +126,10 @@ public static class HrBrokerSwaps
 
     public static async Task<string?> ConflictAsync(AppDbContext db, HrWorkSchedule first, HrWorkSchedule second, DateTime now)
     {
-        if (first.StaffUserId == second.StaffUserId || first.AttendanceDate == second.AttendanceDate || first.StartAt <= now || second.StartAt <= now)
+        if (first.StaffUserId == second.StaffUserId || first.AttendanceDate == second.AttendanceDate || DisplayStart(first.StartAt) <= now || DisplayStart(second.StartAt) <= now)
             return "Choose two different staff members with future shifts on different dates.";
+        if (await Rotation(db).CountAsync(user => user.Id == first.StaffUserId || user.Id == second.StaffUserId) != 2)
+            return "Only active staff on Broker rotation can swap shifts.";
         var firstId = first.StaffUserId;
         var secondId = second.StaffUserId;
         var firstDate = first.AttendanceDate;

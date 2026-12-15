@@ -49,6 +49,12 @@ internal static class HrOfficeAdminDutyEndpoints
     {
         // The HR group locks roster writes alongside HR schedules, leave decisions and holiday changes.
         var roster = hr.MapGroup("/office-admin-duty");
+        roster.AddEndpointFilter(async (context, next) =>
+        {
+            if (!HttpMethods.IsGet(context.HttpContext.Request.Method))
+                return Results.Conflict(new ApiError("Sunday rotation has been retired. Set a fixed rest day in Staff Calendar."));
+            return await next(context);
+        });
         roster.MapGet("", ReadAsync);
         roster.MapPut("/roster/{staffUserId}", UpdateMembershipAsync).RequireAuthorization("HrSalary");
         roster.MapPost("/generate", GenerateAsync).RequireAuthorization("HrSalary");
@@ -74,7 +80,7 @@ internal static class HrOfficeAdminDutyEndpoints
         foreach (var duty in duties)
         {
             var status = ToDuty(duty, inputs, today, false, "");
-            if (status.IsHoliday) continue;
+            if (status.IsHoliday || duty.SundayDate >= WeeklyHours.EffectiveFrom) continue;
             if (duty.SundayDate >= from)
                 days.Add(new SharedDay(duty.Id, duty.StaffUserId, duty.SundayDate, false, status.AssignmentConflicts));
             if (duty.RestDate is { } rest && rest >= from && rest <= to && !inputs.Holidays.Contains(rest))
