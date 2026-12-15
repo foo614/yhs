@@ -1500,6 +1500,7 @@ export type CashHandoverPaymentLookup = {
 export type HrAttendanceRecord = {
   scheduledEndAt?: string;
   earlyCheckOutReason?: string;
+  lateCheckInReason?: string;
   id: string;
   staffUserId: string;
   attendanceDate: string;
@@ -1941,7 +1942,13 @@ export type CurrentUser = {
 export type StaffRole = "BossAdmin" | "Sales" | "Loan" | "Delivery" | "Finance" | "Repair" | "HrSalary" | "OfficeAdmin";
 export const staffRoleValues: StaffRole[] = ["BossAdmin", "Sales", "Loan", "Delivery", "Finance", "Repair", "HrSalary", "OfficeAdmin"];
 
+export const getWorkSchedules = () =>
+  request<{ staffUserId: string; staffDisplayName: string; earnedRestDates?: string[]; workSchedule: string }[]>("/api/hr/weekly-schedules");
+export const updateWeeklySchedule = (staffUserId: string, workSchedule: string) =>
+  request<void>(`/api/hr/weekly-schedules/${encodeURIComponent(staffUserId)}`, { method: "PUT", body: JSON.stringify({ workSchedule }) });
+
 export type StaffUser = {
+  workSchedule?: string;
   id: string;
   email: string;
   displayName: string;
@@ -2116,6 +2123,7 @@ export type AiUsageLimitSnapshot = {
 export type UpdateAiServiceLimitRequest = Pick<AiServiceLimit, "isEnabled" | "monthlyRequestLimit" | "perStaffDailyRequestLimit">;
 
 export type CreateStaffUserRequest = {
+  workSchedule?: string;
   email: string;
   displayName: string;
   password: string;
@@ -2127,6 +2135,7 @@ export type UpdateStaffUserRolesRequest = {
 };
 
 export type UpdateStaffUserRequest = {
+  workSchedule?: string;
   displayName: string;
 };
 
@@ -2703,8 +2712,8 @@ export async function updateHrAttendanceNetwork(network: HrAttendanceNetwork): P
   });
 }
 
-export async function checkInHrAttendance(): Promise<HrAttendanceRecord> {
-  return request("/api/hr/attendance/check-in", { method: "POST" });
+export async function checkInHrAttendance(input: { reason?: string } = {}): Promise<HrAttendanceRecord> {
+  return request("/api/hr/attendance/check-in", { method: "POST", body: JSON.stringify(input) });
 }
 
 export async function checkOutHrAttendance(input: HrCheckOutInput = {}): Promise<HrAttendanceRecord> {
@@ -4598,6 +4607,7 @@ export type HrAttendanceCorrection = HrCorrectionRequest & { id: string; origina
 export type HrAttendanceNotificationItem = { id: string; type: HrAttendanceReminderType | "BrokerShiftSwap"; attendanceCorrectionId?: string; message: string; createdAt: string; readAt?: string };
 export type HrStatutoryInput = { version: number; employeeEpf: number; employerEpf: number; employeeSocso: number; employerSocso: number; employeeEis: number; employerEis: number; pcb: number; reference: string };
 export type HrPayrollAction = "Submit" | "FinanceApprove" | "BossApprove" | "Return";
+export const getHrCheckInPreview = () => request<{ isLate: boolean }>("/api/hr/attendance/check-in-preview");
 export const getHrCheckOutPreview = () => request<HrCheckOutPreview>("/api/hr/attendance/check-out-preview");
 export const getHrWorkSchedules = () => request<HrWorkSchedule[]>("/api/hr/work-schedules");
 export const getHrOfficeAdminCalendar = (from: string, to: string) =>

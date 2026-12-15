@@ -29,7 +29,7 @@ public static class HrWorkflowStore
             if (dayReview is null || dayReview.SourceHash != await DayReviewSourceHashAsync(db, period, slip.StaffUserId, leaves, attendance) || dayReview.SourceHash != slip.DayReviewSourceHash || dayReview.CreditedDays != slip.ReviewedCreditedDays || dayReview.Notes != slip.DayReviewNotes)
                 return "Attendance or the reviewed credited days changed. Review days and regenerate payroll.";
         }
-        var current = HrRules.GeneratePayslip(profile, period, leaves, attendance, dayReview: dayReview);
+        var current = HrRules.GeneratePayslip(profile, period, leaves, attendance, dayReview: dayReview, existingOvertime: slip.OvertimePay);
         if (await HrLoanCommissionClaims.HasInvalidApprovedClaim(db, slip))
             return "A loan or sale changed after commission approval. Ask Boss Admin to review the affected claim.";
         var claimStatuses = await db.HrLoanCommissionClaims.AsNoTracking()
@@ -109,7 +109,7 @@ public static class HrWorkflowStore
                 continue;
             }
             var action = old is null ? "Prepare" : "Recalculate";
-            var draft = HrRules.GeneratePayslip(profile, period, staffLeaves, staffAttendance, old?.Id, dayReview) with
+            var draft = HrRules.GeneratePayslip(profile, period, staffLeaves, staffAttendance, old?.Id, dayReview, old?.OvertimePay ?? 0m) with
             {
                 StaffName = staffName, Status = HrPayslipStatus.Draft, Version = (old?.Version ?? 0) + 1
             };

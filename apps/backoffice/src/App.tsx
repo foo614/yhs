@@ -367,6 +367,12 @@ function browserModuleGuideStorage(): Storage | null {
 }
 
 const staffRoles: StaffRole[] = assignableStaffRoles;
+const weeklyOptions = [
+  { value: "SundayOff", label: "Fixed – Sunday off" },
+  { value: "SaturdayOff", label: "Fixed – Saturday off" },
+  { value: "BrokerRotation", label: "Broker rotation" }
+];
+const scheduleFor = (staff: StaffUser) => staff.workSchedule ?? (staff.roles.includes("Sales") ? "BrokerRotation" : "SundayOff");
 const staffRoleOptions = staffRoles.map(role => ({
   value: role,
   label: role === "OfficeAdmin" ? "Office Admin" : roleLabel(role)
@@ -1744,7 +1750,7 @@ export default function App() {
                 setAttendanceQrToken(undefined);
                 window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
               }}
-              onCheckIn={() => runUpdate(() => checkInHrAttendance(), (record) => setHrAttendance((items) => replaceByIdOrPrepend(items, record)), "Attendance checked in")}
+              onCheckIn={(input) => runUpdate(() => checkInHrAttendance(input), (record) => setHrAttendance((items) => replaceByIdOrPrepend(items, record)), "Attendance checked in")}
               onWorkflowChanged={() => loadBackOfficeData(currentRoles)}
               onCheckOut={(input) => runUpdate(() => checkOutHrAttendance(input), (record) => setHrAttendance((items) => replaceByIdOrPrepend(items, record)), "Attendance checked out")}
   onCreateQrChallenge={() => runCreate(createHrAttendanceQrChallenge, setHrAttendanceQrChallenge, "Office QR created")}
@@ -5670,6 +5676,7 @@ function AdminPage({
   const [editStaffUserId, setEditStaffUserId] = useState(staffUsers[0]?.id ?? "");
   const [staffEditorOpen, setStaffEditorOpen] = useState(false);
   const [passwordResetOpen, setPasswordResetOpen] = useState(false);
+  const [createStaffForm] = Form.useForm();
   const [staffCreateOpen, setStaffCreateOpen] = useState(false);
   const [staffKeywordFilter, setStaffKeywordFilter] = useState("");
   const [staffStatusFilter, setStaffStatusFilter] = useState<StaffStatusFilter>("All");
@@ -5798,6 +5805,7 @@ function AdminPage({
     { title: "Email", dataIndex: "email", width: 260 },
     { title: "Status", dataIndex: "isActive", width: 110, render: (isActive: boolean) => <Tag color={isActive ? "green" : "red"}>{isActive ? "Active" : "Disabled"}</Tag> },
     { title: "WhatsApp", width: 240, render: (_, row) => staffWhatsAppStatus(row.id) },
+    { title: "Work Schedule / 工作安排", key: "workSchedule", width: 155, render: (_, row) => weeklyOptions.find(option => option.value === scheduleFor(row))?.label },
     { title: "Roles / 角色", dataIndex: "roles", width: 170, render: (roles: StaffRole[]) => <Space wrap>{roles.map((role) => <Tag key={role}>{roleLabel(role)}</Tag>)}</Space> },
     {
       title: "Action / 操作",
@@ -5980,10 +5988,10 @@ function AdminPage({
                 >
                   <Form
                     name="staffEdit"
-                    key={selectedEditStaffUser?.id ?? "staff-edit-drawer"}
+                    key={selectedEditStaffUser ? selectedEditStaffUser.id + selectedEditStaffUser.roles.join() : "staff-edit-drawer"}
                     layout="vertical"
                     className="drawerForm"
-                    initialValues={selectedEditStaffUser ? { id: selectedEditStaffUser.id, displayName: selectedEditStaffUser.displayName, brokerGrade: selectedEditStaffUser.brokerGrade ?? undefined } : {}}
+                    initialValues={selectedEditStaffUser ? { id: selectedEditStaffUser.id, workSchedule: scheduleFor(selectedEditStaffUser), displayName: selectedEditStaffUser.displayName, brokerGrade: selectedEditStaffUser.brokerGrade ?? undefined } : {}}
                     onFinish={async (values) => {
                       if (!selectedEditStaffUser) {
                         message.warning("Select a staff user before updating.");
@@ -5991,6 +5999,7 @@ function AdminPage({
                       }
 
                       const staffUser: UpdateStaffUserRequest = {
+                        workSchedule: values.workSchedule,
                         displayName: values.displayName
                       };
                       const blockReason = staffUpdateBlockReason(staffUser);
@@ -6001,7 +6010,7 @@ function AdminPage({
 
                       const grade = (values.brokerGrade as BrokerGrade | undefined) ?? null;
                       try {
-                        if (normalizeBusinessTextValue("displayName", staffUser.displayName) !== normalizeBusinessTextValue("displayName", selectedEditStaffUser.displayName))
+                        if (staffUser.workSchedule !== scheduleFor(selectedEditStaffUser) || normalizeBusinessTextValue("displayName", staffUser.displayName) !== normalizeBusinessTextValue("displayName", selectedEditStaffUser.displayName))
                           await onUpdateStaffUser(selectedEditStaffUser.id, staffUser);
                         if (selectedEditStaffUser.roles.includes("Sales") && grade !== (selectedEditStaffUser.brokerGrade ?? null))
                           await onUpdateStaffBrokerGrade(selectedEditStaffUser.id, grade);
@@ -6032,6 +6041,9 @@ function AdminPage({
                         onChange={(roles) => selectedEditStaffUser && confirmStaffRoleChange(selectedEditStaffUser, roles)}
                         placeholder="Select at least one department role"
                       />
+                    </Form.Item>
+                    <Form.Item name="workSchedule" label="Work Schedule / 工作安排">
+                      <Select options={selectedEditStaffUser?.roles.includes("Sales") ? weeklyOptions : weeklyOptions.slice(0, 2)} />
                     </Form.Item>
                     {selectedEditStaffUser?.roles.includes("Sales") && <Form.Item
                       name="brokerGrade"
@@ -6119,15 +6131,19 @@ function AdminPage({
                   className="recordCreateModal"
                 >
                   <Form
-                  name="staffCreate"
+                  name="staffCreate" form={createStaffForm} clearOnDestroy
                   layout="vertical"
                   className="modalForm formGrid"
-                  initialValues={{ role: "Sales" }}
+                  initialValues={{ role: "Sales", workSchedule: "BrokerRotation" }}
+                  onValuesChange={(changed) => {
+                    if (changed.role) createStaffForm.setFieldValue("workSchedule", changed.role === "Sales" ? "BrokerRotation" : "SundayOff");
+                  }}
                   onFinish={(values) => {
                     const staffUser: CreateStaffUserRequest = {
                       email: values.email,
                       displayName: values.displayName,
                       password: values.password,
+                      workSchedule: values.workSchedule,
                       role: values.role
                     };
                     const blockReason = staffCreateBlockReason(staffUser, staffUsers);
@@ -6144,6 +6160,11 @@ function AdminPage({
                   <Form.Item name="email" label="Email" rules={[{ required: true, type: "email" }]}><Input /></Form.Item>
                   <Form.Item name="password" label="Initial Password" rules={[{ required: true, min: 8 }]}><Input.Password /></Form.Item>
                   <Form.Item name="role" label="Department Role"><Select options={staffRoleOptions} /></Form.Item>
+                  <Form.Item noStyle shouldUpdate={(prev, next) => prev.role !== next.role}>
+                    {({ getFieldValue }) => <Form.Item name="workSchedule" label="Work Schedule / 工作安排">
+                      <Select options={getFieldValue("role") === "Sales" ? weeklyOptions : weeklyOptions.slice(0, 2)} />
+                    </Form.Item>}
+                  </Form.Item>
                   <Form.Item className="formActions"><Button type="primary" htmlType="submit">Create Staff</Button></Form.Item>
                   </Form>
                 </Modal>
@@ -6287,7 +6308,7 @@ function SystemFlowReference() {
     {
       role: "OfficeAdmin" as StaffRole,
       owns: "Check attendance, request leave and view the Office Admin roster. / 打卡、申请请假并查看文员班表。",
-      handoff: "Choose an eligible rest day after Sunday duty. / 周日值班后选择合资格补休日。"
+      handoff: "Check your fixed weekly rest day in Staff Calendar. / 在员工日历查看固定休息日。"
     },
     {
       role: "HrSalary" as StaffRole,

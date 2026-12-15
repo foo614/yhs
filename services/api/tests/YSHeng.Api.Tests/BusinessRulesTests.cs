@@ -900,15 +900,20 @@ public sealed class BusinessRulesTests
     }
 
     [Fact]
-    public void Hr_clock_out_requires_confirmation_only_before_configured_end()
+    public void Hr_attendance_requires_reasons_outside_fifteen_minute_grace()
     {
-        var now = new DateTime(2026, 9, 20, 9, 0, 0, DateTimeKind.Utc);
-        var record = new HrAttendanceRecord { ScheduledEndAt = now.AddHours(1) };
-        Assert.NotNull(HrWorkflowRules.ValidateEarlyCheckOut(record, now, null));
-        Assert.NotNull(HrWorkflowRules.ValidateEarlyCheckOut(record, now, new(true, " ")));
-        Assert.Null(HrWorkflowRules.ValidateEarlyCheckOut(record, now, new(true, "Appointment")));
-        Assert.Null(HrWorkflowRules.ValidateEarlyCheckOut(record, now.AddHours(1), null));
-        Assert.Null(HrWorkflowRules.ValidateEarlyCheckOut(record with { ScheduledEndAt = null }, now, null));
+        var date = new DateOnly(2026, 9, 20);
+        var record = new HrAttendanceRecord { AttendanceDate = date };
+        var lateBoundary = new DateTime(2026, 9, 20, 1, 46, 0, DateTimeKind.Utc);
+        var earlyBoundary = new DateTime(2026, 9, 20, 9, 45, 0, DateTimeKind.Utc);
+        Assert.Null(HrWorkflowRules.ValidateLateCheckIn(lateBoundary.AddSeconds(-1), null));
+        Assert.NotNull(HrWorkflowRules.ValidateLateCheckIn(lateBoundary, null));
+        Assert.NotNull(HrWorkflowRules.ValidateLateCheckIn(lateBoundary, " "));
+        Assert.Null(HrWorkflowRules.ValidateLateCheckIn(lateBoundary, "Traffic"));
+        Assert.NotNull(HrWorkflowRules.ValidateEarlyCheckOut(record, earlyBoundary.AddSeconds(-1), null));
+        Assert.NotNull(HrWorkflowRules.ValidateEarlyCheckOut(record, earlyBoundary.AddSeconds(-1), new(true, " ")));
+        Assert.Null(HrWorkflowRules.ValidateEarlyCheckOut(record, earlyBoundary.AddSeconds(-1), new(true, "Appointment")));
+        Assert.Null(HrWorkflowRules.ValidateEarlyCheckOut(record, earlyBoundary, null));
     }
 
     [Fact]
@@ -2162,6 +2167,11 @@ public sealed class BusinessRulesTests
         Assert.Equal(100m, payslip.UnpaidLeaveDeduction);
         Assert.Equal(2330m, payslip.GrossPay);
         Assert.Equal(2210m, payslip.NetPay);
+
+        var current = HrRules.GeneratePayslip(profile, period with { StartDate = new(2027, 1, 1), EndDate = new(2027, 1, 31) }, []);
+        Assert.Equal(0m, current.OvertimePay);
+        Assert.Equal(2300m, current.GrossPay);
+        Assert.Equal(2280m, current.NetPay);
     }
 
     [Fact]

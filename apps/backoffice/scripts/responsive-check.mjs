@@ -220,9 +220,12 @@ export async function runResponsiveWidth({ page, context, width, output, visualE
   const malaysiaToday = await page.evaluate(() => new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kuala_Lumpur", year: "numeric", month: "2-digit", day: "2-digit"
   }).format(new Date()));
+  fixtures["/api/hr/weekly-schedules"] = ["responsive-test", "other-shift-staff"].map(staffUserId => ({
+    staffUserId, staffDisplayName: staffUserId === "responsive-test" ? "Layout Test With A Longer Staff Name" : "Other Broker", workSchedule: "BrokerRotation"
+  }));
   fixtures["/api/hr/work-schedules"] = ["responsive-test", "other-shift-staff"].map(staffUserId => ({
     id: `shift-${staffUserId}`, staffUserId, attendanceDate: malaysiaToday,
-    startAt: `${malaysiaToday}T01:00:00Z`, endAt: `${malaysiaToday}T10:00:00Z`
+    startAt: `${malaysiaToday}T01:30:00Z`, endAt: `${malaysiaToday}T10:00:00Z`
   }));
   fixtures["/api/hr/work-schedules/swaps"] = [{
     id: "pending-swap", peerName: "Synthetic peer", ownStartAt: `${malaysiaToday}T01:00:00Z`,
@@ -1291,7 +1294,7 @@ try {
           if (width === 390) {
             await activateSection("Corrections / 打卡更正");
             await expect(page.getByRole("button", { name: /Request correction/ })).toBeVisible();
-            await expect(page.getByRole("button", { name: /Notifications/ })).toHaveCount(0);
+            await expect(page.getByRole("button", { name: /Notifications/ })).toHaveCount(1);
             await activateSection("Attendance / 打卡记录");
             const inboxButton = page.getByRole("button", { name: /^Notifications \/ 通知/ });
             await expect(inboxButton).toContainText("1 unread");
@@ -1311,6 +1314,7 @@ try {
           }
 
           await activateSection("Staff Calendar / 员工日历");
+          await page.getByText("Broker shifts / 经纪人班次", { exact: true }).click();
           const calendar = page.locator(".staffLeaveCalendar");
           const leaveCell = calendar.locator(`[data-leave-date="${malaysiaToday}"]`);
           await expect(leaveCell).toHaveAccessibleName(/3 on approved leave/);
@@ -1320,7 +1324,7 @@ try {
           await expect(agenda).toContainText("Synthetic Staff Gamma");
           const shiftAgenda = calendar.getByRole("region", { name: "Selected day shifts / 当日班次" });
           await expect(shiftAgenda.getByRole("listitem")).toHaveCount(2);
-          await expect(shiftAgenda).toContainText("09:00–18:00");
+          await expect(shiftAgenda).toContainText("09:30–18:00");
           await expect(calendar.getByRole("button", { name: /2 scheduled shifts/ })).toBeVisible();
           if (visualEvidence) await calendar.screenshot({ path: `${output}/approved-leave-${width}.png` });
           await inspect("hr-calendar-selected-day", width);
@@ -1342,7 +1346,7 @@ try {
             await expect(calendar.locator(`[data-leave-date="${selectedDate}"]`)).toHaveAttribute("aria-pressed", "true");
             await shiftAgenda.getByRole("button", { name: /Add shift/ }).click();
             const shiftDialog = page.getByRole("dialog", { name: /Add shift/ });
-            await shiftDialog.getByRole("combobox", { name: "Staff / 员工" }).click();
+            await shiftDialog.getByRole("combobox", { name: "Broker / 经纪人" }).click();
             await page.locator(".ant-select-item-option:visible").filter({ hasText: "Layout Test With A Longer Staff Name" }).click();
             await page.route("**/api/hr/work-schedules", async route => {
               if (route.request().method() !== "PUT") return route.fallback();
@@ -1355,11 +1359,11 @@ try {
             await shiftDialog.getByRole("button", { name: /Save schedule/ }).click();
             expect((await shiftSave).postDataJSON()).toMatchObject({
               staffUserId: "responsive-test", attendanceDate: selectedDate,
-              startAt: `${selectedDate}T01:00:00.000Z`, endAt: `${selectedDate}T10:00:00.000Z`
+              startAt: `${selectedDate}T01:30:00.000Z`, endAt: `${selectedDate}T10:00:00.000Z`
             });
             await expect(shiftDialog).toBeHidden();
-            await expect(shiftAgenda).toContainText("09:00–18:00");
-            await expect(page.locator(".staffShiftWeekPeople").getByRole("button", { name: /09:00–18:00/ })).toHaveAttribute("aria-pressed", "true");
+            await expect(shiftAgenda).toContainText("09:30–18:00");
+            await expect(page.locator(".staffShiftWeekPeople").getByRole("button", { name: /09:30–18:00/ })).toHaveAttribute("aria-pressed", "true");
             await page.getByRole("button", { name: /Auto-generate Broker roster/ }).click();
             const rosterDialog = page.getByRole("dialog", { name: /Auto-generate Broker roster/ });
             await expect(rosterDialog.getByLabel(/Roster from/)).toHaveValue(selectedDate);

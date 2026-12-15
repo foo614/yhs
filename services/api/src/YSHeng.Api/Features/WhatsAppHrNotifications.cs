@@ -34,6 +34,7 @@ public static class WhatsAppHrNotifications
     {
         var schedules = await db.HrWorkSchedules.AsNoTracking()
             .Where(item => item.AttendanceDate == today).ToListAsync(ct);
+        await WeeklyHours.ApplyTodayAsync(db, schedules, today, token: ct);
         var attendance = await db.HrAttendanceRecords.AsNoTracking()
             .Where(item => item.AttendanceDate == today && item.CheckInAt != null).ToListAsync(ct);
         var leaves = await db.HrLeaveRequests.AsNoTracking()

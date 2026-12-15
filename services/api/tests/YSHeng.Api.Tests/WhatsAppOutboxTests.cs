@@ -320,7 +320,7 @@ public sealed class WhatsAppOutboxTests
         if (v2Approved)
         {
             var attendance = submitted.Single(item => item.MessageKind == "AttendanceSummary");
-            Assert.Equal(new[] { "10:00", "0", "0", "0", "0", "No missing check-ins found for known schedules. Schedule coverage is unverified." }, WhatsAppReminderV2.Parameters(attendance)![1..]);
+            Assert.Equal(new[] { "10:00", "0", "0", "0", "0", "1 staff member on a known schedule has no check-in recorded. Please review in the portal." }, WhatsAppReminderV2.Parameters(attendance)![1..]);
             var due = submitted.Single(item => item.MessageKind == "OutstandingDigest");
             Assert.Equal(new[] { "14", "11", "12", "RM600,000", "1", "RM1,234.50", "1" }, WhatsAppReminderV2.Parameters(due)![2..]);
             var leave = submitted.Single(item => item.MessageKind == "LeaveApproval");

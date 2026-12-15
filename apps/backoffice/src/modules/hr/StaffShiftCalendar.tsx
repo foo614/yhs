@@ -1,4 +1,3 @@
-import { isOfficeAdminOnly } from "../../access";
 import { LeftOutlined, RightOutlined } from "@ant-design/icons";
 import { Alert, Button, Card, DatePicker, Form, Segmented, Select, Space, Spin, Typography } from "antd";
 import dayjs from "dayjs";
@@ -6,6 +5,8 @@ import { useEffect, useState } from "react";
 import {
   generateHrWorkSchedules,
   getHrWorkSchedules,
+  getWorkSchedules,
+  updateWeeklySchedule,
   humanizeApiError,
   saveHrWorkSchedule,
   swapHrWorkSchedules,
@@ -18,8 +19,8 @@ import { FieldHelp } from "../shared/FieldHelp";
 import { BrokerShiftSwaps } from "./BrokerShiftSwaps";
 import { malaysiaDate, malaysiaInput, malaysiaTime, malaysiaUtc } from "./HrAttendanceWorkflow";
 import { HrEntryDialog } from "./HrEntryDialog";
-import { OfficeAdminCalendar } from "./OfficeAdminCalendar";
 import { StaffLeaveCalendar } from "./StaffLeaveCalendar";
+import { staffOnFixedRestDay, type WorkSchedule } from "./fixedWorkSchedule";
 
 const dateFormat = "YYYY-MM-DD";
 
@@ -50,20 +51,88 @@ type Props = {
 
 export function StaffShiftCalendar(props: Props) {
   const [date, setDate] = useState(() => malaysiaDate(new Date()));
-  const isOfficeOnly = isOfficeAdminOnly(props.currentUser?.roles);
-  const [view, setView] = useState<"shift" | "office-admin">(props.currentUser?.roles.includes("OfficeAdmin") ? "office-admin" : "shift");
+  const [workSchedules, setWorkSchedules] = useState<WorkSchedule[]>();
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const isHr = Boolean(props.currentUser?.roles.some(role => role === "HrSalary" || role === "BossAdmin"));
+  const mySchedule = workSchedules?.find(item => item.staffUserId === props.currentUser?.id);
+  const [view, setView] = useState<"shift" | "fixed">("fixed");
+
+  useEffect(() => {
+    let active = true;
+    void getWorkSchedules().then(items => { if (active) setWorkSchedules(items); })
+      .catch(problem => { if (active) setError(humanizeApiError(problem)); });
+    return () => { active = false; };
+  }, [attempt]);
+
+  if (error) return <Alert type="error" showIcon title="Work schedules could not be loaded / 无法加载工作安排"
+    description={error} action={<Button onClick={() => { setError(""); setAttempt(attempt + 1); }}>Retry / 重试</Button>} />;
+  if (!workSchedules) return <Spin aria-label="Loading work schedules" />;
+  const showShifts = isHr ? view === "shift" : mySchedule?.workSchedule === "BrokerRotation";
   return <Space orientation="vertical" className="fullWidth staffShiftCalendar" size={16}>
-    {!isOfficeOnly && <Segmented aria-label="Staff Calendar views / 员工日历视图" block value={view} onChange={setView} options={[
-      { value: "shift", label: "Shifts / 班次" },
-      { value: "office-admin", label: "Office Admin / 办公室行政" }
+    {isHr && <Segmented aria-label="Staff Calendar views / 员工日历视图" block value={view} onChange={setView} options={[
+      { value: "fixed", label: "Fixed schedule / 固定工作日" },
+      { value: "shift", label: "Broker shifts / 经纪人班次" }
     ]} />}
-    {view === "office-admin"
-      ? <OfficeAdminCalendar currentUser={props.currentUser} date={date} onSelectDate={setDate} />
-      : <StaffShifts {...props} date={date} onSelectDate={setDate} />}
+    {showShifts
+      ? <StaffShifts {...props} date={date} onSelectDate={setDate} workSchedules={workSchedules} />
+      : <FixedScheduleCalendar date={date} onSelectDate={setDate} workSchedules={workSchedules} loadMonth={props.loadLeaveMonth}
+        canManage={isHr} onChanged={() => setAttempt(value => value + 1)} />}
   </Space>;
 }
 
-function StaffShifts({ currentUser, staff, loadLeaveMonth, onChanged, date, onSelectDate: setDate }: Props & {
+function FixedScheduleCalendar({ date, onSelectDate, workSchedules, loadMonth, canManage, onChanged }: {
+  date: string;
+  onSelectDate: (date: string) => void;
+  workSchedules: WorkSchedule[];
+  loadMonth?: Props["loadLeaveMonth"];
+  canManage: boolean;
+  onChanged: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const today = malaysiaDate(new Date());
+  const restOn = (day: dayjs.Dayjs) => {
+    const fixed = staffOnFixedRestDay(workSchedules, day.day());
+    return workSchedules.filter(item => fixed.includes(item) || item.earnedRestDates?.includes(day.format(dateFormat)));
+  };
+  const month = dayjs(`${date.slice(0, 7)}-01`);
+  const restMarker = { kind: "rest" as const, label: "Weekly rest day / 每周休息日", shortLabel: "休" };
+  const markers = new Map<string, typeof restMarker[]>();
+  for (let index = 0; index < month.daysInMonth(); index++) {
+    const day = month.add(index, "day");
+    const dateKey = day.format(dateFormat);
+    if (dateKey >= today && restOn(day).length) markers.set(dateKey, [restMarker]);
+  }
+  const dayRest = date >= today ? restOn(dayjs(date)) : [];
+  return <Space orientation="vertical" className="fullWidth" size={12}>
+    {canManage && <div className="hrEntryActions"><Button onClick={() => setEditing(true)}>Change weekly rest / 更改每周休息日</Button></div>}
+    <Typography.Text type="secondary">09:30–18:00 · Includes previously earned rest days. / 包含已获补休。</Typography.Text>
+    <StaffLeaveCalendar date={date} onSelectDate={onSelectDate} loadMonth={loadMonth} markers={markers} legend={[restMarker]}
+      selectedDayShifts={<section className="staffLeaveAgenda" aria-labelledby="fixed-rest-agenda-title">
+        <div className="staffLeaveAgendaHeader"><div><h3 id="fixed-rest-agenda-title">Weekly rest / 每周休息日</h3><p>{dayjs(date).format("ddd, D MMM YYYY")}</p></div></div>
+        {date < today ? <p>Past fixed schedules are not shown. / 不显示过去的固定安排。</p>
+          : dayRest.length ? <ul className="staffLeaveAgendaNames">{dayRest.map(item => <li key={item.staffUserId}>{item.staffDisplayName}</li>)}</ul>
+          : <p className="staffLeaveAgendaEmpty">No fixed rest on this date / 当日没有固定休息</p>}
+      </section>} />
+    {canManage && editing && <HrEntryDialog name="fixed-weekly-rest" title="Change weekly rest / 更改每周休息日"
+      submitLabel="Save / 保存" onClose={() => setEditing(false)} onFinish={async values => {
+        await updateWeeklySchedule(values.staffUserId, values.workSchedule);
+        setEditing(false);
+        onChanged();
+      }}>
+      <Form.Item name="staffUserId" label="Staff / 员工" rules={[{ required: true }]}>
+        <Select showSearch optionFilterProp="label" options={workSchedules.filter(item => item.workSchedule !== "BrokerRotation")
+          .map(item => ({ value: item.staffUserId, label: item.staffDisplayName }))} />
+      </Form.Item>
+      <Form.Item name="workSchedule" label="Weekly rest / 每周休息日" rules={[{ required: true }]}>
+        <Select options={[{ value: "SaturdayOff", label: "Saturday / 星期六" }, { value: "SundayOff", label: "Sunday / 星期日" }]} />
+      </Form.Item>
+    </HrEntryDialog>}
+  </Space>;
+}
+
+function StaffShifts({ currentUser, staff, loadLeaveMonth, onChanged, date, onSelectDate: setDate, workSchedules }: Props & {
+  workSchedules: WorkSchedule[];
   date: string;
   onSelectDate: (date: string) => void;
 }) {
@@ -79,11 +148,12 @@ function StaffShifts({ currentUser, staff, loadLeaveMonth, onChanged, date, onSe
   const weekEnd = weekStart.add(6, "day");
   const rosterStart = dayjs(date < today ? today : date);
   const rosterEnd = mondayOf(rosterStart).add(6, "day");
-  const staffOptions = staff.filter(item => item.isActive).map(item => ({ value: item.id, label: item.displayName }));
+  const brokerIds = new Set(workSchedules.filter(item => item.workSchedule === "BrokerRotation").map(item => item.staffUserId));
+  const staffOptions = staff.filter(item => item.isActive && brokerIds.has(item.id)).map(item => ({ value: item.id, label: item.displayName }));
   const staffNames = new Map(isHr ? staff.map(item => [item.id, item.displayName]) : []);
   if (currentUser?.id) staffNames.set(currentUser.id, staffNames.get(currentUser.id) ?? currentUser.name ?? "Me");
   const name = (id: string) => staffNames.get(id) ?? "Staff / 员工";
-  const visibleSchedules = (schedules ?? []).filter(shift => isHr || shift.staffUserId === currentUser?.id);
+  const visibleSchedules = (schedules ?? []).filter(shift => brokerIds.has(shift.staffUserId) && (isHr || shift.staffUserId === currentUser?.id));
   const shiftCounts = new Map<string, number>();
   const shiftsByEmployee = new Map<string, HrWorkSchedule[]>();
   const dayShifts: HrWorkSchedule[] = [];
@@ -185,7 +255,7 @@ function StaffShifts({ currentUser, staff, loadLeaveMonth, onChanged, date, onSe
         </ul>}
       </Space>
     </Card>
-    {currentUser?.roles.includes("Sales") && schedules && <BrokerShiftSwaps formatTime={malaysiaTime}
+    {currentUser?.id && brokerIds.has(currentUser.id) && schedules && <BrokerShiftSwaps formatTime={malaysiaTime}
       schedules={schedules.filter(item => item.staffUserId === currentUser.id)} onChanged={refresh} />}
     {isHr && scheduleEntry?.type === "roster" && <HrEntryDialog name="hr-generate-roster" title="Auto-generate Broker roster / 自动排经纪人班" submitLabel="Generate roster / 生成排班" onClose={closeScheduleEntry} initialValues={{ startDate: rosterStart, endDate: rosterEnd }} onFinish={async values => {
       const result = await generateHrWorkSchedules({ startDate: values.startDate.format("YYYY-MM-DD"), endDate: values.endDate.format("YYYY-MM-DD") });
@@ -222,16 +292,14 @@ function StaffShifts({ currentUser, staff, loadLeaveMonth, onChanged, date, onSe
       <Form.Item name="secondAttendanceDate" label="Swap shift date / 交换班次日期" rules={[{ required: true }]}><DatePicker className="fullWidth" format="YYYY-MM-DD" /></Form.Item>
     </HrEntryDialog>}
     {isHr && scheduleEntry?.type === "shift" && <HrEntryDialog name="hr-shift" title={scheduleEntry.shift ? "Edit shift / 编辑班次" : "Add shift / 新增班次"} submitLabel="Save schedule / 保存时间表" onClose={closeScheduleEntry}
-      initialValues={scheduleEntry.shift
-        ? { staffUserId: scheduleEntry.shift.staffUserId, startAt: malaysiaInput(scheduleEntry.shift.startAt), endAt: malaysiaInput(scheduleEntry.shift.endAt) }
-        : { startAt: selectedDay.hour(9), endAt: selectedDay.hour(18) }}
+      initialValues={scheduleEntry.shift ? { staffUserId: scheduleEntry.shift.staffUserId } : undefined}
       onFinish={async values => {
-        await saveHrWorkSchedule({ staffUserId: values.staffUserId, attendanceDate: date, startAt: malaysiaUtc(values.startAt), endAt: malaysiaUtc(values.endAt) });
+        await saveHrWorkSchedule({ staffUserId: values.staffUserId, attendanceDate: date,
+          startAt: malaysiaUtc(selectedDay.hour(9).minute(30)), endAt: malaysiaUtc(selectedDay.hour(18).minute(0)) });
         await refreshAfterScheduleSave();
       }}>
-      <Form.Item name="staffUserId" label="Staff / 员工" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={scheduleEntry.shift ? [{ value: scheduleEntry.shift.staffUserId, label: name(scheduleEntry.shift.staffUserId) }] : addShiftOptions} disabled={Boolean(scheduleEntry.shift)} /></Form.Item>
-      <Form.Item name="startAt" label="Shift starts (Malaysia) / 上班时间" rules={[{ required: true }]}><DatePicker showTime={{ format: "HH:mm" }} format="DD/MM/YYYY HH:mm" className="fullWidth" disabledDate={day => !day.isSame(selectedDay, "day")} /></Form.Item>
-      <Form.Item name="endAt" label="Shift ends (Malaysia) / 放工时间" rules={[{ required: true }]}><DatePicker showTime={{ format: "HH:mm" }} format="DD/MM/YYYY HH:mm" className="fullWidth" /></Form.Item>
+      <Form.Item name="staffUserId" label="Broker / 经纪人" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={scheduleEntry.shift ? [{ value: scheduleEntry.shift.staffUserId, label: name(scheduleEntry.shift.staffUserId) }] : addShiftOptions} disabled={Boolean(scheduleEntry.shift)} /></Form.Item>
+      <Typography.Text>Working hours / 工作时间 · 9:30 AM – 6:00 PM</Typography.Text>
     </HrEntryDialog>}
   </Space>;
 }

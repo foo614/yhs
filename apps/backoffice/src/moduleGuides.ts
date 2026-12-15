@@ -1218,9 +1218,9 @@ const hrBossSections: readonly ModuleGuideSection[] = [
     label: "Staff Calendar / 员工日历",
     kind: "tab",
     audience: "Admin only",
-    purpose: "Plan shift coverage and see who is on approved leave.",
-    actions: ["Select a date to see shifts and approved leave.", "Add or edit a shift for the selected date.", "Review weekly shifts by employee, generate the Broker roster, or swap future shifts."],
-    requiredItems: ["Selected date", "Staff member and shift times when assigning a shift"],
+    purpose: "Review fixed rest days, Broker shifts and approved leave.",
+    actions: ["Select a date to see shifts and approved leave.", "Set a fixed Saturday or Sunday off, or assign a Broker shift.", "Review weekly shifts by employee, generate the Broker roster, or swap future shifts."],
+    requiredItems: ["Selected date", "Broker on rotation for the 09:30–18:00 shift"],
     completeWhen: "Operational coverage is planned for affected dates.",
     handoff: "Department staffing plan.",
     warnings: ["The leave agenda shows approved availability only."]

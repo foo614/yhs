@@ -21,6 +21,7 @@ public sealed record HrLeaveAdjustmentRequest(string StaffUserId, HrLeaveAdjustm
 public sealed record HrAttendanceQrChallengeResponse(Guid Id, string Token, DateTime ExpiresAt);
 public sealed record HrAttendanceQrRedemptionRequest(string Token, HrAttendanceAction Action, bool ConfirmEarly = false, string? Reason = null);
 public sealed record HrCheckOutRequest(bool ConfirmEarly = false, string? Reason = null);
+public sealed record HrCheckInRequest(string? Reason = null);
 public sealed record HrCorrectionRequest(Guid? AttendanceRecordId, string StaffUserId, DateOnly AttendanceDate, DateTime CheckInAt, DateTime? CheckOutAt, string Reason);
 public sealed record HrCorrectionDecision(bool Approve, string? Notes);
 public sealed record HrBonusInput(int Version, decimal Amount);
@@ -1968,7 +1969,7 @@ public static class HrRules
     public static HrPayslip GeneratePayslip(HrPayrollProfile profile, HrPayPeriod period, IEnumerable<HrLeaveRequest> leaveRequests, Guid? id = null) =>
         GeneratePayslip(profile, period, leaveRequests, [], id);
 
-    public static HrPayslip GeneratePayslip(HrPayrollProfile profile, HrPayPeriod period, IEnumerable<HrLeaveRequest> leaveRequests, IEnumerable<HrAttendanceRecord> attendanceRecords, Guid? id = null, HrPayrollDayReview? dayReview = null)
+    public static HrPayslip GeneratePayslip(HrPayrollProfile profile, HrPayPeriod period, IEnumerable<HrLeaveRequest> leaveRequests, IEnumerable<HrAttendanceRecord> attendanceRecords, Guid? id = null, HrPayrollDayReview? dayReview = null, decimal existingOvertime = 0m)
     {
         if (profile.EmploymentType == HrEmploymentType.Hourly)
         {
@@ -2015,7 +2016,10 @@ public static class HrRules
             ? Math.Round((dayReview?.CreditedDays ?? 0m) - 26m, 2, MidpointRounding.AwayFromZero) : 0m;
         var workerExtraPay = Math.Round(Math.Max(0m, workerDifference) * profile.MonthlyBaseSalary / 26m, 2, MidpointRounding.AwayFromZero);
         var workerDeduction = Math.Round(Math.Max(0m, -workerDifference) * profile.MonthlyBaseSalary / DateTime.DaysInMonth(period.StartDate.Year, period.StartDate.Month), 2, MidpointRounding.AwayFromZero);
-        var overtimePay = Math.Round(profile.OvertimeHours * profile.OvertimeRate, 2, MidpointRounding.AwayFromZero);
+        // Legacy profile OT must not carry forward into a newly prepared slip.
+        var overtimePay = period.EndDate < WeeklyHours.EffectiveFrom
+            ? Math.Round(profile.OvertimeHours * profile.OvertimeRate, 2, MidpointRounding.AwayFromZero)
+            : period.StartDate < WeeklyHours.EffectiveFrom ? existingOvertime : 0m;
         var gross = Math.Round(profile.MonthlyBaseSalary + overtimePay + profile.Allowances + workerExtraPay, 2, MidpointRounding.AwayFromZero);
         var net = Math.Round(gross - unpaidLeaveDeduction - workerDeduction - profile.ManualDeductions, 2, MidpointRounding.AwayFromZero);
 
@@ -5149,9 +5153,16 @@ public static class HrWorkflowRules
 
     public static string CorrectionPendingMessage(DateOnly date) => $"Manual attendance correction needs review: {date:yyyy-MM-dd}";
     public static string CorrectionDecisionMessage(DateOnly date, HrCorrectionStatus status) => $"Manual attendance correction {(status == HrCorrectionStatus.Approved ? "approved" : "rejected")}: {date:yyyy-MM-dd}";
+    // The approved company schedule is 09:30-18:00 Malaysia time, with a
+    // fifteen-minute grace period. Evaluate whole minutes as shown in the UI.
+    public static bool IsLateCheckIn(DateTime now) => now.AddHours(8).TimeOfDay >= new TimeSpan(9, 46, 0);
+    public static DateTime ScheduledFinish(DateOnly date) => DateTime.SpecifyKind(date.ToDateTime(new TimeOnly(10, 0)), DateTimeKind.Utc);
+    public static bool IsEarlyCheckOut(HrAttendanceRecord record, DateTime now) => now < ScheduledFinish(record.AttendanceDate).AddMinutes(-15);
+    public static string? ValidateLateCheckIn(DateTime now, string? reason) =>
+        IsLateCheckIn(now) && string.IsNullOrWhiteSpace(reason) ? "Enter a reason for late check-in." : null;
     public static string? ValidateEarlyCheckOut(HrAttendanceRecord record, DateTime now, HrCheckOutRequest? request) =>
-        record.ScheduledEndAt > now && (request?.ConfirmEarly != true || string.IsNullOrWhiteSpace(request.Reason))
-            ? "You are leaving before your scheduled finish. Confirm early check-out and enter a reason." : null;
+        IsEarlyCheckOut(record, now) && (request?.ConfirmEarly != true || string.IsNullOrWhiteSpace(request.Reason))
+            ? "You are leaving more than 15 minutes before your scheduled finish. Confirm early check-out and enter a reason." : null;
     public static string? ValidateStatutory(HrStatutoryInput input)
     {
         decimal?[] amounts = [input.EmployeeEpf, input.EmployerEpf, input.EmployeeSocso, input.EmployerSocso, input.EmployeeEis, input.EmployerEis, input.Pcb];

@@ -8,7 +8,7 @@ import { FieldHelp, fieldTooltip } from "../shared/FieldHelp";
 import { dialogWidths } from "../shared/dialogSizing";
 import { HrAttendanceWorkflow, malaysiaDate, malaysiaTime } from "./HrAttendanceWorkflow";
 import { HrPayrollReview, hasCompleteStatutory, payrollAmountLabel, statutoryFields } from "./HrPayrollReview";
-import { getHrAttendanceDashboard, getHrCheckOutPreview, getHrLoanReviewCandidates, humanizeApiError, previewHrPayslips, reviewHrLoanCandidate } from "../../api";
+import { getHrAttendanceDashboard, getHrCheckOutPreview, getHrCheckInPreview, getHrLoanReviewCandidates, humanizeApiError, previewHrPayslips, reviewHrLoanCandidate } from "../../api";
 import type { HrCheckOutInput } from "../../api";
 import { BrokerRestDayReviewPanel } from "./BrokerRestDayReviewPanel";
 ﻿import { ClockCircleOutlined, UploadOutlined } from "@ant-design/icons";
@@ -94,7 +94,7 @@ type HrSalaryPageProps = {
   attendanceQrToken?: string;
   businessTrips: HrBusinessTrip[];
   onClearAttendanceQrToken: () => void;
-  onCheckIn: () => Promise<void>;
+  onCheckIn: (input?: { reason?: string }) => Promise<void>;
   onCheckOut: (input?: HrCheckOutInput) => Promise<void>;
   onWorkflowChanged?: () => Promise<void>;
   onCreateQrChallenge: () => Promise<void>;
@@ -564,6 +564,8 @@ export function HrSalaryPage({
   const [leaveForm] = Form.useForm();
   const [selectedMedicalCertificate, setSelectedMedicalCertificate] = useState<File | null>(null);
   const [earlyForm] = Form.useForm();
+  const [lateForm] = Form.useForm();
+  const [lateAction, setLateAction] = useState<{ qr: boolean }>();
   const [earlyAction, setEarlyAction] = useState<{ qr: boolean; scheduledEndAt?: string }>();
   const [correctionOpenKey, setCorrectionOpenKey] = useState(0);
   const [clockError, setClockError] = useState("");
@@ -686,24 +688,28 @@ export function HrSalaryPage({
     setPreviewBusy(false);
   }, [payslips, payrollProfiles, attendance, leaveRequests]);
 
-  const clockIn = async () => {
-    setClockBusy(true);
-    setClockError("");
-    try { await onCheckIn(); }
-    catch (error) { setClockError(humanizeApiError(error)); }
-    finally { setClockBusy(false); }
+  const finishCheckIn = async (qr: boolean, reason?: string) => {
+    if (qr && attendanceQrToken) { await onRedeemQr({ token: attendanceQrToken, action: "CheckIn", reason }); onClearAttendanceQrToken(); }
+    else await onCheckIn({ reason });
+  };
+  const clockIn = async (qr = false) => {
+    setClockBusy(true); setClockError("");
+    try {
+      const preview = await getHrCheckInPreview();
+      if (preview.isLate) { lateForm.resetFields(); setLateAction({ qr }); return; }
+      await finishCheckIn(qr);
+    } catch (error) { setClockError(humanizeApiError(error)); } finally { setClockBusy(false); }
   };
   const finishClock = async (qr: boolean, input: HrCheckOutInput = {}) => {
-    if (qr && attendanceQrToken) { await onRedeemQr({ token: attendanceQrToken, action: qrAction, ...input }); onClearAttendanceQrToken(); }
+    if (qr && attendanceQrToken) { await onRedeemQr({ token: attendanceQrToken, action: "CheckOut", ...input }); onClearAttendanceQrToken(); }
     else await onCheckOut(input);
   };
   const clockOut = async (qr = false) => {
+    if (qr && qrAction === "CheckIn") { await clockIn(true); return; }
     setClockBusy(true); setClockError("");
     try {
-      if (!(qr && qrAction === "CheckIn")) {
-        const preview = await getHrCheckOutPreview();
-        if (preview.isEarly) { earlyForm.resetFields(); setEarlyAction({ qr, scheduledEndAt: preview.scheduledEndAt }); return; }
-      }
+      const preview = await getHrCheckOutPreview();
+      if (preview.isEarly) { earlyForm.resetFields(); setEarlyAction({ qr, scheduledEndAt: preview.scheduledEndAt }); return; }
       await finishClock(qr);
     } catch (error) { setClockError(humanizeApiError(error)); } finally { setClockBusy(false); }
   };
@@ -1681,8 +1687,6 @@ export function HrSalaryPage({
                         <Form.Item noStyle shouldUpdate={(previous, current) => previous.employmentType !== current.employmentType}>{({ getFieldValue }) => getFieldValue("employmentType") !== "Hourly" && <Form.Item name="monthlyPayrollMethod" label="Monthly calculation / 月薪计算方式" rules={[{ required: true }]}><Select options={[{ value: "Worker26", label: "Worker (mechanic / car wash): 26-day basis / 工人：26天" }, { value: "ClericalCalendar", label: "Clerical: calendar days / 文职：日历天" }, { value: "Legacy", label: "Existing period working days / 原工作天数" }]} /></Form.Item>}</Form.Item>
                         <Form.Item name="monthlyBaseSalary" label="Base / 底薪"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
                         <Form.Item name="hourlyRate" label="Hourly rate / 时薪"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
-                        <Form.Item name="overtimeHours" label="OT Hours / 加班小时"><InputNumber className="fullWidth" min={0} /></Form.Item>
-                        <Form.Item name="overtimeRate" label="OT Rate / 加班费率"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
                         <Form.Item name="allowances" label="Allowances / 津贴"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
                         <Form.Item name="manualDeductions" label="Deductions / 扣除"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
                       </HrEntryDialog>}
@@ -1819,9 +1823,16 @@ export function HrSalaryPage({
           { key: "status", label: "Status / 状态", children: attendanceStatusLabel(selectedPunch.status) },
           { key: "in", label: "Check-in / 上班", children: malaysiaTime(selectedPunch.checkInAt) },
           { key: "out", label: "Check-out / 放工", children: malaysiaTime(selectedPunch.checkOutAt) },
-          { key: "method", label: "Method / 方式", children: selectedPunch.officeNetworkLabel || attendanceVerificationMethodLabel(selectedPunch.verificationMethod) }
+          { key: "method", label: "Method / 方式", children: selectedPunch.officeNetworkLabel || attendanceVerificationMethodLabel(selectedPunch.verificationMethod) },
+          ...(selectedPunch.lateCheckInReason ? [{ key: "late-reason", label: "Late reason / 迟到原因", children: selectedPunch.lateCheckInReason }] : []),
+          ...(selectedPunch.earlyCheckOutReason ? [{ key: "early-reason", label: "Early leave reason / 早退原因", children: selectedPunch.earlyCheckOutReason }] : [])
         ]} />
       </BusinessDialog>}
+      <Modal width={dialogWidths.compact} centered mask={{ closable: false }} title="Late check-in / 迟到打卡" zIndex={2100} open={Boolean(lateAction)} confirmLoading={clockBusy} onCancel={() => setLateAction(undefined)} onOk={() => lateForm.submit()} okText="Confirm check in / 确认上班">
+        <Typography.Paragraph>Check-in is after 9:45 am. Please enter a reason. / 上班超过 9:45，请填写原因。</Typography.Paragraph>
+        {clockError && <Alert type="error" message={clockError} showIcon />}
+        <Form form={lateForm} layout="vertical" onFinish={async values => { if (!lateAction) return; setClockBusy(true); setClockError(""); try { await finishCheckIn(lateAction.qr, values.reason); setLateAction(undefined); } catch (error) { setClockError(humanizeApiError(error)); } finally { setClockBusy(false); } }}><Form.Item name="reason" label="Reason / 原因" rules={[{ required: true, whitespace: true }]}><Input.TextArea maxLength={1000} /></Form.Item></Form>
+      </Modal>
       <Modal width={dialogWidths.compact} centered mask={{ closable: false }} title="Clock out early? / 提早放工？" zIndex={2100} open={Boolean(earlyAction)} confirmLoading={clockBusy} onCancel={() => setEarlyAction(undefined)} onOk={() => earlyForm.submit()} okText="Confirm clock out / 确认放工">
         <Typography.Paragraph>Your scheduled finish is {malaysiaTime(earlyAction?.scheduledEndAt)}. Enter a reason to clock out now.</Typography.Paragraph>
         {clockError && <Alert type="error" message={clockError} />}
