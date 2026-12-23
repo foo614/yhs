@@ -5581,7 +5581,7 @@ admin.MapGet("/users", async (UserManager<AppUser> userManager) =>
     foreach (var user in users)
     {
         var roles = await userManager.GetRolesAsync(user);
-        result.Add(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles.Order().ToArray(), user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade, user.ScheduleFor(roles.Contains("Sales"))));
+        result.Add(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles.Order().ToArray(), user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade, user.ScheduleFor(roles.Contains("Sales")), user.CategoryFor(roles.Contains("Sales"))));
     }
 
     return Results.Ok(result);
@@ -5608,11 +5608,12 @@ admin.MapPut("/users/{id}/broker-grade", async (string id, UpdateBrokerGradeRequ
     await db.SaveChangesAsync(cancellationToken);
     await transaction.CommitAsync(cancellationToken);
     var roles = (await userManager.GetRolesAsync(user)).Order().ToArray();
-    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade, user.ScheduleFor(roles.Contains("Sales"))));
+    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade, user.ScheduleFor(roles.Contains("Sales")), user.CategoryFor(roles.Contains("Sales"))));
 });
 admin.MapPost("/users", async (CreateStaffUserRequest request, UserManager<AppUser> userManager, AppDbContext db, HttpContext context) =>
 {
     if (!AppUser.ValidSchedule(request.WorkSchedule, request.Role == "Sales")) return Results.BadRequest(new ApiError("Invalid work schedule for this role."));
+    if (!AppUser.ValidCategory(request.EmploymentCategory)) return Results.BadRequest(new ApiError("Invalid employment category."));
     var validation = StaffUserRules.ValidateCreate(request, SeedData.Roles);
     if (!validation.IsValid) return Results.BadRequest(validation);
 
@@ -5627,6 +5628,7 @@ admin.MapPost("/users", async (CreateStaffUserRequest request, UserManager<AppUs
         Email = request.Email,
         DisplayName = request.DisplayName,
         WorkSchedule = request.WorkSchedule,
+        EmploymentCategory = request.EmploymentCategory,
         LockoutEnabled = true
     };
     var createResult = await userManager.CreateAsync(user, request.Password);
@@ -5643,7 +5645,7 @@ admin.MapPost("/users", async (CreateStaffUserRequest request, UserManager<AppUs
 
     ApiAudit.Add(db, context.User, "staffUser.created", nameof(AppUser), Guid.NewGuid());
     await db.SaveChangesAsync();
-    return Results.Created($"/api/admin/users/{user.Id}", new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, [request.Role], true, null, user.ScheduleFor(request.Role == "Sales")));
+    return Results.Created($"/api/admin/users/{user.Id}", new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, [request.Role], true, null, user.ScheduleFor(request.Role == "Sales"), user.CategoryFor(request.Role == "Sales")));
 });
 admin.MapPut("/users/{id}", async (string id, UpdateStaffUserRequest request, UserManager<AppUser> userManager, AppDbContext db, HttpContext context) =>
 {
@@ -5658,6 +5660,8 @@ admin.MapPut("/users/{id}", async (string id, UpdateStaffUserRequest request, Us
 
     var broker = await userManager.IsInRoleAsync(user, "Sales");
     if (!AppUser.ValidSchedule(request.WorkSchedule, broker)) return Results.BadRequest(new ApiError("Invalid work schedule for this role."));
+    if (!AppUser.ValidCategory(request.EmploymentCategory)) return Results.BadRequest(new ApiError("Invalid employment category."));
+    if (request.EmploymentCategory is not null) user.EmploymentCategory = request.EmploymentCategory;
     var previousSchedule = user.ScheduleFor(broker);
     if (request.WorkSchedule is not null) WeeklyHours.SetSchedule(user, previousSchedule, request.WorkSchedule, HrBusinessClock.Today());
     user.DisplayName = request.DisplayName.Trim();
@@ -5670,7 +5674,7 @@ admin.MapPut("/users/{id}", async (string id, UpdateStaffUserRequest request, Us
     var roles = (await userManager.GetRolesAsync(user)).Order().ToArray();
     ApiAudit.Add(db, context.User, $"staffUser.updated user={user.Id} schedule={previousSchedule}->{user.ScheduleFor(broker)}", nameof(AppUser), Guid.NewGuid());
     await db.SaveChangesAsync();
-    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade, user.ScheduleFor(roles.Contains("Sales"))));
+    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade, user.ScheduleFor(roles.Contains("Sales")), user.CategoryFor(roles.Contains("Sales"))));
 });
 admin.MapPut("/users/{id}/password", async (string id, ResetStaffPasswordRequest request, UserManager<AppUser> userManager, AppDbContext db, HttpContext context) =>
 {
@@ -5693,7 +5697,7 @@ admin.MapPut("/users/{id}/password", async (string id, ResetStaffPasswordRequest
     var roles = (await userManager.GetRolesAsync(user)).Order().ToArray();
     ApiAudit.Add(db, context.User, "staffUser.passwordReset", nameof(AppUser), Guid.NewGuid());
     await db.SaveChangesAsync();
-    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade, user.ScheduleFor(roles.Contains("Sales"))));
+    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade, user.ScheduleFor(roles.Contains("Sales")), user.CategoryFor(roles.Contains("Sales"))));
 });
 admin.MapPut("/users/{id}/status", async (string id, UpdateStaffUserStatusRequest request, UserManager<AppUser> userManager, AppDbContext db, HttpContext context) =>
 {
@@ -5725,7 +5729,7 @@ admin.MapPut("/users/{id}/status", async (string id, UpdateStaffUserStatusReques
     var roles = (await userManager.GetRolesAsync(user)).Order().ToArray();
     ApiAudit.Add(db, context.User, request.IsActive ? "staffUser.enabled" : "staffUser.disabled", nameof(AppUser), Guid.NewGuid());
     await db.SaveChangesAsync();
-    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade, user.ScheduleFor(roles.Contains("Sales"))));
+    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade, user.ScheduleFor(roles.Contains("Sales")), user.CategoryFor(roles.Contains("Sales"))));
 });
 admin.MapPut("/users/{id}/roles", async (string id, UpdateStaffUserRolesRequest request, UserManager<AppUser> userManager, AppDbContext db, HttpContext context) =>
 {
@@ -5767,7 +5771,7 @@ admin.MapPut("/users/{id}/roles", async (string id, UpdateStaffUserRolesRequest 
     ApiAudit.Add(db, context.User, $"staffUser.rolesUpdated previous={string.Join("|", currentRoles)} new={string.Join("|", roles)}", nameof(AppUser), Guid.NewGuid());
     await db.SaveChangesAsync();
     await transaction.CommitAsync();
-    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade, user.ScheduleFor(roles.Contains("Sales"))));
+    return Results.Ok(new StaffUserResponse(user.Id, user.Email ?? "", user.DisplayName, roles, user.LockoutEnd is null || user.LockoutEnd <= DateTimeOffset.UtcNow, user.BrokerGrade, user.ScheduleFor(roles.Contains("Sales")), user.CategoryFor(roles.Contains("Sales"))));
 });
 
 var hr = backOffice.MapGroup("/hr");
@@ -5784,6 +5788,8 @@ hr.AddEndpointFilter(async (invocation, next) =>
 });
 hr.MapLoanCommissionClaims();
 hr.MapOfficeAdminDuty();
+hr.MapGet("/attendance-minutes", AttendanceMinutes.ReadAsync);
+hr.MapPost("/attendance-minutes/{attendanceId:guid}", AttendanceMinutes.ApplyAsync);
 hr.MapGet("/staff", async (UserManager<AppUser> userManager, HttpContext context) =>
 {
     if (!DepartmentAccess.IsHrManager(context.User)) return Results.Forbid();
@@ -6116,6 +6122,8 @@ hr.MapPost("/attendance/check-in", async (HrCheckInRequest? request, AppDbContex
     var staffUserId = StaffIdentity.CurrentUserId(context);
     var today = HrBusinessClock.Today();
     var now = DateTime.UtcNow;
+    var employee = await db.Users.FindAsync(staffUserId);
+    var category = employee?.CategoryFor(context.User.IsInRole("Sales")) ?? "OfficeAdmin";
     var officeNetwork = HrRules.FindMatchingAttendanceNetwork(context.Connection.RemoteIpAddress, await db.HrAttendanceNetworks.AsNoTracking().Where(network => network.IsActive).ToListAsync());
     if (officeNetwork is null) return Results.BadRequest(new { message = "Attendance must be checked in from an approved office network." });
     var openSession = await db.HrAttendanceRecords
@@ -6125,8 +6133,9 @@ hr.MapPost("/attendance/check-in", async (HrCheckInRequest? request, AppDbContex
     var actionValidation = HrRules.ValidateCheckIn(openSession);
     if (!actionValidation.IsValid) return Results.BadRequest(actionValidation);
     if (await HrWorkflowStore.HasLockedPayroll(db, staffUserId, today)) return Results.Conflict(new ApiError("Payroll is under review or locked for this date."));
-    if (HrWorkflowRules.ValidateLateCheckIn(now, request?.Reason) is { } lateError) return Results.BadRequest(new ApiError(lateError));
-    var attendance = new HrAttendanceRecord { StaffUserId = staffUserId, AttendanceDate = today, CheckInAt = now, Status = HrWorkflowRules.IsLateCheckIn(now) ? HrAttendanceStatus.Late : HrAttendanceStatus.Present, LateCheckInReason = HrWorkflowRules.IsLateCheckIn(now) ? request!.Reason!.Trim() : null, VerificationMethod = HrAttendanceVerificationMethod.OfficeIp, OfficeNetworkLabel = officeNetwork.Label, ScheduledEndAt = HrWorkflowRules.ScheduledFinish(today) };
+    var lateMinutes = await AttendanceMinutes.FirstLateAsync(db, staffUserId, now, category);
+    if (lateMinutes > 30 && string.IsNullOrWhiteSpace(request?.Reason)) return Results.BadRequest(new ApiError("Enter a reason for late check-in."));
+    var attendance = new HrAttendanceRecord { StaffUserId = staffUserId, AttendanceDate = today, CheckInAt = now, EmploymentCategory = category, Status = lateMinutes > 0 ? HrAttendanceStatus.Late : HrAttendanceStatus.Present, LateCheckInReason = request?.Reason?.Trim(), VerificationMethod = HrAttendanceVerificationMethod.OfficeIp, OfficeNetworkLabel = officeNetwork.Label, ScheduledEndAt = HrWorkflowRules.ScheduledFinish(today, category) };
 
     var validation = HrRules.ValidateAttendance(attendance);
     if (!validation.IsValid) return Results.BadRequest(validation);
@@ -6141,6 +6150,8 @@ hr.MapPost("/attendance/check-out", async (HrCheckOutRequest? request, AppDbCont
     var staffUserId = StaffIdentity.CurrentUserId(context);
     var today = HrBusinessClock.Today();
     var now = DateTime.UtcNow;
+    var employee = await db.Users.FindAsync(staffUserId);
+    var category = employee?.CategoryFor(context.User.IsInRole("Sales")) ?? "OfficeAdmin";
     var officeNetwork = HrRules.FindMatchingAttendanceNetwork(context.Connection.RemoteIpAddress, await db.HrAttendanceNetworks.AsNoTracking().Where(network => network.IsActive).ToListAsync());
     if (officeNetwork is null) return Results.BadRequest(new { message = "Attendance must be checked out from an approved office network." });
     var openSession = await db.HrAttendanceRecords
@@ -6151,6 +6162,7 @@ hr.MapPost("/attendance/check-out", async (HrCheckOutRequest? request, AppDbCont
     if (!actionValidation.IsValid) return Results.BadRequest(actionValidation);
     if (DateTime.UtcNow - openSession!.CheckInAt!.Value > TimeSpan.FromHours(24)) return Results.Conflict(new ApiError("This session is older than 24 hours. Request a correction with the actual check-out time."));
     if (await HrWorkflowStore.HasLockedPayroll(db, staffUserId, openSession!.AttendanceDate)) return Results.Conflict(new ApiError("Payroll is under review or locked. Return it to HR before changing attendance."));
+    if (!await AttendanceMinutes.CanCheckOutAsync(db, openSession)) return Results.Conflict(new ApiError("Complete lunch under Attendance & OT or select No break and give a reason before checking out."));
     if (HrWorkflowRules.ValidateEarlyCheckOut(openSession, now, request) is { } earlyError) return Results.BadRequest(new ApiError(earlyError));
     var attendance = openSession with { CheckOutAt = now, VerificationMethod = HrAttendanceVerificationMethod.OfficeIp, OfficeNetworkLabel = officeNetwork.Label, EarlyCheckOutReason = HrWorkflowRules.IsEarlyCheckOut(openSession, now) ? request!.Reason!.Trim() : null };
 
@@ -6202,6 +6214,8 @@ hr.MapPost("/attendance/qr/redeem", async (HrAttendanceQrRedemptionRequest reque
     }
 
     var now = DateTime.UtcNow;
+    var employee = await db.Users.FindAsync(staffUserId);
+    var category = employee?.CategoryFor(context.User.IsInRole("Sales")) ?? "OfficeAdmin";
     HrAttendanceRecord attendance;
     if (request.Action == HrAttendanceAction.CheckIn)
     {
@@ -6213,15 +6227,17 @@ hr.MapPost("/attendance/qr/redeem", async (HrAttendanceQrRedemptionRequest reque
         if (!actionValidation.IsValid) return Results.BadRequest(actionValidation);
 
         if (await HrWorkflowStore.HasLockedPayroll(db, staffUserId, HrWorkflowRules.LocalDate(now))) return Results.Conflict(new ApiError("Payroll is under review or locked for this date."));
-        if (HrWorkflowRules.ValidateLateCheckIn(now, request.Reason) is { } lateError) return Results.BadRequest(new ApiError(lateError));
+        var lateMinutes = await AttendanceMinutes.FirstLateAsync(db, staffUserId, now, category);
+        if (lateMinutes > 30 && string.IsNullOrWhiteSpace(request.Reason)) return Results.BadRequest(new ApiError("Enter a reason for late check-in."));
         attendance = new HrAttendanceRecord
         {
             StaffUserId = staffUserId,
             AttendanceDate = HrWorkflowRules.LocalDate(now),
             CheckInAt = now,
-            Status = HrWorkflowRules.IsLateCheckIn(now) ? HrAttendanceStatus.Late : HrAttendanceStatus.Present,
-            LateCheckInReason = HrWorkflowRules.IsLateCheckIn(now) ? request.Reason!.Trim() : null,
-            ScheduledEndAt = HrWorkflowRules.ScheduledFinish(HrWorkflowRules.LocalDate(now)),
+            EmploymentCategory = category,
+            Status = lateMinutes > 0 ? HrAttendanceStatus.Late : HrAttendanceStatus.Present,
+            LateCheckInReason = request.Reason?.Trim(),
+            ScheduledEndAt = HrWorkflowRules.ScheduledFinish(HrWorkflowRules.LocalDate(now), category),
             VerificationMethod = HrAttendanceVerificationMethod.OfficeQr
         };
         var validation = HrRules.ValidateAttendance(attendance);
@@ -6239,6 +6255,7 @@ hr.MapPost("/attendance/qr/redeem", async (HrAttendanceQrRedemptionRequest reque
         if (DateTime.UtcNow - openSession!.CheckInAt!.Value > TimeSpan.FromHours(24)) return Results.Conflict(new ApiError("This session is older than 24 hours. Request a correction with the actual check-out time."));
 
         if (await HrWorkflowStore.HasLockedPayroll(db, staffUserId, openSession!.AttendanceDate)) return Results.Conflict(new ApiError("Payroll is under review or locked. Return it to HR before changing attendance."));
+        if (!await AttendanceMinutes.CanCheckOutAsync(db, openSession)) return Results.Conflict(new ApiError("Complete lunch under Attendance & OT or select No break and give a reason before checking out."));
         if (HrWorkflowRules.ValidateEarlyCheckOut(openSession, now, new(request.ConfirmEarly, request.Reason)) is { } earlyError) return Results.BadRequest(new ApiError(earlyError));
         attendance = openSession with { CheckOutAt = now, VerificationMethod = HrAttendanceVerificationMethod.OfficeQr, EarlyCheckOutReason = HrWorkflowRules.IsEarlyCheckOut(openSession, now) ? request.Reason!.Trim() : null };
         var validation = HrRules.ValidateAttendance(attendance);
@@ -6350,14 +6367,19 @@ hr.MapPut("/attendance/{id:guid}", (Guid id, HttpContext context) =>
         ? Results.Conflict(new ApiError("Submit an attendance correction for HR approval using the correction workflow."))
         : Results.Forbid());
 
-hr.MapGet("/attendance/check-in-preview", () => Results.Ok(new { isLate = HrWorkflowRules.IsLateCheckIn(DateTime.UtcNow) }));
+hr.MapGet("/attendance/check-in-preview", async (AppDbContext db, HttpContext context) =>
+{
+    var employee = await db.Users.FindAsync(StaffIdentity.CurrentUserId(context));
+    var category = employee?.CategoryFor(context.User.IsInRole("Sales")) ?? "OfficeAdmin";
+    return Results.Ok(new { isLate = await AttendanceMinutes.FirstLateAsync(db, employee!.Id, DateTime.UtcNow, category) > 30 });
+});
 
 hr.MapGet("/attendance/check-out-preview", async (AppDbContext db, HttpContext context) =>
 {
     var actor = StaffIdentity.CurrentUserId(context);
     var record = await db.HrAttendanceRecords.AsNoTracking().Where(item => item.StaffUserId == actor && item.CheckInAt != null && item.CheckOutAt == null).OrderByDescending(item => item.CheckInAt).FirstOrDefaultAsync();
     if (record is null) return Results.BadRequest(new ApiError("No open attendance session. Refresh attendance."));
-    return Results.Ok(new { attendanceId = record.Id, scheduledEndAt = HrWorkflowRules.ScheduledFinish(record.AttendanceDate), isEarly = HrWorkflowRules.IsEarlyCheckOut(record, DateTime.UtcNow) });
+    return Results.Ok(new { attendanceId = record.Id, scheduledEndAt = record.ScheduledEndAt ?? HrWorkflowRules.ScheduledFinish(record.AttendanceDate, record.EmploymentCategory ?? "OfficeAdmin"), isEarly = HrWorkflowRules.IsEarlyCheckOut(record, DateTime.UtcNow) });
 });
 
 hr.MapGet("/weekly-schedules", async (AppDbContext db, HttpContext context) =>
@@ -6400,7 +6422,7 @@ hr.MapGet("/work-schedules", async (AppDbContext db, HttpContext context) =>
     if (!DepartmentAccess.IsHrManager(context.User)) query = query.Where(item => item.StaffUserId == StaffIdentity.CurrentUserId(context));
     var rows = await query.OrderByDescending(item => item.AttendanceDate).ToListAsync();
     return Results.Ok(rows.Select(item => item.AttendanceDate < today ? item : item with
-        { StartAt = WeeklyHours.Start(item.AttendanceDate), EndAt = HrWorkflowRules.ScheduledFinish(item.AttendanceDate) }));
+        { StartAt = WeeklyHours.Start(item.AttendanceDate), EndAt = HrWorkflowRules.ScheduledFinish(item.AttendanceDate, "Broker") }));
 });
 
 hr.MapPut("/work-schedules", async (HrWorkSchedule request, AppDbContext db, HttpContext context) =>
@@ -6409,8 +6431,8 @@ hr.MapPut("/work-schedules", async (HrWorkSchedule request, AppDbContext db, Htt
     if (!await HrBrokerSwaps.Rotation(db).AnyAsync(user => user.Id == request.StaffUserId))
         return Results.BadRequest(new ApiError("Select an active Broker on rotation."));
     if (request.StartAt != WeeklyHours.Start(request.AttendanceDate)
-        || request.EndAt != HrWorkflowRules.ScheduledFinish(request.AttendanceDate))
-        return Results.BadRequest(new ApiError("Working hours are 09:30 to 18:00 Malaysia time."));
+        || request.EndAt != HrWorkflowRules.ScheduledFinish(request.AttendanceDate, "Broker"))
+        return Results.BadRequest(new ApiError("Broker working hours are 09:30 to 18:30 Malaysia time."));
     if (request.StartAt.Kind != DateTimeKind.Utc || request.EndAt.Kind != DateTimeKind.Utc || HrWorkflowRules.LocalDate(request.StartAt) != request.AttendanceDate || request.EndAt <= request.StartAt || request.EndAt - request.StartAt > TimeSpan.FromHours(24)) return Results.BadRequest(new ApiError("Provide a valid Malaysian shift date and start/end times within 24 hours."));
     if (request.StartAt < DateTime.UtcNow || await db.HrAttendanceRecords.AnyAsync(item => item.StaffUserId == request.StaffUserId && item.AttendanceDate == request.AttendanceDate)) return Results.Conflict(new ApiError("Set the schedule before the shift starts. Existing attendance keeps its original schedule."));
     var existing = await db.HrWorkSchedules.FirstOrDefaultAsync(item => item.StaffUserId == request.StaffUserId && item.AttendanceDate == request.AttendanceDate);
@@ -6462,7 +6484,7 @@ hr.MapPost("/work-schedules/generate", async (HrWorkScheduleGenerationRequest re
             StaffUserId = id,
             AttendanceDate = date,
             StartAt = WeeklyHours.Start(date),
-            EndAt = date.ToDateTime(new TimeOnly(10, 0), DateTimeKind.Utc)
+            EndAt = HrWorkflowRules.ScheduledFinish(date, "Broker")
         });
     }
     ApiAudit.Add(db, context.User, $"hr.schedule.generated start={request.StartDate} end={request.EndDate} created={generated.Count}", nameof(HrWorkSchedule), Guid.NewGuid());
@@ -6609,9 +6631,10 @@ hr.MapPost("/attendance-corrections", async (HrCorrectionRequest request, AppDbC
     return Results.Ok(correction);
 });
 
-hr.MapPut("/attendance-corrections/{id:guid}/decision", async (Guid id, HrCorrectionDecision decision, AppDbContext db, HttpContext context) =>
+hr.MapPut("/attendance-corrections/{id:guid}/decision", async (Guid id, HrCorrectionDecision decision, AppDbContext db, UserManager<AppUser> userManager, HttpContext context) =>
 {
     if (!DepartmentAccess.IsHrManager(context.User)) return Results.Forbid();
+    await using var transaction = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync() : null;
     var item = await db.HrAttendanceCorrections.FirstOrDefaultAsync(item => item.Id == id);
     if (item is null) return Results.NotFound();
     var actor = StaffIdentity.CurrentUserId(context);
@@ -6621,22 +6644,26 @@ hr.MapPut("/attendance-corrections/{id:guid}/decision", async (Guid id, HrCorrec
     if (decision.Approve)
     {
         if (await HrWorkflowStore.HasLockedPayroll(db, item.StaffUserId, item.AttendanceDate)) return Results.Conflict(new ApiError("Payroll is under review or locked for this date."));
-        var original = item.AttendanceRecordId is { } recordId ? await db.HrAttendanceRecords.FirstOrDefaultAsync(record => record.Id == recordId) : null;
+        var original = item.AttendanceRecordId is { } recordId ? await AttendanceMinutes.ForUpdate(db, recordId).SingleOrDefaultAsync() : null;
         if (item.AttendanceRecordId is not null && (original is null || original.StaffUserId != item.StaffUserId || original.AttendanceDate != item.AttendanceDate || original.CheckInAt != item.OriginalCheckInAt || original.CheckOutAt != item.OriginalCheckOutAt || original.Status != item.OriginalStatus)) return Results.Conflict(new ApiError("Attendance changed since this request. Reject it and request a fresh correction."));
         var proposedEnd = item.CheckOutAt ?? HrAttendanceAutoCheckoutPolicy.LocalDayEndUtc(item.AttendanceDate);
         var overlaps = await db.HrAttendanceRecords.AnyAsync(record => record.StaffUserId == item.StaffUserId && record.Id != item.AttendanceRecordId && record.CheckInAt != null && record.CheckInAt < proposedEnd && (record.CheckOutAt == null || record.CheckOutAt > item.CheckInAt));
         if (overlaps) return Results.Conflict(new ApiError("These times overlap another attendance session."));
         var source = original ?? new HrAttendanceRecord { StaffUserId = item.StaffUserId, AttendanceDate = item.AttendanceDate };
-        var late = HrWorkflowRules.IsLateCheckIn(item.CheckInAt);
+        var correctionUser = await db.Users.FindAsync(item.StaffUserId);
+        var category = source.EmploymentCategory ?? correctionUser?.CategoryFor(correctionUser is not null && await userManager.IsInRoleAsync(correctionUser, "Sales")) ?? "OfficeAdmin";
+        var late = await AttendanceMinutes.FirstLateAsync(db, item.StaffUserId, item.CheckInAt, category, source.Id) > 0;
         var corrected = source with
         {
             CheckInAt = item.CheckInAt, CheckOutAt = item.CheckOutAt,
             Status = source.Status == HrAttendanceStatus.HalfDay ? source.Status : late ? HrAttendanceStatus.Late : HrAttendanceStatus.Present,
             VerificationMethod = HrAttendanceVerificationMethod.Manual, Notes = item.Reason,
-            ScheduledEndAt = HrWorkflowRules.ScheduledFinish(item.AttendanceDate),
+            EmploymentCategory = category, ScheduledEndAt = source.ScheduledEndAt ?? HrWorkflowRules.ScheduledFinish(item.AttendanceDate, category),
             LateCheckInReason = late ? item.Reason : null,
             EarlyCheckOutReason = item.CheckOutAt is { } correctedEnd && HrWorkflowRules.IsEarlyCheckOut(source, correctedEnd) ? item.Reason : null
         };
+        if (await db.HrTimeReviews.FindAsync(source.Id) is { } review && !AttendanceMinutes.Compatible(corrected, review))
+            return Results.Conflict(new ApiError("These times conflict with recorded lunch or overtime."));
         if (original is null) db.HrAttendanceRecords.Add(corrected); else db.Entry(original).CurrentValues.SetValues(corrected);
     }
     var saved = item with { Status = decision.Approve ? HrCorrectionStatus.Approved : HrCorrectionStatus.Rejected, DecidedBy = actor, DecidedAt = DateTime.UtcNow, DecisionNotes = decision.Notes };
@@ -6650,6 +6677,7 @@ hr.MapPut("/attendance-corrections/{id:guid}/decision", async (Guid id, HrCorrec
     });
     ApiAudit.Add(db, context.User, "hr.attendance.correctionDecided", nameof(HrAttendanceCorrection), item.Id);
     await db.SaveChangesAsync();
+    if (transaction is not null) await transaction.CommitAsync();
     return Results.Ok(saved);
 });
 
@@ -7297,12 +7325,12 @@ app.Run();
 
 public partial class Program;
 
-public sealed record StaffUserResponse(string Id, string Email, string DisplayName, string[] Roles, bool IsActive, BrokerGrade? BrokerGrade = null, string? WorkSchedule = null);
+public sealed record StaffUserResponse(string Id, string Email, string DisplayName, string[] Roles, bool IsActive, BrokerGrade? BrokerGrade = null, string? WorkSchedule = null, string? EmploymentCategory = null);
 
-public sealed record CreateStaffUserRequest(string Email, string DisplayName, string Password, string Role, string? WorkSchedule = null);
+public sealed record CreateStaffUserRequest(string Email, string DisplayName, string Password, string Role, string? WorkSchedule = null, string? EmploymentCategory = null);
 
 public sealed record WeeklyScheduleRequest(string WorkSchedule);
-public sealed record UpdateStaffUserRequest(string DisplayName, string? WorkSchedule = null);
+public sealed record UpdateStaffUserRequest(string DisplayName, string? WorkSchedule = null, string? EmploymentCategory = null);
 
 public sealed record ResetStaffPasswordRequest(string Password);
 

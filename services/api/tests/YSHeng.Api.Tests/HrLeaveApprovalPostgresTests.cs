@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
@@ -383,6 +384,8 @@ public sealed class HrLeaveApprovalPostgresTests
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         Assert.False(await HrBrokerSwaps.Rotation(db).AnyAsync(user => user.Id == id));
+        // Model a fixed schedule already in force on the transition date regardless of the test clock.
+        (await db.Users.SingleAsync(user => user.Id == id)).ScheduleHistoryJson = null;
         var earned = new DateOnly(2026, 12, 15);
         db.HrOfficeAdminDuties.Add(new HrOfficeAdminDuty { SundayDate = earned.AddDays(-2), StaffUserId = id, RestDate = earned });
         await db.SaveChangesAsync();
@@ -390,6 +393,77 @@ public sealed class HrLeaveApprovalPostgresTests
         var saturday = new DateOnly(2099, 1, 3);
         Assert.Equal(0m, (await HrLeaveCalculationService.CalculateAsync(db, id, saturday, saturday, "AM", "PM")).Days);
         Assert.Equal(1m, (await HrLeaveCalculationService.CalculateAsync(db, id, saturday.AddDays(1), saturday.AddDays(1), "AM", "PM")).Days);
+    }
+
+    // Only the owner may claim time and only a different Boss Admin can change approved totals.
+    [HrPostgresFact]
+    public async Task Monthly_minutes_require_independent_review_and_exclude_broker_claims()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var admin = factory.CreateClient();
+        using var staff = factory.CreateClient();
+        var id = await LoginAsync(admin, staff);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var date = HrBusinessClock.Today().AddDays(-1);
+        DateTime At(int h, int m) => date.ToDateTime(new TimeOnly(h, m), DateTimeKind.Utc);
+        var punch = new HrAttendanceRecord { StaffUserId = id, AttendanceDate = date, EmploymentCategory = "OfficeAdmin",
+            CheckInAt = At(2, 1), CheckOutAt = At(11, 30), Status = HrAttendanceStatus.Late };
+        var broker = punch with { Id = Guid.NewGuid(), EmploymentCategory = "Broker", AttendanceDate = date.AddDays(-1),
+            CheckInAt = At(2, 1).AddDays(-1), CheckOutAt = At(11, 30).AddDays(-1) };
+        db.HrAttendanceRecords.AddRange(punch, broker);
+        await db.SaveChangesAsync();
+        const string root = "/api/hr/attendance-minutes";
+        var url = $"{root}/{punch.Id}";
+        var claim = new { action = "ClaimOt", version = 0, minutes = 60, reason = "handover" };
+        Assert.Equal(HttpStatusCode.BadRequest, (await staff.PostAsJsonAsync($"{root}/{broker.Id}", claim)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await admin.PostAsJsonAsync(url, claim)).StatusCode);
+        (await staff.PostAsJsonAsync(url, claim)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await staff.PostAsJsonAsync(url, claim)).StatusCode);
+        var approve = new { action = "ApproveOt", version = 1 };
+        Assert.Equal(HttpStatusCode.Forbidden, (await staff.PostAsJsonAsync(url, approve)).StatusCode);
+        (await admin.PostAsJsonAsync(url, approve)).EnsureSuccessStatusCode();
+        (await staff.PostAsJsonAsync(url, new { action = "ManualBreak", version = 2, breakStart = At(4,0), breakEnd = At(5,16), reason = "missed punch" })).EnsureSuccessStatusCode();
+        (await admin.PostAsJsonAsync(url, new { action = "ApproveBreak", version = 3 })).EnsureSuccessStatusCode();
+        using var result = JsonDocument.Parse(await staff.GetStringAsync($"{root}?month={date:yyyy-MM}"));
+        Assert.Equal(47, result.RootElement.GetProperty("lateMinutes").GetInt32());
+        Assert.Equal(60, result.RootElement.GetProperty("approvedOtMinutes").GetInt32());
+    }
+
+    // Missing lunch blocks checkout until a staff member accounts for the exception.
+    [HrPostgresFact]
+    public async Task Checkout_requires_lunch_or_a_reason_before_redeeming_qr()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var admin = factory.CreateClient();
+        using var staff = factory.CreateClient();
+        var id = await LoginAsync(admin, staff);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var start = DateTime.UtcNow.AddMinutes(-5);
+        var punch = new HrAttendanceRecord { StaffUserId = id, AttendanceDate = HrWorkflowRules.LocalDate(start),
+            EmploymentCategory = "Broker", CheckInAt = start, Status = HrAttendanceStatus.Present };
+        db.HrAttendanceNetworks.Add(new HrAttendanceNetwork { Label = "Test", Cidr = "127.0.0.1/32" });
+        db.HrAttendanceRecords.Add(punch);
+        await db.SaveChangesAsync();
+        using var challenge = await admin.PostAsJsonAsync("/api/hr/attendance/qr/challenges", new {});
+        using var json = JsonDocument.Parse(await challenge.Content.ReadAsStringAsync());
+        var checkout = new { token = json.RootElement.GetProperty("token").GetString(), action = "CheckOut", confirmEarly = true, reason = "half day" };
+        const string redeem = "/api/hr/attendance/qr/redeem";
+        const string office = "/api/hr/attendance/check-out";
+        Assert.Equal(HttpStatusCode.Conflict, (await staff.PostAsJsonAsync(office, checkout)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await staff.PostAsJsonAsync(redeem, checkout)).StatusCode);
+        var url = $"/api/hr/attendance-minutes/{punch.Id}";
+        Assert.Equal(HttpStatusCode.BadRequest, (await staff.PostAsJsonAsync(url, new { action = "NoBreak", version = 0 })).StatusCode);
+        (await staff.PostAsJsonAsync(url, new { action = "NoBreak", version = 0, reason = "half day" })).EnsureSuccessStatusCode();
+        (await staff.PostAsJsonAsync(redeem, checkout)).EnsureSuccessStatusCode();
+        var second = punch with { Id = Guid.NewGuid(), CheckInAt = DateTime.UtcNow };
+        db.HrAttendanceRecords.Add(second);
+        await db.SaveChangesAsync();
+        (await staff.PostAsJsonAsync($"/api/hr/attendance-minutes/{second.Id}", new { action = "StartBreak", version = 0 })).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await staff.PostAsJsonAsync(office, checkout)).StatusCode);
+        (await staff.PostAsJsonAsync($"/api/hr/attendance-minutes/{second.Id}", new { action = "EndBreak", version = 1 })).EnsureSuccessStatusCode();
+        (await staff.PostAsJsonAsync(office, checkout)).EnsureSuccessStatusCode();
     }
 
     private static async Task<HrFactory> CreateFactoryAsync()
@@ -424,10 +498,24 @@ public sealed class HrLeaveApprovalPostgresTests
         return staffJson.RootElement.GetProperty("id").GetString()!;
     }
 
+    private sealed class LocalOffice : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use(async (context, run) =>
+            {
+                context.Connection.RemoteIpAddress = IPAddress.Loopback;
+                await run();
+            });
+            next(app);
+        };
+    }
+
     private sealed class HrFactory(string connectionString) : WebApplicationFactory<Program>
     {
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
+            builder.ConfigureServices(services => services.AddSingleton<IStartupFilter, LocalOffice>());
             builder.UseEnvironment("Testing");
             builder.UseSetting("ConnectionStrings:Default", connectionString);
             builder.UseSetting("SeedData:Enabled", "true");

@@ -904,8 +904,11 @@ public sealed class BusinessRulesTests
     {
         var date = new DateOnly(2026, 9, 20);
         var record = new HrAttendanceRecord { AttendanceDate = date };
-        var lateBoundary = new DateTime(2026, 9, 20, 1, 46, 0, DateTimeKind.Utc);
-        var earlyBoundary = new DateTime(2026, 9, 20, 9, 45, 0, DateTimeKind.Utc);
+        var lateBoundary = new DateTime(2026, 9, 20, 2, 1, 0, DateTimeKind.Utc);
+        var earlyBoundary = new DateTime(2026, 9, 20, 10, 15, 0, DateTimeKind.Utc);
+        Assert.Equal(1, HrWorkflowRules.LateMinutes(new DateTime(2026, 9, 20, 1, 31, 0, DateTimeKind.Utc), "OfficeAdmin"));
+        Assert.Equal(31, HrWorkflowRules.LateMinutes(new DateTime(2026, 9, 20, 1, 31, 0, DateTimeKind.Utc), "GeneralWorker"));
+        Assert.Equal(0, HrWorkflowRules.LateMinutes(lateBoundary, "Broker"));
         Assert.Null(HrWorkflowRules.ValidateLateCheckIn(lateBoundary.AddSeconds(-1), null));
         Assert.NotNull(HrWorkflowRules.ValidateLateCheckIn(lateBoundary, null));
         Assert.NotNull(HrWorkflowRules.ValidateLateCheckIn(lateBoundary, " "));

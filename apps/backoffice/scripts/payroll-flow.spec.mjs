@@ -506,3 +506,23 @@ for (const width of widths.filter(value => [360, 768, 1440].includes(value))) {
     expect(pageErrors).toEqual([]);
   });
 }
+
+test("staff records a break and views monthly OT minutes", async ({ page, context }) => {
+  test.skip(!routes.includes("hr-salary"));
+  await page.clock.setFixedTime(new Date("2026-12-30T04:00:00Z"));
+  await context.addInitScript(() => localStorage.setItem(`ysheng:module-guide:v2:${encodeURIComponent("office-alice:OfficeAdmin")}:${encodeURIComponent("/hr-salary")}`, "seen"));
+  let started = false;
+  await context.route("**/api/**", route => {
+    const req = route.request(); const url = new URL(req.url());
+    if (url.pathname === "/api/auth/me") return route.fulfill({ json: { id: "office-alice", isAuthenticated: true, roles: ["OfficeAdmin"], name: "Alice" } });
+    if (url.pathname === "/api/hr/attendance-minutes" && req.method() === "GET") return route.fulfill({ json: { category: "OfficeAdmin", lateMinutes: 3, approvedOtMinutes: 20, pending: [], rows: [{ attendanceId: "sample", staffName: "Alice", date: "2026-12-30", category: "OfficeAdmin", checkInAt: "2026-12-30T01:33:00Z", scheduledEndAt: "2026-12-30T10:30:00Z", lateMinutes: 3, breakStart: started ? "2026-12-30T04:00:00Z" : null, version: started ? 2 : 1, canClaimOt: false }] } });
+    if (url.pathname === "/api/hr/attendance-minutes/sample" && req.method() === "POST") { expect(req.postDataJSON()).toMatchObject({ action: "StartBreak", version: 1 }); started = true; return route.fulfill({ status: 204 }); }
+    return route.fulfill({ json: fixtureTemplate[url.pathname] ?? [] });
+  });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto("/hr-salary");
+  const panel = page.getByRole("region", { name: /Attendance minutes/ });
+  await expect(panel).toContainText("20 min");
+  await panel.getByRole("button", { name: /Start break/ }).click();
+  await expect(panel.getByRole("button", { name: /End break/ })).toBeVisible();
+});

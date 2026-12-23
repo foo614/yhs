@@ -6,6 +6,9 @@ namespace YSHeng.Api.Data;
 public sealed class AppUser : IdentityUser
 {
     public string DisplayName { get; set; } = "";
+    public string? EmploymentCategory { get; set; }
+    public string CategoryFor(bool broker) => EmploymentCategory ?? (broker ? "Broker" : "OfficeAdmin");
+    public static bool ValidCategory(string? category) => category is null or "OfficeAdmin" or "GeneralWorker" or "Broker";
     public string? WorkSchedule { get; set; }
     public string? ScheduleHistoryJson { get; set; }
     public string ScheduleFor(bool broker) => broker && WorkSchedule is null or "BrokerRotation"

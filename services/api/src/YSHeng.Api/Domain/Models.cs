@@ -1029,8 +1029,27 @@ public sealed record HrAttendanceRecord
     public string? OfficeNetworkLabel { get; init; }
     public DateTime? ScheduledEndAt { get; init; }
     public string? EarlyCheckOutReason { get; init; }
+    public string? EmploymentCategory { get; init; }
     public string? LateCheckInReason { get; init; }
     public string? Notes { get; init; }
+}
+
+// One review per attendance session. Kept outside payroll and ordinary attendance responses.
+public sealed class HrTimeReview
+{
+    public Guid Id { get; set; }
+    public int Version { get; set; }
+    public DateTime? BreakStart { get; set; }
+    public DateTime? BreakEnd { get; set; }
+    public string? BreakReason { get; set; }
+    public string? BreakStatus { get; set; }
+    public string? BreakReviewer { get; set; }
+    public DateTime? BreakReviewedAt { get; set; }
+    public int? OtMinutes { get; set; }
+    public string? OtReason { get; set; }
+    public string? OtStatus { get; set; }
+    public string? OtReviewer { get; set; }
+    public DateTime? OtReviewedAt { get; set; }
 }
 
 public sealed record HrAttendanceQrChallenge
