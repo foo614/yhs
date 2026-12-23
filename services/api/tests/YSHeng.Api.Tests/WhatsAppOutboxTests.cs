@@ -1585,6 +1585,43 @@ public sealed class WhatsAppOutboxTests
         Assert.Null((await db.WhatsAppOutbox.AsNoTracking().SingleAsync()).ProviderMessageId);
     }
 
+    // The assistant callback receives both command replies and outbound staff alerts.
+    [Fact]
+    public async Task Assistant_callback_tracks_staff_notice_receipts_only_and_retries_an_acceptance_race()
+    {
+        await using var fixture = await Fixture.Create(); await using var db = fixture.Open();
+        var assistant = StaffAssistant(testMode: false);
+        await AddStaffBinding(db, assistant);
+        var binding = await db.WhatsAppStaffBindings.SingleAsync();
+        var item = WhatsAppDispatchTestData.Item() with { State = "Sending", Audience = "Staff",
+            EventKind = "staff.notification", StaffBindingId = binding.Id, StaffUserId = binding.StaffUserId, LeaseUntil = Now + 30 };
+        db.WhatsAppOutbox.Add(item);
+        await db.SaveChangesAsync();
+        using var delivered = JsonDocument.Parse(Callback(status: "delivered"));
+        Assert.False(await WhatsAppStaffWebhook.ProcessAsync(db, assistant, delivered.RootElement, Now));
+        db.Entry(item).CurrentValues.SetValues(item with { State = "Accepted", ProviderMessageId = "wamid.business" });
+        await db.SaveChangesAsync();
+        using var wrong = JsonDocument.Parse(Callback(status: "read", sender: "999"));
+        Assert.True(await WhatsAppStaffWebhook.ProcessAsync(db, assistant, wrong.RootElement, Now));
+        Assert.Equal("Accepted", (await db.WhatsAppOutbox.AsNoTracking().SingleAsync()).State);
+        foreach (var state in new[] { "delivered", "read", "sent", "delivered" })
+        {
+            using var callback = JsonDocument.Parse(Callback(status: state));
+            Assert.True(await WhatsAppStaffWebhook.ProcessAsync(db, assistant, callback.RootElement, Now));
+        }
+        var result = await db.WhatsAppOutbox.AsNoTracking().SingleAsync();
+        Assert.Equal("Read", result.State);
+        Assert.Equal(Now, result.DeliveredAt);
+        Assert.Equal(Now, result.ReadAt);
+        Assert.Single(await db.AuditLogs.Where(row => row.Action == "whatsapp.Delivered").ToListAsync());
+        var customer = WhatsAppDispatchTestData.Item() with { State = "Accepted", IdempotencyKey = "customer-check", ProviderMessageId = "wamid.customer" };
+        db.WhatsAppOutbox.Add(customer);
+        await db.SaveChangesAsync();
+        using var other = JsonDocument.Parse(Callback(status: "read", id: "wamid.customer"));
+        Assert.True(await WhatsAppStaffWebhook.ProcessAsync(db, assistant, other.RootElement, Now));
+        Assert.Equal("Accepted", (await db.WhatsAppOutbox.AsNoTracking().SingleAsync(row => row.Id == customer.Id)).State);
+    }
+
     private static string Callback(string? status = null, string command = "stop", string sender = "12345", string id = "wamid.business") =>
         System.Text.Json.JsonSerializer.Serialize(new { @object = "whatsapp_business_account", entry = new[] { new { id = "45678", changes = new[] { new
         {
