@@ -1364,7 +1364,7 @@ try {
             });
             await expect(shiftDialog).toBeHidden();
             await expect(shiftAgenda).toContainText("09:30–18:30");
-            await expect(page.locator(".staffShiftWeekPeople").getByRole("button", { name: /09:30–18:00/ })).toHaveAttribute("aria-pressed", "true");
+            await expect(page.locator(".staffShiftWeekPeople").getByRole("button", { name: /09:30–18:30/ })).toHaveAttribute("aria-pressed", "true");
             await page.getByRole("button", { name: /Auto-generate Broker roster/ }).click();
             const rosterDialog = page.getByRole("dialog", { name: /Auto-generate Broker roster/ });
             await expect(rosterDialog.getByLabel(/Roster from/)).toHaveValue(selectedDate);
