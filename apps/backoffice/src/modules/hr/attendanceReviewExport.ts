@@ -35,6 +35,8 @@ function addPayroll(book: ExcelJS.Workbook, slips: HrPayslip[], rows: StaffAtten
     "Manual deductions", "Employee EPF", "Employee SOCSO", "Employee EIS", "PCB", "Total deductions", "Calculated pay", "Statutory inputs",
     "Employer EPF", "Employer SOCSO", "Employer EIS", "Unpaid leave days", "Salary divisor", "Reviewed credited days", "Calendar days", "NRIC"]);
   const names = new Map(rows.map(row => [row.id, row.name]));
+  // Keep formula references stable and expose rates only for historical hourly payslips.
+  ws.getColumn("G").hidden = !slips.some(slip => slip.employmentType === "Hourly");
   const byStaff = new Map(slips.map(slip => [slip.staffUserId, slip]));
   const labels = new Map<string, string>();
   const unresolved = new Map(rows.map(row => [row.id, { name: row.name, reason: "No payslip prepared" }]));
