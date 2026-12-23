@@ -383,6 +383,8 @@ public sealed class HrLeaveApprovalPostgresTests
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         Assert.False(await HrBrokerSwaps.Rotation(db).AnyAsync(user => user.Id == id));
+        // Model a fixed schedule already in force on the transition date regardless of the test clock.
+        (await db.Users.SingleAsync(user => user.Id == id)).ScheduleHistoryJson = null;
         var earned = new DateOnly(2026, 12, 15);
         db.HrOfficeAdminDuties.Add(new HrOfficeAdminDuty { SundayDate = earned.AddDays(-2), StaffUserId = id, RestDate = earned });
         await db.SaveChangesAsync();
@@ -390,6 +392,41 @@ public sealed class HrLeaveApprovalPostgresTests
         var saturday = new DateOnly(2099, 1, 3);
         Assert.Equal(0m, (await HrLeaveCalculationService.CalculateAsync(db, id, saturday, saturday, "AM", "PM")).Days);
         Assert.Equal(1m, (await HrLeaveCalculationService.CalculateAsync(db, id, saturday.AddDays(1), saturday.AddDays(1), "AM", "PM")).Days);
+    }
+
+    // Only the owner may claim time and only a different Boss Admin can change approved totals.
+    [HrPostgresFact]
+    public async Task Monthly_minutes_require_independent_review_and_exclude_broker_claims()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var admin = factory.CreateClient();
+        using var staff = factory.CreateClient();
+        var id = await LoginAsync(admin, staff);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var date = HrBusinessClock.Today().AddDays(-1);
+        DateTime At(int h, int m) => date.ToDateTime(new TimeOnly(h, m), DateTimeKind.Utc);
+        var punch = new HrAttendanceRecord { StaffUserId = id, AttendanceDate = date, EmploymentCategory = "OfficeAdmin",
+            CheckInAt = At(2, 1), CheckOutAt = At(11, 30), Status = HrAttendanceStatus.Late };
+        var broker = punch with { Id = Guid.NewGuid(), EmploymentCategory = "Broker", AttendanceDate = date.AddDays(-1),
+            CheckInAt = At(2, 1).AddDays(-1), CheckOutAt = At(11, 30).AddDays(-1) };
+        db.HrAttendanceRecords.AddRange(punch, broker);
+        await db.SaveChangesAsync();
+        const string root = "/api/hr/attendance-minutes";
+        var url = $"{root}/{punch.Id}";
+        var claim = new { action = "ClaimOt", version = 0, minutes = 60, reason = "handover" };
+        Assert.Equal(HttpStatusCode.BadRequest, (await staff.PostAsJsonAsync($"{root}/{broker.Id}", claim)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await admin.PostAsJsonAsync(url, claim)).StatusCode);
+        (await staff.PostAsJsonAsync(url, claim)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await staff.PostAsJsonAsync(url, claim)).StatusCode);
+        var approve = new { action = "ApproveOt", version = 1 };
+        Assert.Equal(HttpStatusCode.Forbidden, (await staff.PostAsJsonAsync(url, approve)).StatusCode);
+        (await admin.PostAsJsonAsync(url, approve)).EnsureSuccessStatusCode();
+        (await staff.PostAsJsonAsync(url, new { action = "ManualBreak", version = 2, breakStart = At(4,0), breakEnd = At(5,16), reason = "missed punch" })).EnsureSuccessStatusCode();
+        (await admin.PostAsJsonAsync(url, new { action = "ApproveBreak", version = 3 })).EnsureSuccessStatusCode();
+        using var result = JsonDocument.Parse(await staff.GetStringAsync($"{root}?month={date:yyyy-MM}"));
+        Assert.Equal(47, result.RootElement.GetProperty("lateMinutes").GetInt32());
+        Assert.Equal(60, result.RootElement.GetProperty("approvedOtMinutes").GetInt32());
     }
 
     private static async Task<HrFactory> CreateFactoryAsync()

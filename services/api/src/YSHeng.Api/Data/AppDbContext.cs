@@ -50,6 +50,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
     public DbSet<PaymentVoucher> PaymentVouchers => Set<PaymentVoucher>();
     public DbSet<CashHandover> CashHandovers => Set<CashHandover>();
     public DbSet<OfficialReceipt> OfficialReceipts => Set<OfficialReceipt>();
+    public DbSet<HrTimeReview> HrTimeReviews => Set<HrTimeReview>();
     public DbSet<HrAttendanceRecord> HrAttendanceRecords => Set<HrAttendanceRecord>();
     public DbSet<HrAttendanceQrChallenge> HrAttendanceQrChallenges => Set<HrAttendanceQrChallenge>();
     public DbSet<HrAttendanceQrRedemption> HrAttendanceQrRedemptions => Set<HrAttendanceQrRedemption>();
@@ -298,6 +299,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
             .HasFilter("\"BookingDepositId\" IS NOT NULL").IsUnique();
         builder.Entity<OfficialReceipt>().HasOne<BookingDeposit>().WithMany()
             .HasForeignKey(receipt => receipt.BookingDepositId).OnDelete(DeleteBehavior.Restrict);
+        builder.Entity<HrTimeReview>().Property(row => row.Version).IsConcurrencyToken();
+        builder.Entity<HrTimeReview>().HasOne<HrAttendanceRecord>().WithOne().HasForeignKey<HrTimeReview>(row => row.Id).OnDelete(DeleteBehavior.Restrict);
         builder.Entity<HrAttendanceRecord>().HasIndex(record => new { record.StaffUserId, record.AttendanceDate });
         builder.Entity<HrAttendanceQrChallenge>().HasIndex(challenge => challenge.ExpiresAt);
         builder.Entity<HrAttendanceQrRedemption>().HasIndex(redemption => new { redemption.ChallengeId, redemption.StaffUserId, redemption.Action }).IsUnique();

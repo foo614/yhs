@@ -987,6 +987,12 @@ public static class SeedData
                 "PeerStartAt" timestamp with time zone NOT NULL, "PeerEndAt" timestamp with time zone NOT NULL,
                 "Status" integer NOT NULL, "CreatedAt" timestamp with time zone NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS "HrTimeReviews" (
+                "Id" uuid PRIMARY KEY REFERENCES "HrAttendanceRecords" ("Id") ON DELETE RESTRICT,
+                "Version" integer NOT NULL, "BreakStart" timestamptz, "BreakEnd" timestamptz,
+                "BreakReason" text, "BreakStatus" text, "BreakReviewer" text, "BreakReviewedAt" timestamptz,
+                "OtMinutes" integer, "OtReason" text, "OtStatus" text, "OtReviewer" text, "OtReviewedAt" timestamptz
+            );
             CREATE TABLE IF NOT EXISTS "HrAttendanceCorrections" (
                 "Id" uuid PRIMARY KEY, "AttendanceRecordId" uuid NULL, "StaffUserId" text NOT NULL,
                 "AttendanceDate" date NOT NULL, "OriginalCheckInAt" timestamp with time zone NULL,
@@ -1000,6 +1006,7 @@ public static class SeedData
             CREATE INDEX IF NOT EXISTS "IX_HrAttendanceCorrections_StaffUserId_AttendanceDate" ON "HrAttendanceCorrections" ("StaffUserId", "AttendanceDate");
             ALTER TABLE "HrAttendanceRecords" ADD COLUMN IF NOT EXISTS "ScheduledEndAt" timestamp with time zone NULL;
             ALTER TABLE "HrAttendanceRecords" ADD COLUMN IF NOT EXISTS "EarlyCheckOutReason" text NULL;
+            ALTER TABLE "HrAttendanceRecords" ADD COLUMN IF NOT EXISTS "EmploymentCategory" text NULL;
             ALTER TABLE "HrAttendanceRecords" ADD COLUMN IF NOT EXISTS "LateCheckInReason" text NULL;
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "EmployeeEpf" numeric NULL;
             ALTER TABLE "HrPayslips" ADD COLUMN IF NOT EXISTS "EmployerEpf" numeric NULL;
@@ -1417,6 +1424,7 @@ public static class SeedData
             CREATE UNIQUE INDEX IF NOT EXISTS "UX_SettlementReplacement" ON "SettlementReminders" ("ReplacesSettlementId") WHERE "ReplacesSettlementId" IS NOT NULL;
             CREATE UNIQUE INDEX IF NOT EXISTS "UX_SettlementPaymentDocument" ON "SettlementReminders" ("PaymentDocumentId") WHERE "PaymentDocumentId" IS NOT NULL;
 
+            ALTER TABLE "AspNetUsers" ADD COLUMN IF NOT EXISTS "EmploymentCategory" text NULL;
             ALTER TABLE "AspNetUsers" ADD COLUMN IF NOT EXISTS "WorkSchedule" text NULL;
             ALTER TABLE "AspNetUsers" ADD COLUMN IF NOT EXISTS "ScheduleHistoryJson" text NULL;
             ALTER TABLE "AspNetUsers" ADD COLUMN IF NOT EXISTS "BrokerGrade" integer NULL;

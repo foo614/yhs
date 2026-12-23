@@ -1948,6 +1948,7 @@ export const updateWeeklySchedule = (staffUserId: string, workSchedule: string) 
   request<void>(`/api/hr/weekly-schedules/${encodeURIComponent(staffUserId)}`, { method: "PUT", body: JSON.stringify({ workSchedule }) });
 
 export type StaffUser = {
+  employmentCategory?: string;
   workSchedule?: string;
   id: string;
   email: string;
@@ -2123,6 +2124,7 @@ export type AiUsageLimitSnapshot = {
 export type UpdateAiServiceLimitRequest = Pick<AiServiceLimit, "isEnabled" | "monthlyRequestLimit" | "perStaffDailyRequestLimit">;
 
 export type CreateStaffUserRequest = {
+  employmentCategory?: string;
   workSchedule?: string;
   email: string;
   displayName: string;
@@ -2135,6 +2137,7 @@ export type UpdateStaffUserRolesRequest = {
 };
 
 export type UpdateStaffUserRequest = {
+  employmentCategory?: string;
   workSchedule?: string;
   displayName: string;
 };
@@ -3933,7 +3936,7 @@ export async function reviewOcrJob(jobId: string, result: OcrReviewedResult, not
   });
 }
 
-async function request<T = unknown>(path: string, init: RequestInit = {}, errorMessage = `Request failed with status`): Promise<T> {
+export async function request<T = unknown>(path: string, init: RequestInit = {}, errorMessage = `Request failed with status`): Promise<T> {
   const headers = {
     ...(init.body && !(init.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
     ...init.headers

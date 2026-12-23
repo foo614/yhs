@@ -106,7 +106,7 @@ function FixedScheduleCalendar({ date, onSelectDate, workSchedules, loadMonth, c
   const dayRest = date >= today ? restOn(dayjs(date)) : [];
   return <Space orientation="vertical" className="fullWidth" size={12}>
     {canManage && <div className="hrEntryActions"><Button onClick={() => setEditing(true)}>Change weekly rest / 更改每周休息日</Button></div>}
-    <Typography.Text type="secondary">09:30–18:00 · Includes previously earned rest days. / 包含已获补休。</Typography.Text>
+    <Typography.Text type="secondary">Includes previously earned rest days. / 包含已获补休。</Typography.Text>
     <StaffLeaveCalendar date={date} onSelectDate={onSelectDate} loadMonth={loadMonth} markers={markers} legend={[restMarker]}
       selectedDayShifts={<section className="staffLeaveAgenda" aria-labelledby="fixed-rest-agenda-title">
         <div className="staffLeaveAgendaHeader"><div><h3 id="fixed-rest-agenda-title">Weekly rest / 每周休息日</h3><p>{dayjs(date).format("ddd, D MMM YYYY")}</p></div></div>
@@ -295,11 +295,11 @@ function StaffShifts({ currentUser, staff, loadLeaveMonth, onChanged, date, onSe
       initialValues={scheduleEntry.shift ? { staffUserId: scheduleEntry.shift.staffUserId } : undefined}
       onFinish={async values => {
         await saveHrWorkSchedule({ staffUserId: values.staffUserId, attendanceDate: date,
-          startAt: malaysiaUtc(selectedDay.hour(9).minute(30)), endAt: malaysiaUtc(selectedDay.hour(18).minute(0)) });
+          startAt: malaysiaUtc(selectedDay.hour(9).minute(30)), endAt: malaysiaUtc(selectedDay.hour(18).minute(30)) });
         await refreshAfterScheduleSave();
       }}>
       <Form.Item name="staffUserId" label="Broker / 经纪人" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={scheduleEntry.shift ? [{ value: scheduleEntry.shift.staffUserId, label: name(scheduleEntry.shift.staffUserId) }] : addShiftOptions} disabled={Boolean(scheduleEntry.shift)} /></Form.Item>
-      <Typography.Text>Working hours / 工作时间 · 9:30 AM – 6:00 PM</Typography.Text>
+      <Typography.Text>Working hours / 工作时间 · 9:30 AM – 6:30 PM</Typography.Text>
     </HrEntryDialog>}
   </Space>;
 }

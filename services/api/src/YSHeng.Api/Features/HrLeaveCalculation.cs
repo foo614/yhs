@@ -59,7 +59,7 @@ internal static class WeeklyHours
     {
         var rotation = HrBrokerSwaps.Members(db).Select(user => user.Id);
         var staff = await db.Users.AsNoTracking().Where(user => onlyStaff == null || user.Id == onlyStaff)
-            .Select(user => new { user.Id, user.LockoutEnd, user.WorkSchedule, Rotates = rotation.Contains(user.Id) }).ToListAsync(token);
+            .Select(user => new { user.Id, user.LockoutEnd, user.WorkSchedule, user.EmploymentCategory, Rotates = rotation.Contains(user.Id) }).ToListAsync(token);
         var assigned = schedules.Where(item => item.AttendanceDate == today).Select(item => item.StaffUserId).ToHashSet();
         schedules.RemoveAll(item => item.AttendanceDate == today);
         var earnedRest = await db.HrOfficeAdminDuties.Where(item => item.SundayDate < EffectiveFrom && item.RestDate == today)
@@ -70,7 +70,8 @@ internal static class WeeklyHours
             if (user.LockoutEnd > DateTimeOffset.UtcNow || earnedRest.Contains(user.Id)) continue;
             if (user.Rotates ? !assigned.Contains(user.Id) : holiday || today.DayOfWeek == RestDay(user.WorkSchedule)) continue;
             schedules.Add(new HrWorkSchedule { StaffUserId = user.Id, AttendanceDate = today,
-                StartAt = Start(today), EndAt = HrWorkflowRules.ScheduledFinish(today) });
+                StartAt = user.EmploymentCategory == "GeneralWorker" ? Start(today).AddMinutes(-30) : Start(today),
+                EndAt = HrWorkflowRules.ScheduledFinish(today, user.EmploymentCategory ?? "OfficeAdmin") });
         }
     }
 }

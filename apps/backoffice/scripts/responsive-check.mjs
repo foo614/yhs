@@ -31,6 +31,7 @@ const fixtures = {
   "/api/leads": [{ id: "test-lead", vehicleId: vehicle.id, customerName: "Synthetic Customer With A Longer Display Name", phone: "0000000000", status: "New", createdAt: "2026-09-01T10:00:00Z", message: "Please arrange a viewing and explain the available finance options." }],
   "/api/deliveries/workboard": [{ id: "test-delivery", vehicleId: vehicle.id, plateNumber: vehicle.plateNumber, vehicleLabel: "2024 Toyota Corolla Cross Hybrid Premium", customerName: "Synthetic Customer With A Longer Display Name", picName: "Layout Test", status: "PreparingDocuments", stage: "ClearDocuments", stageLabel: "Clear documents", nextAction: "Check insurance and road tax documents", scheduledDate: "2026-09-20", deliveryType: "Standard", financeCleared: false, canRelease: false, terminal: false, missingCategories: ["Policy", "RoadTaxReceipt"], evidence: [], polishDone: true, tintedDone: true, washDone: true, documentsPrepared: false, inspectionDone: true, notificationSent: false, twoDayNoticeSent: false, insuranceHandled: false, roadTaxHandled: false, windscreenInsuranceHandled: false }],
   "/api/dashboard/summary": { totalStock: 1, pendingLoan: 1, outstandingPayment: 0, settlementDue: 0, repairCost: 1200, estimatedProfit: 16800, vehicleAging: 0, agingBuckets: [], topSupplier: "Synthetic supplier", salesPerformance: 0, stockStatusMix: [], stockOwnerMix: [], moneyRiskBreakdown: [], workflowBlockers: { byType: [], dueBuckets: [] }, salesFunnel: { stages: [], conversionRate: 0 }, topEnquiredVehicles: [], repairCostByVehicle: [], topSellingModels: [], leadTrend: [], leadsAwaitingFirstResponse: 1, repairWorkInProgress: [], realisedProfit: 0, monthlyProfitTrend: [], profitBreakdown: [], supplierSpendTop: [], totalSales: 0, actualProfit: 0, outstandingCollection: 0, settlementDueAmount: 0, refurbishment: { finalRepairSpend: 1200, vehicleCount: 1, averageSpendPerVehicle: 1200, workInProgressCount: 1, overdueWorkCount: 0, highestCostVehicles: [] } },
+  "/api/hr/attendance-minutes": { category: "OfficeAdmin", rows: [], pending: [], lateMinutes: 0, approvedOtMinutes: 0 },
   "/api/hr/dashboard": { checkedInToday: 0, checkedOutToday: 0, openSessionsToday: 0, officeQrSessionsToday: 0, manualSessionsToday: 0, outstationSessionsToday: 0, pendingBusinessTripRequests: 0, activeOutstationToday: 0, upcomingApprovedTrips: 0 },
   "/api/hr/notifications": [{ id: "test-attendance-notice", message: "Synthetic correction approved.", createdAt: "2026-11-01T08:00:00Z" }],
   "/api/hr/broker-rest-day-reviews": [],
@@ -1359,10 +1360,10 @@ try {
             await shiftDialog.getByRole("button", { name: /Save schedule/ }).click();
             expect((await shiftSave).postDataJSON()).toMatchObject({
               staffUserId: "responsive-test", attendanceDate: selectedDate,
-              startAt: `${selectedDate}T01:30:00.000Z`, endAt: `${selectedDate}T10:00:00.000Z`
+              startAt: `${selectedDate}T01:30:00.000Z`, endAt: `${selectedDate}T10:30:00.000Z`
             });
             await expect(shiftDialog).toBeHidden();
-            await expect(shiftAgenda).toContainText("09:30–18:00");
+            await expect(shiftAgenda).toContainText("09:30–18:30");
             await expect(page.locator(".staffShiftWeekPeople").getByRole("button", { name: /09:30–18:00/ })).toHaveAttribute("aria-pressed", "true");
             await page.getByRole("button", { name: /Auto-generate Broker roster/ }).click();
             const rosterDialog = page.getByRole("dialog", { name: /Auto-generate Broker roster/ });

@@ -5153,11 +5153,12 @@ public static class HrWorkflowRules
 
     public static string CorrectionPendingMessage(DateOnly date) => $"Manual attendance correction needs review: {date:yyyy-MM-dd}";
     public static string CorrectionDecisionMessage(DateOnly date, HrCorrectionStatus status) => $"Manual attendance correction {(status == HrCorrectionStatus.Approved ? "approved" : "rejected")}: {date:yyyy-MM-dd}";
-    // The approved company schedule is 09:30-18:00 Malaysia time, with a
-    // fifteen-minute grace period. Evaluate whole minutes as shown in the UI.
-    public static bool IsLateCheckIn(DateTime now) => now.AddHours(8).TimeOfDay >= new TimeSpan(9, 46, 0);
+    public static int LateMinutes(DateTime now, string category) => category == "Broker" ? 0 :
+        Math.Max(0, (int)(now.AddHours(8).TimeOfDay - (category == "GeneralWorker" ? new TimeSpan(9, 0, 0) : new TimeSpan(9, 30, 0))).TotalMinutes);
+    public static bool IsLateCheckIn(DateTime now) => LateMinutes(now, "OfficeAdmin") > 30;
     public static DateTime ScheduledFinish(DateOnly date) => DateTime.SpecifyKind(date.ToDateTime(new TimeOnly(10, 0)), DateTimeKind.Utc);
-    public static bool IsEarlyCheckOut(HrAttendanceRecord record, DateTime now) => now < ScheduledFinish(record.AttendanceDate).AddMinutes(-15);
+    public static DateTime ScheduledFinish(DateOnly date, string category) => date.ToDateTime(new TimeOnly(10, category == "GeneralWorker" ? 0 : 30), DateTimeKind.Utc);
+    public static bool IsEarlyCheckOut(HrAttendanceRecord record, DateTime now) => now < (record.ScheduledEndAt ?? ScheduledFinish(record.AttendanceDate, record.EmploymentCategory ?? "OfficeAdmin")).AddMinutes(-15);
     public static string? ValidateLateCheckIn(DateTime now, string? reason) =>
         IsLateCheckIn(now) && string.IsNullOrWhiteSpace(reason) ? "Enter a reason for late check-in." : null;
     public static string? ValidateEarlyCheckOut(HrAttendanceRecord record, DateTime now, HrCheckOutRequest? request) =>

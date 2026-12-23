@@ -367,6 +367,11 @@ function browserModuleGuideStorage(): Storage | null {
 }
 
 const staffRoles: StaffRole[] = assignableStaffRoles;
+const categoryOptions = [
+  { value: "OfficeAdmin", label: "Office Admin" },
+  { value: "GeneralWorker", label: "General Worker" },
+  { value: "Broker", label: "Broker" }
+];
 const weeklyOptions = [
   { value: "SundayOff", label: "Fixed – Sunday off" },
   { value: "SaturdayOff", label: "Fixed – Saturday off" },
@@ -5805,6 +5810,7 @@ function AdminPage({
     { title: "Email", dataIndex: "email", width: 260 },
     { title: "Status", dataIndex: "isActive", width: 110, render: (isActive: boolean) => <Tag color={isActive ? "green" : "red"}>{isActive ? "Active" : "Disabled"}</Tag> },
     { title: "WhatsApp", width: 240, render: (_, row) => staffWhatsAppStatus(row.id) },
+    { title: "Employment Category / 员工类别", key: "employmentCategory", width: 145, render: (_, row) => categoryOptions.find(option => option.value === (row.employmentCategory ?? (row.roles.includes("Sales") ? "Broker" : "OfficeAdmin")))?.label },
     { title: "Work Schedule / 工作安排", key: "workSchedule", width: 155, render: (_, row) => weeklyOptions.find(option => option.value === scheduleFor(row))?.label },
     { title: "Roles / 角色", dataIndex: "roles", width: 170, render: (roles: StaffRole[]) => <Space wrap>{roles.map((role) => <Tag key={role}>{roleLabel(role)}</Tag>)}</Space> },
     {
@@ -5991,7 +5997,7 @@ function AdminPage({
                     key={selectedEditStaffUser ? selectedEditStaffUser.id + selectedEditStaffUser.roles.join() : "staff-edit-drawer"}
                     layout="vertical"
                     className="drawerForm"
-                    initialValues={selectedEditStaffUser ? { id: selectedEditStaffUser.id, workSchedule: scheduleFor(selectedEditStaffUser), displayName: selectedEditStaffUser.displayName, brokerGrade: selectedEditStaffUser.brokerGrade ?? undefined } : {}}
+                    initialValues={selectedEditStaffUser ? { id: selectedEditStaffUser.id, employmentCategory: selectedEditStaffUser.employmentCategory ?? (selectedEditStaffUser.roles.includes("Sales") ? "Broker" : "OfficeAdmin"), workSchedule: scheduleFor(selectedEditStaffUser), displayName: selectedEditStaffUser.displayName, brokerGrade: selectedEditStaffUser.brokerGrade ?? undefined } : {}}
                     onFinish={async (values) => {
                       if (!selectedEditStaffUser) {
                         message.warning("Select a staff user before updating.");
@@ -5999,6 +6005,7 @@ function AdminPage({
                       }
 
                       const staffUser: UpdateStaffUserRequest = {
+                        employmentCategory: values.employmentCategory,
                         workSchedule: values.workSchedule,
                         displayName: values.displayName
                       };
@@ -6010,7 +6017,7 @@ function AdminPage({
 
                       const grade = (values.brokerGrade as BrokerGrade | undefined) ?? null;
                       try {
-                        if (staffUser.workSchedule !== scheduleFor(selectedEditStaffUser) || normalizeBusinessTextValue("displayName", staffUser.displayName) !== normalizeBusinessTextValue("displayName", selectedEditStaffUser.displayName))
+                        if (staffUser.employmentCategory !== (selectedEditStaffUser.employmentCategory ?? (selectedEditStaffUser.roles.includes("Sales") ? "Broker" : "OfficeAdmin")) || staffUser.workSchedule !== scheduleFor(selectedEditStaffUser) || normalizeBusinessTextValue("displayName", staffUser.displayName) !== normalizeBusinessTextValue("displayName", selectedEditStaffUser.displayName))
                           await onUpdateStaffUser(selectedEditStaffUser.id, staffUser);
                         if (selectedEditStaffUser.roles.includes("Sales") && grade !== (selectedEditStaffUser.brokerGrade ?? null))
                           await onUpdateStaffBrokerGrade(selectedEditStaffUser.id, grade);
@@ -6042,6 +6049,7 @@ function AdminPage({
                         placeholder="Select at least one department role"
                       />
                     </Form.Item>
+                    <Form.Item name="employmentCategory" label="Employment Category / 员工类别" rules={[{ required: true }]}><Select options={categoryOptions} /></Form.Item>
                     <Form.Item name="workSchedule" label="Work Schedule / 工作安排">
                       <Select options={selectedEditStaffUser?.roles.includes("Sales") ? weeklyOptions : weeklyOptions.slice(0, 2)} />
                     </Form.Item>
@@ -6134,15 +6142,16 @@ function AdminPage({
                   name="staffCreate" form={createStaffForm} clearOnDestroy
                   layout="vertical"
                   className="modalForm formGrid"
-                  initialValues={{ role: "Sales", workSchedule: "BrokerRotation" }}
+                  initialValues={{ role: "Sales", employmentCategory: "Broker", workSchedule: "BrokerRotation" }}
                   onValuesChange={(changed) => {
-                    if (changed.role) createStaffForm.setFieldValue("workSchedule", changed.role === "Sales" ? "BrokerRotation" : "SundayOff");
+                    if (changed.role) { createStaffForm.setFieldValue("workSchedule", changed.role === "Sales" ? "BrokerRotation" : "SundayOff"); createStaffForm.setFieldValue("employmentCategory", changed.role === "Sales" ? "Broker" : "OfficeAdmin"); }
                   }}
                   onFinish={(values) => {
                     const staffUser: CreateStaffUserRequest = {
                       email: values.email,
                       displayName: values.displayName,
                       password: values.password,
+                      employmentCategory: values.employmentCategory,
                       workSchedule: values.workSchedule,
                       role: values.role
                     };
@@ -6160,6 +6169,7 @@ function AdminPage({
                   <Form.Item name="email" label="Email" rules={[{ required: true, type: "email" }]}><Input /></Form.Item>
                   <Form.Item name="password" label="Initial Password" rules={[{ required: true, min: 8 }]}><Input.Password /></Form.Item>
                   <Form.Item name="role" label="Department Role"><Select options={staffRoleOptions} /></Form.Item>
+                  <Form.Item name="employmentCategory" label="Employment Category / 员工类别" rules={[{ required: true }]}><Select options={categoryOptions} /></Form.Item>
                   <Form.Item noStyle shouldUpdate={(prev, next) => prev.role !== next.role}>
                     {({ getFieldValue }) => <Form.Item name="workSchedule" label="Work Schedule / 工作安排">
                       <Select options={getFieldValue("role") === "Sales" ? weeklyOptions : weeklyOptions.slice(0, 2)} />

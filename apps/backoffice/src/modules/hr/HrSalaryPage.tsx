@@ -1,3 +1,4 @@
+import { AttendanceMinutes } from "./AttendanceMinutes";
 import { isOfficeAdminOnly } from "../../access";
 import { HrEntryDialog } from "./HrEntryDialog";
 import { BusinessDialog } from "../shared/BusinessDialog";
@@ -1359,6 +1360,7 @@ export function HrSalaryPage({
             label: tabLabel("Attendance / 打卡记录", attendance.length),
             children: <div className="hrAttendanceWorkspace">
               {personalPunch}
+              <AttendanceMinutes isBoss={isBossAdmin} revision={JSON.stringify(attendance)} />
               {isOfficeOnly ? punchLog :
                 <HrAttendanceDashboard staff={isHrManager ? staffUsers : undefined} summary={attendanceDashboard}
                   punchLog={punchLog} onReviewAttendance={() => setActiveTab("corrections")} />}
@@ -1829,7 +1831,7 @@ export function HrSalaryPage({
         ]} />
       </BusinessDialog>}
       <Modal width={dialogWidths.compact} centered mask={{ closable: false }} title="Late check-in / 迟到打卡" zIndex={2100} open={Boolean(lateAction)} confirmLoading={clockBusy} onCancel={() => setLateAction(undefined)} onOk={() => lateForm.submit()} okText="Confirm check in / 确认上班">
-        <Typography.Paragraph>Check-in is after 9:45 am. Please enter a reason. / 上班超过 9:45，请填写原因。</Typography.Paragraph>
+        <Typography.Paragraph>Check-in is more than 30 minutes late. Please enter a reason. / 上班迟到超过 30 分钟，请填写原因。</Typography.Paragraph>
         {clockError && <Alert type="error" message={clockError} showIcon />}
         <Form form={lateForm} layout="vertical" onFinish={async values => { if (!lateAction) return; setClockBusy(true); setClockError(""); try { await finishCheckIn(lateAction.qr, values.reason); setLateAction(undefined); } catch (error) { setClockError(humanizeApiError(error)); } finally { setClockBusy(false); } }}><Form.Item name="reason" label="Reason / 原因" rules={[{ required: true, whitespace: true }]}><Input.TextArea maxLength={1000} /></Form.Item></Form>
       </Modal>
