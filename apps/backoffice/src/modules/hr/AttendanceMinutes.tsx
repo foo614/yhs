@@ -35,16 +35,18 @@ export function AttendanceMinutes({ isBoss, revision }: { isBoss: boolean; revis
         <Typography.Text type="secondary">Minutes are tracked from the new attendance records. / 分钟统计从新考勤记录开始。</Typography.Text>
         {data.category === "Broker" && <Typography.Text type="secondary">Broker attendance is recorded without late or OT calculation. / 经纪人不计算迟到和加班。</Typography.Text>}
         {data.rows.length === 0 && <Typography.Text type="secondary">No attendance for this month / 本月暂无打卡</Typography.Text>}
-        {[...data.rows].sort((a, b) => b.date.localeCompare(a.date)).map(row => <Collapse key={row.attendanceId} defaultActiveKey={row.date === today ? ["details"] : []} items={[{ key: "details", label: `${row.date}${row.checkOutAt && !row.breakEnd ? " · Missing break" : ""} · Late / 迟到 ${row.lateMinutes} min · OT / 加班 ${row.otMinutes ?? 0} min ${row.otStatus ?? ""}`, children: <div style={{ border: "1px solid #d9e5df", borderRadius: 8, padding: 12 }}>
+        {[...data.rows].sort((a, b) => b.date.localeCompare(a.date)).map(row => <Collapse key={row.attendanceId} defaultActiveKey={row.date === today ? ["details"] : []} items={[{ key: "details", label: `${row.date}${row.breakStatus !== "NoBreak" && (!row.breakEnd || row.breakStatus === "Rejected") ? " · Missing break" : ""} · Late / 迟到 ${row.lateMinutes} min · OT / 加班 ${row.otMinutes ?? 0} min ${row.otStatus ?? ""}`, children: <div style={{ border: "1px solid #d9e5df", borderRadius: 8, padding: 12 }}>
           <Space orientation="vertical" size={6} style={{ width: "100%" }}><Typography.Text strong>{row.date}</Typography.Text>
             <Typography.Text>In / 上班 {malaysiaTime(row.checkInAt)} · Out / 放工 {row.checkOutAt ? malaysiaTime(row.checkOutAt) : "—"}</Typography.Text>
             <Typography.Text>Break / 午休 {row.breakStart ? malaysiaTime(row.breakStart) : "—"} – {row.breakEnd ? malaysiaTime(row.breakEnd) : "—"}{row.breakMinutes !== undefined && row.breakMinutes !== null ? ` · ${row.breakMinutes} min` : ""} {row.breakStatus && <Tag>{row.breakStatus}</Tag>}</Typography.Text>
-            {row.checkOutAt && !row.breakEnd && <Alert type="warning" showIcon title="Break record incomplete / 午休打卡不完整" />}
+            {row.breakStatus !== "NoBreak" && (!row.breakEnd || row.breakStatus === "Rejected") && <Alert type="warning" showIcon title="Break record incomplete / 午休打卡不完整" />}
             <Typography.Text>Late / 迟到 {row.lateMinutes} min · OT / 加班 {row.otMinutes ?? 0} min {row.otStatus && <Tag>{row.otStatus}</Tag>}</Typography.Text>
             <Space wrap>
               {!row.checkOutAt && !row.breakStart && <Button loading={busy} onClick={() => void submit(row, "StartBreak")}>Start break / 开始午休</Button>}
               {!row.checkOutAt && row.breakStart && !row.breakEnd && <Button loading={busy} onClick={() => open(row, "EndBreak")}>End break / 结束午休</Button>}
-              {(!row.breakStart || !row.breakEnd || row.breakStatus === "Rejected") && row.breakStatus !== "Pending" && <Button onClick={() => open(row, "ManualBreak")}>Correct break / 补录午休</Button>}
+              {row.breakStatus !== "NoBreak" && (!row.breakStart || !row.breakEnd || row.breakStatus === "Rejected") && row.breakStatus !== "Pending" && <Button onClick={() => open(row, "ManualBreak")}>Correct break / 补录午休</Button>}
+              {!row.breakStart && row.breakStatus !== "NoBreak" && <Button onClick={() => open(row, "NoBreak")}>No break / 没有午休</Button>}
+              {row.breakStatus === "NoBreak" && <Typography.Text>{row.breakReason}</Typography.Text>}
               {row.canClaimOt && (!row.otStatus || row.otStatus === "Rejected") && <Button onClick={() => open(row, "ClaimOt")}>Request OT / 申请加班</Button>}
             </Space>
           </Space>
@@ -55,7 +57,7 @@ export function AttendanceMinutes({ isBoss, revision }: { isBoss: boolean; revis
         </Space></div>)}</>}
       </>}
     </Space>
-    <Modal open={Boolean(edit)} title={edit?.action === "ClaimOt" ? "Request overtime / 申请加班" : edit?.action === "ManualBreak" ? "Correct break / 补录午休" : "End break / 结束午休"} confirmLoading={busy} onCancel={() => { setError(""); setEdit(undefined); setRefresh(n => n + 1); }} onOk={() => form.submit()} destroyOnHidden>
+    <Modal open={Boolean(edit)} title={edit?.action === "NoBreak" ? "No break / 没有午休" : edit?.action === "ClaimOt" ? "Request overtime / 申请加班" : edit?.action === "ManualBreak" ? "Correct break / 补录午休" : "End break / 结束午休"} confirmLoading={busy} onCancel={() => { setError(""); setEdit(undefined); setRefresh(n => n + 1); }} onOk={() => form.submit()} destroyOnHidden>
       {error && <Alert type="error" showIcon title={error} />}
       <Form form={form} layout="vertical" onFinish={values => { if (!edit) return; const payload: Record<string, unknown> = { reason: values.reason?.trim() }; if (edit.action === "ManualBreak") { if (!edit.row.breakStart || edit.row.breakEnd) payload.breakStart = new Date(`${values.breakStart.format("YYYY-MM-DDTHH:mm:ss")}+08:00`).toISOString(); payload.breakEnd = new Date(`${values.breakEnd.format("YYYY-MM-DDTHH:mm:ss")}+08:00`).toISOString(); } if (edit.action === "ClaimOt") payload.minutes = values.minutes; void submit(edit.row, edit.action, payload); }}>
         {edit?.action === "ManualBreak" && <>{edit.row.breakStart && !edit.row.breakEnd ? <p>Break started {malaysiaTime(edit.row.breakStart)}</p> : <Form.Item name="breakStart" label="Break start / 午休开始" rules={[{ required: true }]}><DatePicker showTime style={{ width: "100%" }} /></Form.Item>}<Form.Item name="breakEnd" label="Break end / 午休结束" rules={[{ required: true }]}><DatePicker showTime style={{ width: "100%" }} /></Form.Item></>}

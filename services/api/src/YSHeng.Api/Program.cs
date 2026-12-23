@@ -6162,6 +6162,7 @@ hr.MapPost("/attendance/check-out", async (HrCheckOutRequest? request, AppDbCont
     if (!actionValidation.IsValid) return Results.BadRequest(actionValidation);
     if (DateTime.UtcNow - openSession!.CheckInAt!.Value > TimeSpan.FromHours(24)) return Results.Conflict(new ApiError("This session is older than 24 hours. Request a correction with the actual check-out time."));
     if (await HrWorkflowStore.HasLockedPayroll(db, staffUserId, openSession!.AttendanceDate)) return Results.Conflict(new ApiError("Payroll is under review or locked. Return it to HR before changing attendance."));
+    if (!await AttendanceMinutes.CanCheckOutAsync(db, openSession)) return Results.Conflict(new ApiError("Complete lunch under Attendance & OT or select No break and give a reason before checking out."));
     if (HrWorkflowRules.ValidateEarlyCheckOut(openSession, now, request) is { } earlyError) return Results.BadRequest(new ApiError(earlyError));
     var attendance = openSession with { CheckOutAt = now, VerificationMethod = HrAttendanceVerificationMethod.OfficeIp, OfficeNetworkLabel = officeNetwork.Label, EarlyCheckOutReason = HrWorkflowRules.IsEarlyCheckOut(openSession, now) ? request!.Reason!.Trim() : null };
 
@@ -6254,6 +6255,7 @@ hr.MapPost("/attendance/qr/redeem", async (HrAttendanceQrRedemptionRequest reque
         if (DateTime.UtcNow - openSession!.CheckInAt!.Value > TimeSpan.FromHours(24)) return Results.Conflict(new ApiError("This session is older than 24 hours. Request a correction with the actual check-out time."));
 
         if (await HrWorkflowStore.HasLockedPayroll(db, staffUserId, openSession!.AttendanceDate)) return Results.Conflict(new ApiError("Payroll is under review or locked. Return it to HR before changing attendance."));
+        if (!await AttendanceMinutes.CanCheckOutAsync(db, openSession)) return Results.Conflict(new ApiError("Complete lunch under Attendance & OT or select No break and give a reason before checking out."));
         if (HrWorkflowRules.ValidateEarlyCheckOut(openSession, now, new(request.ConfirmEarly, request.Reason)) is { } earlyError) return Results.BadRequest(new ApiError(earlyError));
         attendance = openSession with { CheckOutAt = now, VerificationMethod = HrAttendanceVerificationMethod.OfficeQr, EarlyCheckOutReason = HrWorkflowRules.IsEarlyCheckOut(openSession, now) ? request.Reason!.Trim() : null };
         var validation = HrRules.ValidateAttendance(attendance);

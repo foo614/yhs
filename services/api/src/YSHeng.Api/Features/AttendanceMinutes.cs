@@ -87,6 +87,15 @@ internal static class AttendanceMinutes
             ? 0 : HrWorkflowRules.LateMinutes(now, category);
     }
 
+    internal static async Task<bool> CanCheckOutAsync(AppDbContext db, HrAttendanceRecord punch)
+    {
+        if (punch.EmploymentCategory == null) return true; // Sessions opened before rollout.
+        await ForUpdate(db, punch.Id).SingleAsync();
+        var review = await db.HrTimeReviews.FindAsync(punch.Id);
+        return review?.BreakStatus == "NoBreak" && !string.IsNullOrWhiteSpace(review.BreakReason)
+            || review?.BreakEnd != null && review.BreakStatus != "Rejected";
+    }
+
     internal static bool Compatible(HrAttendanceRecord punch, HrTimeReview review) =>
         (review.BreakStatus == "Rejected" || review.BreakStart == null ||
             (review.BreakStart >= punch.CheckInAt && (punch.CheckOutAt == null || review.BreakEnd <= punch.CheckOutAt))) &&
@@ -116,9 +125,17 @@ internal static class AttendanceMinutes
         var finish = Finish(punch);
         switch (request.Action)
         {
+            case "NoBreak":
+                if (review.BreakStart != null || string.IsNullOrWhiteSpace(reason))
+                    return Results.BadRequest(new ApiError("Give a reason for no break, or complete the recorded break."));
+                review.BreakStatus = "NoBreak";
+                review.BreakReason = reason;
+                break;
             case "StartBreak":
                 if (punch.CheckOutAt != null || now < start || review.BreakStart != null || punch.AttendanceDate != HrBusinessClock.Today())
                     return Results.Conflict(new ApiError("Start a break once during today's open shift."));
+                review.BreakStatus = null;
+                review.BreakReason = null;
                 review.BreakStart = now;
                 break;
             case "EndBreak":
