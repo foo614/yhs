@@ -37,7 +37,7 @@ public static class WhatsAppStaffWebhook
     {
         if (!options.Ready || String(root, "object") != "whatsapp_business_account") return true;
         var messages = new List<(string Recipient, string MessageId, WhatsAppStaffIntent Intent, bool Fresh, long Timestamp)>();
-        var statuses = new List<(string Recipient, string MessageId, string State)>();
+        var statuses = new List<(string Recipient, string MessageId, string State, long At)>();
         foreach (var entry in Array(root, "entry"))
         {
             if (String(entry, "id") != options.BusinessAccountId) continue;
@@ -57,14 +57,18 @@ public static class WhatsAppStaffWebhook
                     var fresh = validTime && timestamp >= now - 300;
                     if (fresh || validTime && intent.Name == "stop") messages.Add((recipient, id, intent, fresh, timestamp));
                 }
-                foreach (var status in Array(value, "statuses").Take(50))
+                foreach (var status in Array(value, "statuses"))
                 {
                     if (String(status, "recipient_type") == "group") continue;
                     var recipient = Recipient(String(status, "recipient_id"));
                     var id = String(status, "id");
                     var state = String(status, "status");
                     if (recipient is not null && options.Allows(recipient) && id is { Length: > 0 and <= 512 } && state is "sent" or "delivered" or "read" or "failed")
-                        statuses.Add((recipient, id, state));
+                    {
+                        var at = long.TryParse(String(status, "timestamp"), out var received) && received > 0 && received <= now + 300
+                            ? received : now;
+                        statuses.Add((recipient, id, state, at));
+                    }
                 }
             }
         }
@@ -90,13 +94,27 @@ public static class WhatsAppStaffWebhook
             else await WhatsAppStaffQueue.EnqueueAsync(db, options, message.Recipient, message.Intent, key, now, ct, message.Timestamp);
         }
         var reconciled = true;
-        foreach (var status in statuses.Take(50))
+        foreach (var status in statuses)
         {
             var request = await db.WhatsAppStaffRequests.AsNoTracking().Where(item => item.ProviderMessageId == status.MessageId)
                 .Join(db.WhatsAppStaffBindings.AsNoTracking(), item => item.BindingId, item => item.Id, (request, binding) => new { Request = request, Binding = binding })
                 .SingleOrDefaultAsync(item => item.Binding.PhoneNumberId == options.PhoneNumberId && item.Binding.Recipient == status.Recipient, ct);
             if (request is null)
             {
+                // Proactive staff notifications use the outbox, separate from assistant replies.
+                var notices = db.WhatsAppOutbox.AsNoTracking().Where(row =>
+                    row.Audience == "Staff" && row.EventKind == "staff.notification" && row.Recipient == status.Recipient &&
+                    db.WhatsAppStaffBindings.Any(binding => binding.Id == row.StaffBindingId &&
+                        binding.PhoneNumberId == options.PhoneNumberId && binding.Recipient == row.Recipient &&
+                        binding.StaffUserId == row.StaffUserId));
+                if (await notices.AnyAsync(row => row.ProviderMessageId == status.MessageId, ct))
+                {
+                    await WhatsAppOutboxStore.ApplyStatusAsync(db, status.Recipient, new(status.MessageId, status.State), ct,
+                        actor: "whatsapp-assistant-webhook", at: status.At);
+                    continue;
+                }
+                if (await notices.AnyAsync(row => (row.State == "Sending" || row.State == "UnknownOutcome")
+                    && row.LeaseUntil > now - 120, ct)) reconciled = false;
                 // A callback can race the HTTP acceptance commit; ask Meta to retry rather than retain an unknown provider ID.
                 if (await db.WhatsAppStaffRequests.Where(item => item.State == "Sending" && item.LeaseUntil > now)
                     .Join(db.WhatsAppStaffBindings, item => item.BindingId, item => item.Id, (_, binding) => binding)
