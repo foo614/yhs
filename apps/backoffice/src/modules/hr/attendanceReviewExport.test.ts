@@ -43,6 +43,7 @@ it("exports Excel formulas with worker day deductions, one bonus and separate em
   expect(monthly.getCell("C45").value).toBe("Company's authorisation");
   expect(monthly.getCell("M13").result).toBe(3725);
   const sheet = book.getWorksheet("Payroll")!;
+  expect(sheet.getColumn("G").hidden).toBe(true);
   expect(sheet.getCell("M2").value).toBe(100);
   expect(sheet.getCell("P2").value).toEqual({ formula: "ROUND(MAX(0,26-AD2)*E2/AE2,2)", result: 130 });
   expect(sheet.getCell("V2").value).toEqual({ formula: "ROUND(SUM(O2:U2),2)", result: 150 });

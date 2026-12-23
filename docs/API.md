@@ -614,7 +614,7 @@ All HR endpoints require authenticated back-office access. Staff can access thei
 | `GET` | `/api/hr/leave-adjustments` | List leave adjustment history scoped to self, or all staff for HR/Admin. |
 | `POST` | `/api/hr/leave-adjustments` | HR/Admin increase or decrease one staff member's AL/MC balance with a reason and audit log. |
 | `GET` | `/api/hr/payroll-profiles` | List payroll profiles scoped to self, or all staff for HR/Admin. |
-| `PUT` | `/api/hr/payroll-profiles/{staffUserId}` | HR/Admin create or update Monthly or Hourly employment profile, salary/rate, allowances, and manual deductions. |
+| `PUT` | `/api/hr/payroll-profiles/{staffUserId}` | HR/Admin create or update monthly salary, allowances and manual deductions. Hourly profiles are read-only. Nonzero hourly rates are rejected. |
 | `GET` | `/api/hr/broker-rest-day-reviews?brokerUserId=…&month=YYYY-MM` | HR Payroll and Boss Admin inspect individual dates and the proposed deduction. Defaults to the elapsed Malaysia calendar month, including office video days. An optional employment date range covers joiners or leavers. |
 | `PUT` | `/api/hr/broker-rest-day-reviews/{brokerUserId}/{month}` | HR Payroll reviews a closed month. A single punch or pending attendance exception requires resolution before confirmation. |
 | `POST` | `/api/hr/broker-rest-day-reviews/{id}/confirm` | Boss Admin confirms the reviewed deduction. Changed attendance or deal counts require a fresh HR review. Confirmed months preserve the reviewed amounts. |

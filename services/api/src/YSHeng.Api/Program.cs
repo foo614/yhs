@@ -6938,10 +6938,14 @@ hr.MapPut("/payroll-profiles/{staffUserId}", async (string staffUserId, HrPayrol
 {
     if (!DepartmentAccess.IsHrManager(context.User)) return Results.Forbid();
     if (staffUserId != request.StaffUserId) return Results.BadRequest(ApiErrors.RouteIdMismatch("payroll profile"));
+    if (request.EmploymentType != HrEmploymentType.Monthly || request.HourlyRate != 0m)
+        return Results.BadRequest(new ApiError("Only monthly salary profiles are supported."));
     var existing = await db.HrPayrollProfiles.FirstOrDefaultAsync(item => item.StaffUserId == staffUserId);
+    if (existing?.EmploymentType == HrEmploymentType.Hourly)
+        return Results.Conflict(new ApiError("Legacy hourly profiles are read-only."));
     var profile = new HrPayrollProfile { Id = existing?.Id ?? (request.Id == Guid.Empty ? Guid.NewGuid() : request.Id), StaffUserId = staffUserId,
-        EmploymentType = request.EmploymentType, MonthlyPayrollMethod = request.MonthlyPayrollMethod ?? (request.EmploymentType == HrEmploymentType.Monthly ? existing?.MonthlyPayrollMethod : null) ?? HrMonthlyPayrollMethod.Legacy,
-        MonthlyBaseSalary = request.MonthlyBaseSalary, HourlyRate = request.HourlyRate, OvertimeHours = existing?.OvertimeHours ?? 0m,
+        EmploymentType = HrEmploymentType.Monthly, MonthlyPayrollMethod = request.MonthlyPayrollMethod ?? existing?.MonthlyPayrollMethod ?? HrMonthlyPayrollMethod.Legacy,
+        MonthlyBaseSalary = request.MonthlyBaseSalary, HourlyRate = existing?.HourlyRate ?? 0m, OvertimeHours = existing?.OvertimeHours ?? 0m,
         OvertimeRate = existing?.OvertimeRate ?? 0m, Allowances = request.Allowances, ManualDeductions = request.ManualDeductions, Notes = request.Notes };
     var validation = HrRules.ValidatePayrollProfile(profile);
     if (!validation.IsValid) return Results.BadRequest(validation);

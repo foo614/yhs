@@ -442,6 +442,14 @@ for (const width of widths.filter(value => [360, 768, 1440].includes(value))) {
     await openPayrollTab(page, width);
     await row("Synthetic existing").scrollIntoViewIfNeeded();
     await capture("payroll-list");
+    await page.getByText(/Payroll setup/).click();
+    await expect(page.getByRole("columnheader", { name: /Hourly rate/i })).toHaveCount(0);
+    await page.getByRole("button", { name: /Add profile/ }).click();
+    await expect(dialog().getByText(/Monthly calculation/)).toBeVisible();
+    await expect(dialog().getByText(/Hourly|Employment type/i)).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(dialog()).toBeHidden();
+    await page.getByText(/Payroll setup/).click();
     await page.getByRole("button", { name: "Prepare new payslips / 准备新薪资单", exact: true }).click();
     await expect(dialog().getByRole("button", { name: /Review selected/ })).toBeDisabled();
     await dialog().getByRole("checkbox", { name: "Synthetic new-a", exact: true }).check();

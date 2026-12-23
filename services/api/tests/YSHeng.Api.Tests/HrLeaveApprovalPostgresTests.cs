@@ -466,6 +466,31 @@ public sealed class HrLeaveApprovalPostgresTests
         (await staff.PostAsJsonAsync(office, checkout)).EnsureSuccessStatusCode();
     }
 
+    // Retiring hourly setup must not silently convert a legacy employee or change the stored rate.
+    [HrPostgresFact]
+    public async Task Payroll_setup_accepts_monthly_only_and_preserves_legacy_profiles()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var admin = factory.CreateClient();
+        using var staff = factory.CreateClient();
+        var id = await LoginAsync(admin, staff);
+        var url = $"/api/hr/payroll-profiles/{id}";
+        var monthly = new HrPayrollProfile { StaffUserId = id, EmploymentType = HrEmploymentType.Monthly, MonthlyBaseSalary = 2200m };
+        var legacy = monthly with { EmploymentType = HrEmploymentType.Hourly, HourlyRate = 15m };
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsJsonAsync(url, legacy)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsJsonAsync(url, monthly with { HourlyRate = 15m })).StatusCode);
+        (await admin.PutAsJsonAsync(url, monthly)).EnsureSuccessStatusCode();
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var saved = await db.HrPayrollProfiles.SingleAsync(row => row.StaffUserId == id);
+        db.Entry(saved).CurrentValues.SetValues(saved with { EmploymentType = HrEmploymentType.Hourly, HourlyRate = 15m });
+        await db.SaveChangesAsync();
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.PutAsJsonAsync(url, monthly)).StatusCode);
+        await db.Entry(saved).ReloadAsync();
+        Assert.Equal(15m, saved.HourlyRate);
+        Assert.Equal(HrEmploymentType.Hourly, saved.EmploymentType);
+    }
+
     private static async Task<HrFactory> CreateFactoryAsync()
     {
         var config = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("WHATSAPP_TEST_POSTGRES")) { Pooling = false };

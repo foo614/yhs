@@ -1023,14 +1023,13 @@ export function HrSalaryPage({
     { title: "Staff / 员工", dataIndex: "staffUserId", render: (id: string, profile) => <>
         {staffName(id, visibleStaff)}
         <div className="hrAvailabilityMobileSummary">
-          {profile.employmentType === "Hourly" ? "Hourly / 时薪" : "Monthly / 月薪"}
-          <strong>{money(profile.employmentType === "Hourly" ? profile.hourlyRate : profile.monthlyBaseSalary)}</strong>
+          {profile.employmentType === "Hourly" ? "Legacy / 旧资料" : "Monthly / 月薪"}
+          {profile.employmentType === "Monthly" && <strong>{money(profile.monthlyBaseSalary)}</strong>}
         </div>
       </> },
-    { title: "Type / 类型", dataIndex: "employmentType", responsive: ["sm"], render: (type: HrPayrollProfile["employmentType"]) => type === "Hourly" ? <Tag color="purple">Hourly / 时薪</Tag> : <Tag color="blue">Monthly / 月薪</Tag> },
+    { title: "Type / 类型", dataIndex: "employmentType", responsive: ["sm"], render: (type: HrPayrollProfile["employmentType"]) => type === "Hourly" ? <Tag color="purple">Legacy / 旧资料</Tag> : <Tag color="blue">Monthly / 月薪</Tag> },
     { title: "Base / 底薪", dataIndex: "monthlyBaseSalary", responsive: ["sm"], render: money },
-    { title: "Hourly rate / 时薪", dataIndex: "hourlyRate", responsive: ["sm"], render: money },
-    { title: "Action / 操作", fixed: "right", render: (_, profile) => <Button size="small" onClick={() => { setEditingProfile(profile); setEntry("profile"); }}>Edit / 编辑</Button> }
+    { title: "Action / 操作", fixed: "right", render: (_, profile) => profile.employmentType === "Hourly" ? <span>Read only / 只读</span> : <Button size="small" onClick={() => { setEditingProfile(profile); setEntry("profile"); }}>Edit / 编辑</Button> }
   ];
 
   const attendanceStatusOptions = ["Present", "Late", "HalfDay", "Absent"].map((value) => ({ value, label: attendanceStatusLabel(value as HrAttendanceRecord["status"]) }));
@@ -1685,10 +1684,8 @@ export function HrSalaryPage({
                         <Form.Item name="id" hidden><Input /></Form.Item>
                         <Form.Item name="staffUserId" label="Staff / 员工" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" disabled={Boolean(editingProfile)}
                           options={editingProfile ? staffOptions : staffOptions.filter(option => !payrollProfiles.some(profile => profile.staffUserId === option.value))} /></Form.Item>
-                        <Form.Item name="employmentType" label="Employment type / 雇用类型" rules={[{ required: true }]}><Select options={[{ value: "Monthly", label: "Monthly / 月薪" }, { value: "Hourly", label: "Hourly / 时薪" }]} /></Form.Item>
-                        <Form.Item noStyle shouldUpdate={(previous, current) => previous.employmentType !== current.employmentType}>{({ getFieldValue }) => getFieldValue("employmentType") !== "Hourly" && <Form.Item name="monthlyPayrollMethod" label="Monthly calculation / 月薪计算方式" rules={[{ required: true }]}><Select options={[{ value: "Worker26", label: "Worker (mechanic / car wash): 26-day basis / 工人：26天" }, { value: "ClericalCalendar", label: "Clerical: calendar days / 文职：日历天" }, { value: "Legacy", label: "Existing period working days / 原工作天数" }]} /></Form.Item>}</Form.Item>
+                        <Form.Item name="monthlyPayrollMethod" label="Monthly calculation / 月薪计算方式" rules={[{ required: true }]}><Select options={[{ value: "Worker26", label: "Worker (mechanic / car wash): 26-day basis / 工人：26天" }, { value: "ClericalCalendar", label: "Clerical: calendar days / 文职：日历天" }, { value: "Legacy", label: "Existing period working days / 原工作天数" }]} /></Form.Item>
                         <Form.Item name="monthlyBaseSalary" label="Base / 底薪"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
-                        <Form.Item name="hourlyRate" label="Hourly rate / 时薪"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
                         <Form.Item name="allowances" label="Allowances / 津贴"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
                         <Form.Item name="manualDeductions" label="Deductions / 扣除"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
                       </HrEntryDialog>}
@@ -2064,9 +2061,9 @@ function profileFromValues(values: Record<string, unknown>): HrPayrollProfile {
     id: String(values.id || crypto.randomUUID()),
     staffUserId: String(values.staffUserId || ""),
     monthlyBaseSalary: Number(values.monthlyBaseSalary ?? 0),
-    employmentType: values.employmentType === "Hourly" ? "Hourly" : "Monthly",
-    monthlyPayrollMethod: values.employmentType === "Hourly" ? "Legacy" : values.monthlyPayrollMethod === "Worker26" ? "Worker26" : values.monthlyPayrollMethod === "ClericalCalendar" ? "ClericalCalendar" : "Legacy",
-    hourlyRate: Number(values.hourlyRate ?? 0),
+    employmentType: "Monthly",
+    monthlyPayrollMethod: values.monthlyPayrollMethod === "Worker26" ? "Worker26" : values.monthlyPayrollMethod === "ClericalCalendar" ? "ClericalCalendar" : "Legacy",
+    hourlyRate: 0,
     overtimeHours: Number(values.overtimeHours ?? 0),
     overtimeRate: Number(values.overtimeRate ?? 0),
     allowances: Number(values.allowances ?? 0),
@@ -2181,7 +2178,7 @@ function payrollReviewItems(slip: HrPayslip) {
     { key: "base", label: "Base salary / 底薪", children: money(slip.baseSalary) },
     { key: "daily", label: "Daily salary / 日薪", children: money(slip.dailySalary) },
     { key: "hours", label: "Hours / 工作小时", children: String(slip.workedHours) },
-    { key: "rate", label: "Hourly rate / 时薪", children: money(slip.hourlyRate) },
+    ...(slip.employmentType === "Hourly" ? [{ key: "rate", label: "Hourly rate / 时薪", children: money(slip.hourlyRate) }] : []),
     { key: "attendance", label: "Attendance pay / 出勤薪资", children: money(slip.attendancePay) },
     { key: "ot", label: "Overtime / 加班费", children: money(slip.overtimePay) },
     { key: "bonus", label: "Bonus / 奖金", children: money(slip.bonus ?? 0) },
