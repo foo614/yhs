@@ -195,6 +195,7 @@ import {
   getHrLeaveRequests,
   getHrPublicHolidays,
   getHrPublicHolidayImportStatus,
+  malaysiaHolidayYear,
   getHrPayPeriods,
   getHrPayrollProfiles,
   getHrPayslips,
@@ -633,6 +634,8 @@ export default function App() {
   const [hrAttendanceNetworks, setHrAttendanceNetworks] = useState<HrAttendanceNetwork[]>([]);
   const [hrLeaveRequests, setHrLeaveRequests] = useState<HrLeaveRequest[]>([]);
   const [hrPublicHolidays, setHrPublicHolidays] = useState<HrPublicHoliday[]>([]);
+  const [hrPublicHolidayYear, setHrPublicHolidayYear] = useState(malaysiaHolidayYear);
+  const [hrPublicHolidayLoadError, setHrPublicHolidayLoadError] = useState<string | null>(null);
   const [hrPublicHolidayImportStatus, setHrPublicHolidayImportStatus] = useState<HrPublicHolidayImportStatus | null>(null);
   const [hrLeaveBalances, setHrLeaveBalances] = useState<HrLeaveBalance[]>([]);
   const [hrLeavePolicies, setHrLeavePolicies] = useState<HrLeavePolicy[]>([]);
@@ -667,6 +670,7 @@ export default function App() {
     const paymentVersion = ++paymentRequestVersion.current;
     const vehicleVersion = ++vehicleRequestVersion.current;
     const requestedDashboardPeriod = dashboardPeriodRef.current;
+    const requestedHolidayYear = malaysiaHolidayYear();
     const allowed = new Set(backOfficeDataKeysForRoles(roles));
     const canLoad = (key: BackOfficeDataKey) => allowed.has(key);
     setPaymentRefreshing(canLoad("payments"));
@@ -794,10 +798,16 @@ export default function App() {
   canLoad("hrBossCalendar") ? getHrBossCalendar(...hrCalendarMonthRange()) : Promise.resolve([]),
   canLoad("hrAttendanceNetworks") ? getHrAttendanceNetworks() : Promise.resolve([]),
       canLoad("hrLeaveRequests") ? getHrLeaveRequests() : Promise.resolve([]),
-      canLoad("hrPublicHolidays") ? getHrPublicHolidays() : Promise.resolve([]),
-       roles?.includes("BossAdmin")
-         ? getHrPublicHolidayImportStatus().catch(() => null)
-         : Promise.resolve(null as HrPublicHolidayImportStatus | null),
+      canLoad("hrPublicHolidays")
+        ? getHrPublicHolidays(requestedHolidayYear)
+            .then((data) => ({ data, error: null as string | null }))
+            .catch((error) => ({ data: [] as HrPublicHoliday[], error: humanizeApiError(error, "Johor holidays could not be loaded.") }))
+        : Promise.resolve({ data: [] as HrPublicHoliday[], error: null as string | null }),
+      roles?.includes("BossAdmin")
+        ? getHrPublicHolidayImportStatus(requestedHolidayYear)
+            .then((data) => ({ data, error: null as string | null }))
+            .catch((error) => ({ data: null as HrPublicHolidayImportStatus | null, error: humanizeApiError(error, "Johor holiday import status could not be loaded.") }))
+        : Promise.resolve({ data: null as HrPublicHolidayImportStatus | null, error: null as string | null }),
       canLoad("hrLeaveBalances") ? getHrLeaveBalances() : Promise.resolve([]),
       canLoad("hrLeavePolicies") ? getHrLeavePolicies() : Promise.resolve([]),
       canLoad("hrLeaveAdjustments") ? getHrLeaveAdjustments() : Promise.resolve([]),
@@ -866,8 +876,10 @@ export default function App() {
   setHrBossCalendar(hrBossCalendarData);
   setHrAttendanceNetworks(hrAttendanceNetworkData);
     setHrLeaveRequests(hrLeaveRequestData);
-    setHrPublicHolidays(hrPublicHolidayData);
-     setHrPublicHolidayImportStatus(hrPublicHolidayImportStatusData);
+    setHrPublicHolidays(hrPublicHolidayData.data);
+    setHrPublicHolidayYear(requestedHolidayYear);
+    setHrPublicHolidayImportStatus(hrPublicHolidayImportStatusData.data);
+    setHrPublicHolidayLoadError([hrPublicHolidayData.error, hrPublicHolidayImportStatusData.error].filter(Boolean).join(" ") || null);
     setHrLeaveBalances(hrLeaveBalanceData);
     setHrLeavePolicies(hrLeavePolicyData);
     setHrLeaveAdjustments(hrLeaveAdjustmentData);
@@ -1824,6 +1836,9 @@ export default function App() {
               holidaySettings={<PublicHolidaySettings
                 canManage
                 publicHolidays={hrPublicHolidays}
+                year={hrPublicHolidayYear}
+                loadError={hrPublicHolidayLoadError}
+                onRefresh={() => loadBackOfficeData(currentRoles)}
                 publicHolidayImportStatus={hrPublicHolidayImportStatus}
                 onCreatePublicHoliday={async (input) => {
                   await runHrEntrySave(() => createHrPublicHoliday(input), (record) => setHrPublicHolidays((items) => [...items, record].sort((a, b) => a.date.localeCompare(b.date))), "Public holiday added");
@@ -1845,7 +1860,7 @@ export default function App() {
             />
           ) : (
             <ProCard title={publicHolidaySettingsLabel}>
-              <PublicHolidaySettings canManage={false} publicHolidays={hrPublicHolidays} />
+              <PublicHolidaySettings canManage={false} publicHolidays={hrPublicHolidays} year={hrPublicHolidayYear} loadError={hrPublicHolidayLoadError} onRefresh={() => loadBackOfficeData(currentRoles)} />
             </ProCard>
           ))}
           </div>

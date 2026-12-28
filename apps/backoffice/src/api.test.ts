@@ -96,6 +96,9 @@ import {
   getHrLeaveBalances,
   getHrLeavePolicies,
   getHrLeaveRequests,
+  getHrPublicHolidays,
+  getHrPublicHolidayImportStatus,
+  malaysiaHolidayYear,
   getHrPayPeriods,
   getHrPayrollProfiles,
   getHrPayslips,
@@ -242,6 +245,33 @@ function mockEmptyFetch(ok = true, status = ok ? 200 : 500) {
 }
 
 describe("backoffice api client", () => {
+  it("loads holiday rows and import status for the same Malaysia year across UTC New Year", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = mockFetch([]);
+      vi.setSystemTime(new Date("2026-12-31T15:59:00Z"));
+      expect(malaysiaHolidayYear()).toBe(2026);
+      await getHrPublicHolidays();
+      await getHrPublicHolidayImportStatus();
+      vi.setSystemTime(new Date("2026-12-31T16:05:00Z"));
+      expect(malaysiaHolidayYear()).toBe(2027);
+      await getHrPublicHolidays();
+      await getHrPublicHolidayImportStatus();
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        "http://localhost:5000/api/hr/public-holidays?year=2026",
+        "http://localhost:5000/api/hr/public-holidays/import-status?year=2026",
+        "http://localhost:5000/api/hr/public-holidays?year=2027",
+        "http://localhost:5000/api/hr/public-holidays/import-status?year=2027"
+      ]);
+      // A server failure must not appear to be an empty successful calendar.
+      mockFetch({ message: "Unavailable" }, false, 503);
+      await expect(getHrPublicHolidays(2027)).rejects.toThrow("Unavailable");
+      await expect(getHrPublicHolidayImportStatus(2027)).rejects.toThrow("Unavailable");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("persists the Boss special-case marker and amount during claim review", async () => {
     const fetchMock = mockFetch({ status: "Approved" });
     await toggleLoanSpecialCase("loan-1", true);
