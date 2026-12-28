@@ -248,6 +248,8 @@ Loan status filters retain a visible All loan statuses default. Customer 360 cho
 
 ## Docker VPS Verification
 
+The API and worker use a PostgreSQL advisory lock during startup. Each waits up to 90 seconds for the other to finish database initialization. The dedicated connection closes before hosted services start. If a running process causes a deadlock during the delivery schema update, only that SQL batch retries, at most twice. Other database errors still stop startup.
+
 Run the deployment stack from the workspace root:
 
 ```powershell
