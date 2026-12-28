@@ -7352,7 +7352,9 @@ internal static class HrBusinessClock
 {
     private static readonly TimeZoneInfo KualaLumpurTimeZone = FindKualaLumpurTimeZone();
 
-    public static DateOnly Today() => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, KualaLumpurTimeZone).DateTime);
+    public static DateOnly Today() => Today(DateTimeOffset.UtcNow);
+
+    public static DateOnly Today(DateTimeOffset utcNow) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(utcNow, KualaLumpurTimeZone).DateTime);
 
     private static TimeZoneInfo FindKualaLumpurTimeZone()
     {

@@ -2867,11 +2867,15 @@ export async function getHrLeaveRequestsStrict(): Promise<HrLeaveRequest[]> {
   return request<HrLeaveRequest[]>("/api/hr/leave-requests");
 }
 
-export async function getHrPublicHolidays(year = new Date().getFullYear()): Promise<HrPublicHoliday[]> {
-  return getWithNetworkFallback(`/api/hr/public-holidays?year=${year}`, []);
+export function malaysiaHolidayYear(date = new Date()): number {
+  return Number(new Intl.DateTimeFormat("en", { timeZone: "Asia/Kuala_Lumpur", year: "numeric" }).format(date));
 }
 
-export async function getHrPublicHolidayImportStatus(year = new Date().getFullYear()): Promise<HrPublicHolidayImportStatus | null> {
+export async function getHrPublicHolidays(year = malaysiaHolidayYear()): Promise<HrPublicHoliday[]> {
+  return request<HrPublicHoliday[]>(`/api/hr/public-holidays?year=${year}`);
+}
+
+export async function getHrPublicHolidayImportStatus(year = malaysiaHolidayYear()): Promise<HrPublicHolidayImportStatus | null> {
   return request<HrPublicHolidayImportStatus | null>(`/api/hr/public-holidays/import-status?year=${year}`);
 }
 

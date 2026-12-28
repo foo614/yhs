@@ -2,13 +2,16 @@ import { Alert, Button, Checkbox, DatePicker, Form, Input, List, Space, Tag, Typ
 import dayjs from "dayjs";
 import { useState } from "react";
 import type { HrPublicHoliday, HrPublicHolidayImportStatus, HrPublicHolidayInput } from "../../api";
-import { malaysiaDate } from "../hr/HrAttendanceWorkflow";
+import { malaysiaHolidayYear } from "../../api";
 import { HrEntryDialog } from "../hr/HrEntryDialog";
 
 export const publicHolidaySettingsLabel = "Holiday Calendar / Johor Default / 假期日历";
 
 type Props = {
   publicHolidays: HrPublicHoliday[];
+  year: number;
+  loadError: string | null;
+  onRefresh: () => Promise<void>;
 } & ({ canManage: false } | {
   canManage: true;
   publicHolidayImportStatus: HrPublicHolidayImportStatus | null;
@@ -17,9 +20,10 @@ type Props = {
 });
 
 export function PublicHolidaySettings(props: Props) {
-  const { publicHolidays, canManage: isBossAdmin } = props;
-  const publicHolidayImportStatus = props.canManage ? props.publicHolidayImportStatus : null;
-  const year = malaysiaDate(new Date()).slice(0, 4);
+  const { year, canManage: isBossAdmin } = props;
+  const publicHolidays = props.publicHolidays.filter((holiday) => holiday.year === year);
+  const publicHolidayImportStatus = props.canManage && props.publicHolidayImportStatus?.year === year ? props.publicHolidayImportStatus : null;
+  const staleYear = year !== malaysiaHolidayYear();
   const [holidayEditorOpen, setHolidayEditorOpen] = useState(false);
   const [editingHoliday, setEditingHoliday] = useState<HrPublicHoliday>();
 
@@ -50,6 +54,12 @@ export function PublicHolidaySettings(props: Props) {
           <Tag color="green">Automatic official source / 自动官方来源</Tag>
         </Space>
         <Typography.Text type="secondary">Official Johor holidays are excluded from new leave calculations and shown on the shared operations calendar. Existing leave records are not recalculated. / 官方柔佛假期会从新的请假计算中排除，并显示在共享工作日历；现有记录不会重算。</Typography.Text>
+        {(props.loadError || staleYear) && <Alert
+          type="warning"
+          showIcon
+          title={props.loadError ?? "The Malaysia calendar year has changed. Refresh to load the current year."}
+          action={<Button size="small" onClick={() => void props.onRefresh()}>Refresh / 刷新</Button>}
+        />}
         {isBossAdmin && <Alert
           type={publicHolidayImportStatus?.status === "Failed" ? "warning" : "info"}
           showIcon
@@ -77,7 +87,7 @@ export function PublicHolidaySettings(props: Props) {
         submitLabel="Save / 保存" onClose={() => setHolidayEditorOpen(false)} onFinish={saveHoliday}
         initialValues={editingHoliday ? { ...editingHoliday, date: dayjs(editingHoliday.date) } : {
           date: dayjs(`${year}-01-01`), isSubstitute: false,
-          sourceTitle: "Johor official public holiday notice", sourceUrl: "https://www.johor.gov.my/rakyat/cuti-umum-2"
+          sourceTitle: "Johor official public holiday notice", sourceUrl: year === 2027 ? "https://www.johor.gov.my/rakyat/cuti-umum-2-2" : "https://www.johor.gov.my/rakyat/cuti-umum-2"
         }}>
           <Form.Item name="date" label="Date / 日期" rules={[{ required: true, message: "Select a date." }]}><DatePicker className="fullWidth" format="YYYY-MM-DD" /></Form.Item>
           <Form.Item name="name" label="Holiday name / 假期名称" rules={[{ required: true, whitespace: true }]}><Input maxLength={200} /></Form.Item>

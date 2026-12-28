@@ -66,6 +66,8 @@ public static class JohorPublicHolidayParser
             if (!DateOnly.TryParse($"{dateMatch.Groups["year"].Value}-{dateMatch.Groups["month"].Value}-{dateMatch.Groups["day"].Value}", out var date))
                 throw new FormatException("The official Johor holiday table contains an invalid date.");
             if (date.Year != expectedYear) throw new FormatException("The official Johor holiday table contains a wrong-year date.");
+            if (expectedYear == 2027 && (cells.Length < 4 || !string.Equals(cells[3], MalayWeekday(date.DayOfWeek), StringComparison.OrdinalIgnoreCase)))
+                throw new FormatException("The official Johor holiday table contains a date and weekday mismatch.");
 
             var name = Regex.Replace(cells[1], @"\s*\*+\s*$", "").Trim();
             if (string.IsNullOrWhiteSpace(name)) throw new FormatException("The official Johor holiday table contains an unnamed date.");
@@ -73,12 +75,24 @@ public static class JohorPublicHolidayParser
         }
 
         if (holidays.Count < 10) throw new FormatException("The official Johor holiday table appears empty or partial.");
-        if (expectedYear == 2026 && holidays.Count != 18) throw new FormatException("The official Johor 2026 holiday table is incomplete.");
+        if (expectedYear is 2026 or 2027 && holidays.Count != 18) throw new FormatException($"The official Johor {expectedYear} holiday table is incomplete.");
         if (holidays.Select(item => item.Date).Distinct().Count() != holidays.Count)
             throw new FormatException("The official Johor holiday table contains duplicate dates.");
 
         return new JohorHolidayImportDocument(sourceTitle, sourceUrl, holidays.OrderBy(item => item.Date).ToArray());
     }
+
+    private static string MalayWeekday(DayOfWeek day) => day switch
+    {
+        DayOfWeek.Sunday => "Ahad",
+        DayOfWeek.Monday => "Isnin",
+        DayOfWeek.Tuesday => "Selasa",
+        DayOfWeek.Wednesday => "Rabu",
+        DayOfWeek.Thursday => "Khamis",
+        DayOfWeek.Friday => "Jumaat",
+        DayOfWeek.Saturday => "Sabtu",
+        _ => throw new ArgumentOutOfRangeException(nameof(day))
+    };
 
     private static string Clean(string value) =>
         WhitespacePattern.Replace(TagPattern.Replace(WebUtility.HtmlDecode(value), " "), " ").Trim();
@@ -118,34 +132,42 @@ public sealed record ImportedJohorHoliday(DateOnly Date, string Name, bool IsSub
 public sealed class JohorPublicHolidayImporter(
     AppDbContext db,
     HttpClient httpClient,
-    ILogger<JohorPublicHolidayImporter> logger)
+    ILogger<JohorPublicHolidayImporter> logger,
+    TimeProvider? timeProvider = null)
 {
-    public const int SupportedYear = 2026;
-    public const string SourceUrl = "https://www.johor.gov.my/rakyat/cuti-umum-2";
+    private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
+
+    public static string? SourceUrlForYear(int year) => year switch
+    {
+        2026 => "https://www.johor.gov.my/rakyat/cuti-umum-2",
+        2027 => "https://www.johor.gov.my/rakyat/cuti-umum-2-2",
+        _ => null
+    };
     private const string StateCode = "JHR";
     // Share the HR mutation lock so manual corrections cannot race an import.
     private const string AdvisoryLockSql = "SELECT pg_advisory_xact_lock(1772026)";
 
     public async Task<JohorHolidayImportResult?> RunIfDueAsync(CancellationToken cancellationToken)
     {
-        var year = HrBusinessClock.Today().Year;
-        if (year != SupportedYear)
+        var utcNow = clock.GetUtcNow();
+        var year = HrBusinessClock.Today(utcNow).Year;
+        var sourceUrl = SourceUrlForYear(year);
+        if (sourceUrl is null)
         {
-            logger.LogInformation("Johor public holiday import is deferred for {Year}; only {SupportedYear} is currently verified.", year, SupportedYear);
+            logger.LogInformation("Johor public holiday import is deferred for {Year}; no official source is currently verified.", year);
             return null;
         }
-        var now = DateTime.UtcNow;
-        var claim = await TryClaimAsync(year, now, cancellationToken);
+        var claim = await TryClaimAsync(year, sourceUrl, utcNow.UtcDateTime, cancellationToken);
         if (claim is null) return null;
 
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, SourceUrl);
+            using var request = new HttpRequestMessage(HttpMethod.Get, sourceUrl);
             request.Headers.UserAgent.ParseAdd("YSHeng-HR-Holiday-Importer/1.0");
             using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             response.EnsureSuccessStatusCode();
             var html = await response.Content.ReadAsStringAsync(cancellationToken);
-            var document = JohorPublicHolidayParser.Parse(html, year, SourceUrl);
+            var document = JohorPublicHolidayParser.Parse(html, year, sourceUrl);
             return await CompleteSuccessAsync(claim, document, cancellationToken);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -158,7 +180,7 @@ public sealed class JohorPublicHolidayImporter(
         }
     }
 
-    private async Task<ImportClaim?> TryClaimAsync(int year, DateTime now, CancellationToken cancellationToken)
+    private async Task<ImportClaim?> TryClaimAsync(int year, string sourceUrl, DateTime now, CancellationToken cancellationToken)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         await AcquireAdvisoryLockAsync(cancellationToken);
@@ -168,8 +190,8 @@ public sealed class JohorPublicHolidayImporter(
         var attemptAt = now;
         var attemptId = Guid.NewGuid();
         var status = existing is null
-            ? new HrPublicHolidayImportStatus { StateCode = StateCode, Year = year, Status = "Running", LastAttemptAt = attemptAt, LastAttemptId = attemptId, NextAttemptAt = attemptAt.Add(JohorPublicHolidayImportRules.RetryDelay), SourceTitle = $"Cuti Umum Johor {year}", SourceUrl = SourceUrl }
-            : existing with { Status = "Running", LastAttemptAt = attemptAt, LastAttemptId = attemptId, NextAttemptAt = attemptAt.Add(JohorPublicHolidayImportRules.RetryDelay), LastError = null, UpdatedAt = attemptAt, UpdatedBy = "system" };
+            ? new HrPublicHolidayImportStatus { StateCode = StateCode, Year = year, Status = "Running", LastAttemptAt = attemptAt, LastAttemptId = attemptId, NextAttemptAt = attemptAt.Add(JohorPublicHolidayImportRules.RetryDelay), SourceTitle = $"Cuti Umum Johor {year}", SourceUrl = sourceUrl }
+            : existing with { Status = "Running", LastAttemptAt = attemptAt, LastAttemptId = attemptId, NextAttemptAt = attemptAt.Add(JohorPublicHolidayImportRules.RetryDelay), LastError = null, SourceTitle = $"Cuti Umum Johor {year}", SourceUrl = sourceUrl, UpdatedAt = attemptAt, UpdatedBy = "system" };
         if (existing is null) db.HrPublicHolidayImportStatuses.Add(status); else db.Entry(existing).CurrentValues.SetValues(status);
         ApiAudit.Add(db, "system", "hr.publicHoliday.import.started", nameof(HrPublicHolidayImportStatus), status.Id);
         await db.SaveChangesAsync(cancellationToken);
@@ -192,7 +214,7 @@ public sealed class JohorPublicHolidayImporter(
             .ToArray();
         if (removedSystemRows.Length > 0)
         {
-            var conflictAt = DateTime.UtcNow;
+            var conflictAt = clock.GetUtcNow().UtcDateTime;
             var conflict = status with
             {
                 Status = "Conflict",
@@ -251,13 +273,13 @@ public sealed class JohorPublicHolidayImporter(
                     SourceUrl = document.SourceUrl,
                     Notes = item.Notes,
                     UpdatedBy = "system",
-                    UpdatedAt = DateTime.UtcNow
+                    UpdatedAt = clock.GetUtcNow().UtcDateTime
                 });
             }
             imported++;
         }
 
-        var completedAt = DateTime.UtcNow;
+        var completedAt = clock.GetUtcNow().UtcDateTime;
         var completed = status with
         {
             Status = "Succeeded",
@@ -287,7 +309,7 @@ public sealed class JohorPublicHolidayImporter(
         await AcquireAdvisoryLockAsync(cancellationToken);
         var status = await db.HrPublicHolidayImportStatuses.FirstOrDefaultAsync(item => item.Id == claim.StatusId && item.LastAttemptId == claim.AttemptId && item.Status == "Running", cancellationToken);
         if (status is null) return new JohorHolidayImportResult("Superseded", 0, 0, error);
-        var failedAt = DateTime.UtcNow;
+        var failedAt = clock.GetUtcNow().UtcDateTime;
         var failed = status with
         {
             Status = "Failed",
@@ -321,7 +343,7 @@ public sealed class JohorPublicHolidayImportWorker(IServiceScopeFactory scopeFac
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await RunOnceAsync(stoppingToken);
-        using var timer = new PeriodicTimer(TimeSpan.FromDays(1));
+        using var timer = new PeriodicTimer(TimeSpan.FromHours(1));
         while (await timer.WaitForNextTickAsync(stoppingToken)) await RunOnceAsync(stoppingToken);
     }
 
