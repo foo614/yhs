@@ -1,5 +1,8 @@
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
 using YSHeng.Api.Domain;
 using YSHeng.Api.Features;
 
@@ -9,6 +12,48 @@ public static class SeedData
 {
     public static readonly string[] OperationalRoles = ["BossAdmin", "Sales", "Loan", "Delivery", "Finance", "Repair", "HrSalary"];
     public static readonly string[] Roles = [.. OperationalRoles, "OfficeAdmin"];
+
+    internal static async Task<NpgsqlConnection?> AcquireStartupLockAsync(WebApplication app)
+    {
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        if (!db.Database.IsNpgsql()) return null;
+
+        // Initializers open their own contexts. A dedicated physical session serializes them
+        // without enclosing seed writes in a long transaction or returning locks to the pool.
+        var settings = new NpgsqlConnectionStringBuilder(db.Database.GetConnectionString()) { Pooling = false };
+        var connection = new NpgsqlConnection(settings.ConnectionString);
+        try
+        {
+            try
+            {
+                await connection.OpenAsync();
+            }
+            catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.InvalidCatalogName)
+            {
+                // Preserve first-run database creation on development installations.
+                var creator = db.GetService<IRelationalDatabaseCreator>();
+                try
+                {
+                    await creator.CreateAsync();
+                }
+                catch (PostgresException race) when (race.SqlState is PostgresErrorCodes.DuplicateDatabase or PostgresErrorCodes.UniqueViolation)
+                {
+                    // Another process created the database. Reopen it before touching any tables.
+                }
+                await connection.OpenAsync();
+            }
+            await using var command = new NpgsqlCommand(
+                "SELECT pg_advisory_lock(hashtextextended('ysheng-startup-schema', 0))", connection) { CommandTimeout = 90 };
+            await command.ExecuteNonQueryAsync();
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
 
     public static async Task EnsureOfficeAdminRoleAsync(WebApplication app)
     {
@@ -480,7 +525,25 @@ public static class SeedData
         await EnsureSupplierOperationalStatusSchemaAsync(db);
     }
 
-    private static async Task EnsureDeliveryWorkboardSchemaAsync(AppDbContext db)
+    internal static async Task EnsureDeliveryWorkboardSchemaAsync(AppDbContext db)
+    {
+        // A running instance can still hold conflicting table locks during a rolling update.
+        // Only replay this idempotent DDL batch, never the seed writes.
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await ApplyDeliveryWorkboardSchemaAsync(db);
+                return;
+            }
+            catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.DeadlockDetected && attempt < 3 && db.Database.CurrentTransaction is null)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt));
+            }
+        }
+    }
+
+    private static async Task ApplyDeliveryWorkboardSchemaAsync(AppDbContext db)
     {
         await db.Database.ExecuteSqlRawAsync("""
             ALTER TABLE "Vehicles" ADD COLUMN IF NOT EXISTS "SalesAgentUserId" text NULL;

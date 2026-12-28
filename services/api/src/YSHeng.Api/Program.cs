@@ -7289,40 +7289,44 @@ backOffice.MapGet("/deliveries/{id:guid}/release-readiness", async (Guid id, App
     });
 }).RequireAuthorization("Deliveries");
 
-var seedDataEnabled = app.Configuration.GetValue("SeedData:Enabled", app.Environment.IsDevelopment());
-if (RuntimeMode.ShouldSeed(workerEnabled, seedDataEnabled))
+// API and worker both initialize the same database before their hosted services start.
+await using (var startupLock = await SeedData.AcquireStartupLockAsync(app))
 {
-    await SeedData.SeedAsync(app);
-}
-else
-{
-    await SeedData.EnsureCalendarTaskSchemaAsync(app);
-    await SeedData.EnsureHrSchemaAsync(app);
-    await SeedData.EnsureBudgetSearchSchemaAsync(app);
-    await SeedData.EnsureCashCustodySchemaAsync(app);
-    await SeedData.EnsureFinanceRepairEnhancementSchemaAsync(app);
-    await SeedData.EnsureFinanceV2SchemaAsync(app);
-    await SeedData.EnsureRepairReceiptSchemaAsync(app);
-    await SeedData.EnsureDeliveryWorkboardSchemaAsync(app);
-    await SeedData.EnsureSupplierOperationalStatusSchemaAsync(app);
-    await SeedData.EnsureOwnerPurchaseInvoiceSchemaAsync(app);
-    await SeedData.EnsureTradeInCreditSchemaAsync(app);
-    await SeedData.EnsureBookingDepositSchemaAsync(app);
-    await SeedData.EnsureLoanWorkflowSchemaAsync(app);
-    await SeedData.EnsureVehiclePricingSchemaAsync(app);
-    await SeedData.EnsureVehicleIntakeTimestampSchemaAsync(app);
-}
+    var seedDataEnabled = app.Configuration.GetValue("SeedData:Enabled", app.Environment.IsDevelopment());
+    if (RuntimeMode.ShouldSeed(workerEnabled, seedDataEnabled))
+    {
+        await SeedData.SeedAsync(app);
+    }
+    else
+    {
+        await SeedData.EnsureCalendarTaskSchemaAsync(app);
+        await SeedData.EnsureHrSchemaAsync(app);
+        await SeedData.EnsureBudgetSearchSchemaAsync(app);
+        await SeedData.EnsureCashCustodySchemaAsync(app);
+        await SeedData.EnsureFinanceRepairEnhancementSchemaAsync(app);
+        await SeedData.EnsureFinanceV2SchemaAsync(app);
+        await SeedData.EnsureRepairReceiptSchemaAsync(app);
+        await SeedData.EnsureDeliveryWorkboardSchemaAsync(app);
+        await SeedData.EnsureSupplierOperationalStatusSchemaAsync(app);
+        await SeedData.EnsureOwnerPurchaseInvoiceSchemaAsync(app);
+        await SeedData.EnsureTradeInCreditSchemaAsync(app);
+        await SeedData.EnsureBookingDepositSchemaAsync(app);
+        await SeedData.EnsureLoanWorkflowSchemaAsync(app);
+        await SeedData.EnsureVehiclePricingSchemaAsync(app);
+        await SeedData.EnsureVehicleIntakeTimestampSchemaAsync(app);
+    }
 
-await SeedData.EnsureOfficeAdminRoleAsync(app);
-await InsuranceSchema.EnsureAsync(app);
-await BankInvoiceSchema.EnsureAsync(app);
-await FacebookReelAnalytics.EnsureSchemaAsync(app);
-await SeedData.EnsureWhatsAppSchemaAsync(app);
-await WhatsAppWorkflowEvents.EnsureSchemaAsync(app);
-if (whatsappAssistant.Ready)
-{
-    using var assistantScope = app.Services.CreateScope();
-    await WhatsAppAssistantSchema.EnsureAsync(assistantScope.ServiceProvider.GetRequiredService<AppDbContext>());
+    await SeedData.EnsureOfficeAdminRoleAsync(app);
+    await InsuranceSchema.EnsureAsync(app);
+    await BankInvoiceSchema.EnsureAsync(app);
+    await FacebookReelAnalytics.EnsureSchemaAsync(app);
+    await SeedData.EnsureWhatsAppSchemaAsync(app);
+    await WhatsAppWorkflowEvents.EnsureSchemaAsync(app);
+    if (whatsappAssistant.Ready)
+    {
+        using var assistantScope = app.Services.CreateScope();
+        await WhatsAppAssistantSchema.EnsureAsync(assistantScope.ServiceProvider.GetRequiredService<AppDbContext>());
+    }
 }
 
 app.Run();

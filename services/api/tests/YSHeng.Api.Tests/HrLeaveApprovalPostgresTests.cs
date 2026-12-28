@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -491,13 +492,101 @@ public sealed class HrLeaveApprovalPostgresTests
         Assert.Equal(HrEmploymentType.Hourly, saved.EmploymentType);
     }
 
-    private static async Task<HrFactory> CreateFactoryAsync()
+    // Reproduce the deployment deadlock: DDL holds Vehicles and waits for PaymentRecords,
+    // while another transaction holds PaymentRecords and needs Vehicles.
+    [HrPostgresFact]
+    public async Task Delivery_schema_recovers_from_a_real_postgres_deadlock()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var client = factory.CreateClient();
+        await using var peer = new NpgsqlConnection(factory.DatabaseConnection);
+        await peer.OpenAsync();
+        var errors = new List<string>();
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(factory.DatabaseConnection)
+            .LogTo(errors.Add, [Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.CommandError]).Options;
+        await using var db = new AppDbContext(options);
+        await db.Database.OpenConnectionAsync();
+        var pid = ((NpgsqlConnection)db.Database.GetDbConnection()).ProcessID;
+        await using var transaction = await peer.BeginTransactionAsync();
+        await using var command = peer.CreateCommand();
+        command.CommandText = """LOCK TABLE "PaymentRecords" IN ACCESS EXCLUSIVE MODE""";
+        await command.ExecuteNonQueryAsync();
+        var startup = SeedData.EnsureDeliveryWorkboardSchemaAsync(db);
+        command.CommandText = $"SELECT pg_backend_pid() = ANY(pg_blocking_pids({pid}))";
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!(bool)(await command.ExecuteScalarAsync(timeout.Token))!)
+            await Task.Delay(20, timeout.Token);
+        // The first waiter detects the cycle and PostgreSQL aborts its batch.
+        command.CommandText = """LOCK TABLE "Vehicles" IN ACCESS SHARE MODE""";
+        await command.ExecuteNonQueryAsync(timeout.Token);
+        await transaction.RollbackAsync();
+        await startup.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Single(errors);
+    }
+
+    // Two processes starting together must wait before even the first schema statement.
+    [HrPostgresFact]
+    public async Task Startup_serializes_seed_and_schema_only_hosts_and_releases_on_rollback()
+    {
+        await using var api = await CreateFactoryAsync();
+        await using var worker = new HrFactory(api.DatabaseConnection, worker: true);
+        await using var observer = new NpgsqlConnection(api.DatabaseConnection);
+        await observer.OpenAsync();
+        await using var holder = await observer.BeginTransactionAsync();
+        await using var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended('ysheng-startup-schema', 0))", observer);
+        await gate.ExecuteNonQueryAsync();
+        var starts = Task.WhenAll(Task.Run(() => api.CreateClient()), Task.Run(() => worker.CreateClient()));
+        var waiting = 0;
+        try
+        {
+            await using var count = new NpgsqlCommand("""
+                SELECT count(*)::int FROM pg_locks
+                WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                """, observer);
+            for (var attempt = 0; attempt < 100 && waiting != 2 && !starts.IsCompleted; attempt++)
+            {
+                await Task.Delay(100);
+                waiting = (int)(await count.ExecuteScalarAsync())!;
+            }
+        }
+        finally
+        {
+            await holder.RollbackAsync();
+        }
+        foreach (var client in await starts.WaitAsync(TimeSpan.FromMinutes(1))) client.Dispose();
+        Assert.Equal(2, waiting);
+        Assert.Equal(0, (int)(await new NpgsqlCommand("SELECT count(*)::int FROM pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())", observer).ExecuteScalarAsync())!);
+    }
+
+    // A new installation may have no target database until both hosts start.
+    [HrPostgresFact]
+    public async Task Startup_can_create_an_absent_database_concurrently()
+    {
+        var config = LocalTestDatabase();
+        await using var api = new HrFactory(config.ConnectionString);
+        await using var worker = new HrFactory(config.ConnectionString, worker: true);
+        var clients = await Task.WhenAll(Task.Run(() => api.CreateClient()), Task.Run(() => worker.CreateClient()))
+            .WaitAsync(TimeSpan.FromMinutes(1));
+        foreach (var client in clients) client.Dispose();
+        using var scope = api.Services.CreateScope();
+        Assert.True(await scope.ServiceProvider.GetRequiredService<AppDbContext>().Roles.AnyAsync(role => role.Name == "OfficeAdmin"));
+    }
+
+    private static NpgsqlConnectionStringBuilder LocalTestDatabase()
     {
         var config = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("WHATSAPP_TEST_POSTGRES")) { Pooling = false };
         Assert.Contains(config.Host, new[] { "127.0.0.1", "localhost" });
         Assert.Equal("whatsapp_ci", config.Database);
         // Retain the synthetic database for inspection; never reset an existing database.
-        var database = "hr_leave_check_" + Guid.NewGuid().ToString("N");
+        config.Database = "hr_leave_check_" + Guid.NewGuid().ToString("N");
+        return config;
+    }
+
+    private static async Task<HrFactory> CreateFactoryAsync()
+    {
+        var config = LocalTestDatabase();
+        var database = config.Database;
+        config.Database = "whatsapp_ci";
         await using (var connection = new NpgsqlConnection(config.ConnectionString))
         {
             await connection.OpenAsync();
@@ -536,8 +625,10 @@ public sealed class HrLeaveApprovalPostgresTests
         };
     }
 
-    private sealed class HrFactory(string connectionString) : WebApplicationFactory<Program>
+    private sealed class HrFactory(string connectionString, bool worker = false) : WebApplicationFactory<Program>
     {
+        public string DatabaseConnection => connectionString;
+
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.ConfigureServices(services => services.AddSingleton<IStartupFilter, LocalOffice>());
@@ -546,7 +637,17 @@ public sealed class HrLeaveApprovalPostgresTests
             builder.UseSetting("SeedData:Enabled", "true");
             builder.UseSetting("SeedAdmin:Email", "hr-admin@example.test");
             builder.UseSetting("SeedAdmin:Password", "Synthetic-CI-123!");
-            builder.UseSetting("Worker:Enabled", "false");
+            builder.UseSetting("Worker:Enabled", worker.ToString());
+            if (worker)
+            {
+                // Run the real worker path without fetching external holiday or social data.
+                builder.ConfigureTestServices(services =>
+                {
+                    foreach (var descriptor in services.Where(item => item.ImplementationType == typeof(JohorPublicHolidayImportWorker)
+                        || item.ImplementationType == typeof(FacebookReelSyncWorker)).ToArray())
+                        services.Remove(descriptor);
+                });
+            }
             builder.UseSetting("WhatsApp:SendingEnabled", "false");
             builder.UseSetting("WhatsApp:CaptureEnabled", "false");
             builder.ConfigureLogging(logging => logging.ClearProviders());
