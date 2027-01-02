@@ -39,7 +39,7 @@ export function PayslipStatusTag({ status }: { status: HrPayslip["status"] }) {
 }
 
 function HrEarningsSummary({ slip }: { slip: HrPayslip }) {
-  return <Descriptions size="small" layout="vertical" column={{ xs: 1, sm: 2, md: 2, lg: 2, xl: 2, xxl: 2 }} items={[
+  return <Descriptions className="payslipDetailsGrid" size="small" layout="vertical" column={{ xs: 1, sm: 2, md: 2, lg: 2, xl: 2, xxl: 2 }} items={[
     { key: "type", label: "Employment / 雇用类型", children: slip.employmentType === "Hourly" ? "Hourly / 时薪" : "Monthly / 月薪" },
     { key: "method", label: "Calculation / 计算方式", children: slip.monthlyPayrollMethod === "Worker26" ? "Worker 26-day / 工人26天" : slip.monthlyPayrollMethod === "ClericalCalendar" ? "Clerical calendar days / 文职日历天" : "Existing method / 原方式" },
     { key: "days", label: "Salary divisor / 计算天数", children: slip.workingDays },
@@ -62,7 +62,7 @@ function HrEarningsSummary({ slip }: { slip: HrPayslip }) {
   ]} />;
 }
 export function HrStatutorySummary({ slip }: { slip: HrPayslip }) {
-  return <Descriptions size="small" layout="vertical" column={{ xs: 1, sm: 2, md: 2, lg: 2, xl: 2, xxl: 2 }} items={statutoryFields.map(([key, label]) => ({ key, label, children: amount(slip[key]) }))} />;
+  return <Descriptions className="payslipDetailsGrid" size="small" layout="vertical" column={{ xs: 1, sm: 2, md: 2, lg: 2, xl: 2, xxl: 2 }} items={statutoryFields.map(([key, label]) => ({ key, label, children: amount(slip[key]) }))} />;
 }
 export function HrPayrollReview({ currentUser, slip, period, onClose, onChanged, onLoadPayslip, onDownloadPayslip }: {
   currentUser: CurrentUser | null;
@@ -73,6 +73,8 @@ export function HrPayrollReview({ currentUser, slip, period, onClose, onChanged,
   onLoadPayslip?: (slip: HrPayslip) => Promise<Blob>;
   onDownloadPayslip?: (slip: HrPayslip) => Promise<void>;
 }) {
+  const reference = slip?.statutoryReference?.trim();
+  const calculationReference = reference === "0" ? undefined : reference;
   const isHr = Boolean(currentUser?.roles.some(role => role === "HrSalary" || role === "BossAdmin"));
   const [editing, setEditing] = useState(false);
   const [preview, setPreview] = useState<HrStatutoryPreview>();
@@ -131,17 +133,17 @@ export function HrPayrollReview({ currentUser, slip, period, onClose, onChanged,
         </Form>}
         <Typography.Text strong>Statutory amounts / 法定金额</Typography.Text>
         <HrStatutorySummary slip={slip} />
-        <Typography.Paragraph type="secondary">{slip.statutoryReference || "No calculation reference recorded / 尚未记录计算依据"}</Typography.Paragraph>
+        {calculationReference && <Typography.Paragraph type="secondary">Calculation reference / 计算依据<br />{calculationReference}</Typography.Paragraph>}
         {slip.reviewNotes && <Alert type="warning" message={slip.reviewNotes} />}
         {submitBlock && isHr && <Alert type="info" message={submitBlock} />}
         {error && <Alert type="error" showIcon message={error} action={onChanged ? <Button disabled={busy} onClick={() => void onChanged().catch(e => setError(humanizeApiError(e)))}>Refresh / 刷新</Button> : undefined} />}
         <Space wrap className="tableActionGroup">
-          {isHr && slip.status === "Draft" && <Button style={{ minHeight: 44 }} disabled={busy} onClick={() => { setError(""); contributionEdited.current = false; form.resetFields(); form.setFieldsValue({ ...slip, reference: slip.statutoryReference }); setEditing(true); }}>Enter statutory amounts / 填写法定扣款</Button>}
-          {actions.map(action => <Button key={action} style={{ minHeight: 44 }} disabled={busy || action === "Submit" && Boolean(submitBlock)} type={action === "Return" ? "default" : "primary"} onClick={() => { setError(""); reviewForm.resetFields(); setReview(action); }}>{actionLabels[action]}</Button>)}
+          {isHr && slip.status === "Draft" && <Button size="large" disabled={busy} onClick={() => { setError(""); contributionEdited.current = false; form.resetFields(); form.setFieldsValue({ ...slip, reference: slip.statutoryReference }); setEditing(true); }}>Enter statutory amounts / 填写法定扣款</Button>}
+          {actions.map(action => <Button key={action} size="large" disabled={busy || action === "Submit" && Boolean(submitBlock)} type={action === "Return" ? "default" : "primary"} onClick={() => { setError(""); reviewForm.resetFields(); setReview(action); }}>{actionLabels[action]}</Button>)}
         </Space>
         {slip.status === "PendingBoss" && !actions.includes("BossApprove") && <Typography.Text type="secondary">Waiting for a separate Boss Admin reviewer. / 等待另一位老板审批。</Typography.Text>}
         {slip.status === "Published" && <Typography.Text type="secondary">Confirmed payslips are locked. / 已确认的薪资单已锁定。</Typography.Text>}
-        {onLoadPayslip ? <DocumentPreviewButton fileName={`payslip-${slip.id}.pdf`} mimeType="application/pdf" downloadUrl={hrPayslipPdfUrl(slip.id)} loadContent={() => onLoadPayslip(slip)} previewLabel="Preview PDF / 预览" downloadLabel="Download PDF / 下载" /> : onDownloadPayslip && <Button onClick={() => void onDownloadPayslip(slip)}>Download PDF / 下载</Button>}
+        {onLoadPayslip ? <DocumentPreviewButton buttonSize="large" fileName={`payslip-${slip.id}.pdf`} mimeType="application/pdf" downloadUrl={hrPayslipPdfUrl(slip.id)} loadContent={() => onLoadPayslip(slip)} previewLabel="Preview PDF / 预览" downloadLabel="Download PDF / 下载" /> : onDownloadPayslip && <Button size="large" onClick={() => void onDownloadPayslip(slip)}>Download PDF / 下载</Button>}
       </Space>}
     </BusinessDialog>
     <Modal centered title={<>Monthly statutory amounts / 每月法定扣款<FieldHelp label="Statutory amounts guidance">Use the official employee-specific assessment for this month. Enter zero explicitly when not applicable and explain the exemption. Do not include these amounts again in manual deductions. / 按此员工本月的正式计算填写；不适用时请填写零并说明，勿重复计入手动扣款。</FieldHelp></>} open={editing && Boolean(slip)} confirmLoading={busy} okButtonProps={{ disabled: previewLoading }} width={dialogWidths.form} closable={!busy} mask={{ closable: false }} keyboard={!busy} cancelButtonProps={{ disabled: busy }} onCancel={() => setEditing(false)} onOk={() => form.submit()} okText="Save for review / 保存待核对">
@@ -170,7 +172,7 @@ export function HrPayrollReview({ currentUser, slip, period, onClose, onChanged,
     </Modal>
     <Modal centered title={review ? actionLabels[review] : "Review payroll"} open={Boolean(review && slip)} confirmLoading={busy} width={dialogWidths.form} closable={!busy} mask={{ closable: false }} keyboard={!busy} cancelButtonProps={{ disabled: busy }} onCancel={() => setReview(undefined)} onOk={() => reviewForm.submit()} okText="Confirm / 确认">
       {error && <Alert type="error" message={error} />}
-      {slip && <><Typography.Paragraph strong>{context} · {payrollAmountLabel(slip)}: {amount(slip.netPay)}</Typography.Paragraph><HrEarningsSummary slip={slip} /><HrStatutorySummary slip={slip} /><Typography.Paragraph>{slip.statutoryReference}</Typography.Paragraph></>}
+      {slip && <><Typography.Paragraph strong>{context} · {payrollAmountLabel(slip)}: {amount(slip.netPay)}</Typography.Paragraph><HrEarningsSummary slip={slip} /><HrStatutorySummary slip={slip} />{calculationReference && <Typography.Paragraph>{calculationReference}</Typography.Paragraph>}</>}
       {review === "BossApprove" && <Alert type="warning" message="Once confirmed, the employee can view and download this payslip. Amounts will be locked. / 确认后，员工可查看及下载薪资单，金额将锁定。" />}
       <Form form={reviewForm} layout="vertical" onFinish={values => { if (review && slip && !busy) void run(() => decideHrPayroll(slip.id, slip.version ?? 0, review, values.notes)); }}><Form.Item name="notes" label="Review note / 审批说明" rules={[{ required: review === "Return", whitespace: true }]}><Input.TextArea maxLength={1000} /></Form.Item></Form>
     </Modal>

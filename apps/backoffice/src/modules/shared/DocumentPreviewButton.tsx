@@ -12,6 +12,7 @@ export function DocumentPreviewButton({
   loadContent,
   previewLabel = "Preview",
   downloadLabel = "Download",
+  buttonSize = "small",
   fullWidth = false
 }: {
   fileName: string;
@@ -20,6 +21,7 @@ export function DocumentPreviewButton({
   loadContent: () => Promise<Blob>;
   previewLabel?: string;
   downloadLabel?: string;
+  buttonSize?: "small" | "middle" | "large";
   fullWidth?: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -90,10 +92,10 @@ export function DocumentPreviewButton({
   return (
     <>
       <Space className={fullWidth ? "tableActionGroup documentPreviewButtonActionsFullWidth" : "tableActionGroup"} size={6} wrap>
-        <Button size="small" type="primary" icon={<EyeOutlined />} onClick={() => void openPreview()}>
+        <Button size={buttonSize} type="primary" icon={<EyeOutlined />} onClick={() => void openPreview()}>
           {previewLabel}
         </Button>
-        <Button size="small" icon={<DownloadOutlined />} loading={downloading} onClick={() => void download()}>
+        <Button size={buttonSize} icon={<DownloadOutlined />} loading={downloading} onClick={() => void download()}>
           {downloadLabel}
         </Button>
       </Space>
