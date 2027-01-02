@@ -6945,6 +6945,7 @@ hr.MapPut("/payroll-profiles/{staffUserId}", async (string staffUserId, HrPayrol
         return Results.Conflict(new ApiError("Legacy hourly profiles are read-only."));
     var profile = new HrPayrollProfile { Id = existing?.Id ?? (request.Id == Guid.Empty ? Guid.NewGuid() : request.Id), StaffUserId = staffUserId,
         EmploymentType = HrEmploymentType.Monthly, MonthlyPayrollMethod = request.MonthlyPayrollMethod ?? existing?.MonthlyPayrollMethod ?? HrMonthlyPayrollMethod.Legacy,
+        StandardMalaysianContributions = request.StandardMalaysianContributions ?? existing?.StandardMalaysianContributions ?? false,
         MonthlyBaseSalary = request.MonthlyBaseSalary, HourlyRate = existing?.HourlyRate ?? 0m, OvertimeHours = existing?.OvertimeHours ?? 0m,
         OvertimeRate = existing?.OvertimeRate ?? 0m, Allowances = request.Allowances, ManualDeductions = request.ManualDeductions, Notes = request.Notes };
     var validation = HrRules.ValidatePayrollProfile(profile);
@@ -7080,6 +7081,17 @@ hr.MapPut("/payslips/{id:guid}/bonus", async (Guid id, HrBonusInput input, AppDb
     return Results.Ok(saved);
 });
 
+hr.MapGet("/payslips/{id:guid}/statutory-preview", async (Guid id, AppDbContext db, HttpContext context) =>
+{
+    if (!DepartmentAccess.IsHrManager(context.User)) return Results.Forbid();
+    context.Response.Headers.CacheControl = "no-store";
+    var slip = await db.HrPayslips.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id);
+    if (slip is null) return Results.NotFound();
+    if (slip.Status != HrPayslipStatus.Draft) return Results.Conflict(new ApiError("Refresh payroll. Only drafts can be calculated."));
+    var (preview, error) = await HrContributionPreview.CalculateAsync(db, slip);
+    return error is null ? Results.Ok(preview) : Results.BadRequest(new ApiError(error));
+});
+
 hr.MapPut("/payslips/{id:guid}/statutory", async (Guid id, HrStatutoryInput input, AppDbContext db, HttpContext context) =>
 {
     if (!DepartmentAccess.IsHrManager(context.User)) return Results.Forbid();
@@ -7087,6 +7099,10 @@ hr.MapPut("/payslips/{id:guid}/statutory", async (Guid id, HrStatutoryInput inpu
     if (slip is null) return Results.NotFound();
     if (slip.Status != HrPayslipStatus.Draft || slip.Version != input.Version) return Results.Conflict(new ApiError("Only the current draft can be edited. Refresh payroll."));
     if (HrWorkflowRules.ValidateStatutory(input) is { } error) return Results.BadRequest(new ApiError(error));
+    if (input.Reference.Trim().StartsWith(HrContributionPreview.Prefix, StringComparison.Ordinal) && !input.EligibilityConfirmed)
+        return Results.BadRequest(new ApiError("Confirm employee eligibility for this payroll month."));
+    if (await HrContributionPreview.CheckAsync(db, slip, input) is { } mismatch)
+        return Results.Conflict(new ApiError(mismatch));
     var saved = HrWorkflowRules.ApplyStatutory(slip, input, StaffIdentity.CurrentUserId(context));
     if (saved.NetPay < 0) return Results.BadRequest(new ApiError("Deductions exceed gross pay. Resolve the amounts before saving."));
     db.Entry(slip).CurrentValues.SetValues(saved);
@@ -7109,6 +7125,10 @@ hr.MapPut("/payslips/{id:guid}/decision", async (Guid id, HrPayrollDecision deci
     if (decision.Action == "BossApprove" && slip.AdminLoanClaimCount > 0 &&
         await HrLoanCommissionClaims.HasInvalidApprovedClaim(db, slip))
         return Results.Conflict(new ApiError("The loan or sale changed during approval. Return this payslip for commission review."));
+    if (decision.Action is "Submit" or "BossApprove" &&
+        await HrContributionPreview.CheckAsync(db, slip, new(slip.Version, slip.EmployeeEpf, slip.EmployerEpf,
+            slip.EmployeeSocso, slip.EmployerSocso, slip.EmployeeEis, slip.EmployerEis, slip.Pcb, slip.StatutoryReference ?? "")) is { } mismatch)
+        return Results.Conflict(new ApiError(mismatch));
     var saved = HrWorkflowRules.Decide(slip, decision, actor, DateTime.UtcNow);
     db.Entry(slip).CurrentValues.SetValues(saved);
     ApiAudit.Add(db, context.User, $"hr.payslip.{decision.Action}", nameof(HrPayslip), id);

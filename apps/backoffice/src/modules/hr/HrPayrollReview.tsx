@@ -1,10 +1,10 @@
 import { FieldHelp } from "../shared/FieldHelp";
 import { dialogWidths } from "../shared/dialogSizing";
 import { BusinessDialog } from "../shared/BusinessDialog";
-import { useEffect, useState } from "react";
-import { Alert, Button, Descriptions, Form, Input, InputNumber, Modal, Space, Tag, Typography } from "antd";
-import { decideHrPayroll, hrPayslipPdfUrl, humanizeApiError, saveHrBonus, saveHrStatutory } from "../../api";
-import type { CurrentUser, HrPayPeriod, HrPayrollAction, HrPayslip, HrStatutoryInput } from "../../api";
+import { useEffect, useRef, useState } from "react";
+import { Alert, Button, Checkbox, Descriptions, Form, Input, InputNumber, Modal, Space, Tag, Typography } from "antd";
+import { decideHrPayroll, getHrStatutoryPreview, hrPayslipPdfUrl, humanizeApiError, saveHrBonus, saveHrStatutory } from "../../api";
+import type { CurrentUser, HrPayPeriod, HrPayrollAction, HrPayslip, HrStatutoryInput, HrStatutoryPreview } from "../../api";
 import { formatMoneyInput, parseMoneyInput } from "../../money";
 import { DocumentPreviewButton } from "../shared/DocumentPreviewButton";
 import { malaysiaDate } from "./HrAttendanceWorkflow";
@@ -16,6 +16,9 @@ export const statutoryFields = [
 const amount = (value?: number | null) => value == null ? "Not entered / 未填写" : `RM ${value.toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 export const hasCompleteStatutory = (slip: HrPayslip) => statutoryFields.every(([key]) => slip[key] != null);
 export const payrollAmountLabel = (slip: HrPayslip) => hasCompleteStatutory(slip) ? "Net pay / 实发薪资" : "Provisional pay / 暂算薪资";
+export function statutoryPreviewValues(preview: HrStatutoryPreview) {
+  return { employeeEpf: preview.employeeEpf, employerEpf: preview.employerEpf, employeeSocso: preview.employeeSocso, employerSocso: preview.employerSocso, employeeEis: preview.employeeEis, employerEis: preview.employerEis, reference: preview.reference };
+}
 export function payrollActions(slip: HrPayslip, user: CurrentUser | null): HrPayrollAction[] {
   if (!user) return [];
   const hr = user.roles.some(role => role === "HrSalary" || role === "BossAdmin");
@@ -72,12 +75,34 @@ export function HrPayrollReview({ currentUser, slip, period, onClose, onChanged,
 }) {
   const isHr = Boolean(currentUser?.roles.some(role => role === "HrSalary" || role === "BossAdmin"));
   const [editing, setEditing] = useState(false);
+  const [preview, setPreview] = useState<HrStatutoryPreview>();
+  const [previewError, setPreviewError] = useState("");
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [manual, setManual] = useState(true);
+  const contributionEdited = useRef(false);
   const [review, setReview] = useState<HrPayrollAction>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [form] = Form.useForm();
   const [reviewForm] = Form.useForm();
   useEffect(() => { setEditing(false); setReview(undefined); setError(""); }, [slip?.id, slip?.version]);
+  useEffect(() => {
+    if (!editing || !slip) return;
+    let active = true;
+    setPreview(undefined); setPreviewError(""); setPreviewLoading(true); setManual(true);
+    const fields = statutoryFields.map(([key]) => key).filter(key => key !== "pcb");
+    const hasSavedAmounts = fields.some(key => slip[key] != null);
+    void getHrStatutoryPreview(slip.id).then(result => {
+      if (!active) return;
+      setPreview(result);
+      const matchesSaved = slip.statutoryReference === result.reference && fields.every(key => slip[key] === result[key]);
+      if ((!hasSavedAmounts || matchesSaved) && !contributionEdited.current) {
+        form.setFieldsValue(statutoryPreviewValues(result)); setManual(false);
+      }
+    }).catch(e => { if (active) setPreviewError(humanizeApiError(e)); })
+      .finally(() => { if (active) setPreviewLoading(false); });
+    return () => { active = false; };
+  }, [editing, slip?.id, slip?.version, form]);
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true); setError("");
     try { await action(); setEditing(false); setReview(undefined); await onChanged?.(); }
@@ -111,7 +136,7 @@ export function HrPayrollReview({ currentUser, slip, period, onClose, onChanged,
         {submitBlock && isHr && <Alert type="info" message={submitBlock} />}
         {error && <Alert type="error" showIcon message={error} action={onChanged ? <Button disabled={busy} onClick={() => void onChanged().catch(e => setError(humanizeApiError(e)))}>Refresh / 刷新</Button> : undefined} />}
         <Space wrap className="tableActionGroup">
-          {isHr && slip.status === "Draft" && <Button style={{ minHeight: 44 }} disabled={busy} onClick={() => { setError(""); form.resetFields(); form.setFieldsValue({ ...slip, reference: slip.statutoryReference }); setEditing(true); }}>Enter statutory amounts / 填写法定扣款</Button>}
+          {isHr && slip.status === "Draft" && <Button style={{ minHeight: 44 }} disabled={busy} onClick={() => { setError(""); contributionEdited.current = false; form.resetFields(); form.setFieldsValue({ ...slip, reference: slip.statutoryReference }); setEditing(true); }}>Enter statutory amounts / 填写法定扣款</Button>}
           {actions.map(action => <Button key={action} style={{ minHeight: 44 }} disabled={busy || action === "Submit" && Boolean(submitBlock)} type={action === "Return" ? "default" : "primary"} onClick={() => { setError(""); reviewForm.resetFields(); setReview(action); }}>{actionLabels[action]}</Button>)}
         </Space>
         {slip.status === "PendingBoss" && !actions.includes("BossApprove") && <Typography.Text type="secondary">Waiting for a separate Boss Admin reviewer. / 等待另一位老板审批。</Typography.Text>}
@@ -119,13 +144,28 @@ export function HrPayrollReview({ currentUser, slip, period, onClose, onChanged,
         {onLoadPayslip ? <DocumentPreviewButton fileName={`payslip-${slip.id}.pdf`} mimeType="application/pdf" downloadUrl={hrPayslipPdfUrl(slip.id)} loadContent={() => onLoadPayslip(slip)} previewLabel="Preview PDF / 预览" downloadLabel="Download PDF / 下载" /> : onDownloadPayslip && <Button onClick={() => void onDownloadPayslip(slip)}>Download PDF / 下载</Button>}
       </Space>}
     </BusinessDialog>
-    <Modal centered title={<>Monthly statutory amounts / 每月法定扣款<FieldHelp label="Statutory amounts guidance">Use the official employee-specific assessment for this month. Enter zero explicitly when not applicable and explain the exemption. Do not include these amounts again in manual deductions. / 按此员工本月的正式计算填写；不适用时请填写零并说明，勿重复计入手动扣款。</FieldHelp></>} open={editing && Boolean(slip)} confirmLoading={busy} width={dialogWidths.form} closable={!busy} mask={{ closable: false }} keyboard={!busy} cancelButtonProps={{ disabled: busy }} onCancel={() => setEditing(false)} onOk={() => form.submit()} okText="Save for review / 保存待核对">
+    <Modal centered title={<>Monthly statutory amounts / 每月法定扣款<FieldHelp label="Statutory amounts guidance">Use the official employee-specific assessment for this month. Enter zero explicitly when not applicable and explain the exemption. Do not include these amounts again in manual deductions. / 按此员工本月的正式计算填写；不适用时请填写零并说明，勿重复计入手动扣款。</FieldHelp></>} open={editing && Boolean(slip)} confirmLoading={busy} okButtonProps={{ disabled: previewLoading }} width={dialogWidths.form} closable={!busy} mask={{ closable: false }} keyboard={!busy} cancelButtonProps={{ disabled: busy }} onCancel={() => setEditing(false)} onOk={() => form.submit()} okText="Save for review / 保存待核对">
       {error && <Alert type="error" message={error} />}
       <Typography.Paragraph strong>{context}</Typography.Paragraph>
+      {previewLoading && <Typography.Paragraph>Calculating contributions… / 正在计算供款…</Typography.Paragraph>}
+      {previewError && <Alert type="info" showIcon message="Automatic calculation unavailable / 暂无法自动计算" description={`${previewError} You can enter the amounts manually. / 仍可手动填写。`} />}
+      {preview && <Alert type="info" showIcon message="Review calculated contributions / 请核对计算结果" description={<Space direction="vertical"><span>EPF wages / 公积金工资: {amount(preview.epfWages)} · SOCSO wages / 社险工资: {amount(preview.socsoWages)}</span><span>Confirm eligibility each month, especially when the employee turns 60. PCB must be entered manually. / 每月确认员工资格，尤其年满60岁时。PCB 须手动填写。</span>{manual ? <Button onClick={() => { form.setFieldsValue(statutoryPreviewValues(preview)); setManual(false); }}>Apply calculated amounts / 使用计算金额</Button> : <Button onClick={() => { form.setFieldsValue({ reference: "" }); setManual(true); }}>Enter manually / 手动填写</Button>}</Space>} />}
 
-      <Form form={form} layout="vertical" className="formGrid" onFinish={values => { if (slip && !busy) void run(() => saveHrStatutory(slip.id, { ...values, version: slip.version ?? 0 } as HrStatutoryInput)); }}>
-        {statutoryFields.map(([key, label]) => <Form.Item key={key} name={key} label={`${label} (MYR)`} rules={[{ required: true }]}><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>)}
-        <Form.Item name="reference" label="Calculation source, month and exemption reasons / 计算依据" rules={[{ required: true, whitespace: true }]}><Input.TextArea maxLength={1000} /></Form.Item>
+      <Form form={form} layout="vertical" className="formGrid" onValuesChange={changed => { if (Object.keys(changed).some(key => key !== "pcb")) contributionEdited.current = true; }} onFinish={values => {
+        if (!slip || busy || previewLoading) return;
+        const { manualReason, ...input } = values;
+        if (manual && input.reference.trim().startsWith("MY-AUTO:")) { setError("Use a manual calculation reference. / 请填写手动计算依据。"); return; }
+        const reference = manual && preview ? `${input.reference}\nManual adjustment reason: ${manualReason}` : input.reference;
+        if (reference.length > 1000) { setError("Calculation reference and manual reason must total at most 1,000 characters. / 计算依据和手动调整原因总共不可超过 1,000 字。"); return; }
+        void run(() => saveHrStatutory(slip.id, { ...input, reference, version: slip.version ?? 0 } as HrStatutoryInput));
+      }}>
+        {statutoryFields.map(([key, label]) => <Form.Item key={key} name={key} label={`${label} (MYR)`} rules={[{ required: true }]}><InputNumber className="fullWidth" min={0} precision={2} disabled={!manual && key !== "pcb"} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>)}
+        <Form.Item name="reference" label="Calculation source, month and exemption reasons / 计算依据" rules={[{ required: true, whitespace: true }]}><Input.TextArea maxLength={1000} readOnly={!manual} /></Form.Item>
+        {!manual && <Form.Item name="eligibilityConfirmed" valuePropName="checked" preserve={false}
+          rules={[{ validator: (_, checked) => checked ? Promise.resolve() : Promise.reject(new Error("Confirm eligibility for this month. / 请确认本月资格。")) }]}>
+          <Checkbox>Eligible this month — Malaysian citizen under 60, standard EPF, SOCSO I with LINDUNG 24, EIS and contributable allowances / 本月符合资格（未满60岁马来西亚公民、标准公积金、第一类社险含全天保障、就业保险及应缴津贴）</Checkbox>
+        </Form.Item>}
+        {manual && preview && <Form.Item name="manualReason" label="Reason for manual calculation / 手动计算原因" rules={[{ required: true, whitespace: true }]}><Input.TextArea maxLength={500} /></Form.Item>}
       </Form>
     </Modal>
     <Modal centered title={review ? actionLabels[review] : "Review payroll"} open={Boolean(review && slip)} confirmLoading={busy} width={dialogWidths.form} closable={!busy} mask={{ closable: false }} keyboard={!busy} cancelButtonProps={{ disabled: busy }} onCancel={() => setReview(undefined)} onOk={() => reviewForm.submit()} okText="Confirm / 确认">

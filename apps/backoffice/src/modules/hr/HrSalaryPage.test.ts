@@ -1,6 +1,6 @@
 import { staffAttendanceReview } from "./attendanceReview";
 import { malaysiaDate, malaysiaInput, malaysiaUtc } from "./HrAttendanceWorkflow";
-import { PayslipStatusTag, payrollActions, HrStatutorySummary } from "./HrPayrollReview";
+import { PayslipStatusTag, payrollActions, HrStatutorySummary, statutoryPreviewValues } from "./HrPayrollReview";
 import type { CurrentUser, HrPayslip } from "../../api";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import dayjs from "dayjs";
 import type { HrAttendanceDashboardSummary } from "../../api";
 import { canCancelBusinessTrip, malaysiaBusinessDate } from "./HrSalaryPage";
-import { HrAttendanceDashboard, HrRecordFilterControls, HrSalaryPage, businessTripFromValues, businessTripSearchText, datePickerValueToDateString, filterHrRecords, leavePolicyTableConfig, paginateHrRecords, payrollSelectionsFromPreview, payPeriodDefaults, payPeriodFromValues, shouldShowOptionalMcUpload, submitHrDecision, withHrRecordFilterValue } from "./HrSalaryPage";
+import { HrAttendanceDashboard, HrRecordFilterControls, HrSalaryPage, businessTripFromValues, businessTripSearchText, datePickerValueToDateString, filterHrRecords, leavePolicyTableConfig, paginateHrRecords, payrollSelectionsFromPreview, payPeriodDefaults, payPeriodFromValues, profileFromValues, shouldShowOptionalMcUpload, submitHrDecision, withHrRecordFilterValue } from "./HrSalaryPage";
 
 describe("HR record list helpers", () => {
   it.each([
@@ -301,6 +301,14 @@ describe("HR attendance dashboard", () => {
 
 
 describe("HR attendance corrections and payroll review", () => {
+  it("requires explicit standard eligibility and leaves PCB out of calculated contributions", () => {
+    expect(profileFromValues({}).standardMalaysianContributions).toBe(false);
+    expect(profileFromValues({ standardMalaysianContributions: true }).standardMalaysianContributions).toBe(true);
+    const values = statutoryPreviewValues({ employeeEpf: 110, employerEpf: 130, employeeSocso: 5, employerSocso: 17, employeeEis: 2, employerEis: 2, epfWages: 1000, socsoWages: 1000, reference: "MY-AUTO: example" });
+    expect(values.employeeEpf).toBe(110);
+    expect(values).not.toHaveProperty("pcb");
+    expect(values).not.toHaveProperty("epfWages");
+  });
   it("shows approval progress using the stored payroll statuses", () => {
     for (const [status, label, color] of [
       ["Draft", "Draft / 草稿", "default"],

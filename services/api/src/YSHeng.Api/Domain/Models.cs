@@ -1222,6 +1222,7 @@ public sealed record HrLeaveAdjustment
 
 public sealed record HrPayrollProfile
 {
+    public bool StandardMalaysianContributions { get; init; }
     public HrMonthlyPayrollMethod MonthlyPayrollMethod { get; init; }
     public Guid Id { get; init; } = Guid.NewGuid();
     public string StaffUserId { get; init; } = "";

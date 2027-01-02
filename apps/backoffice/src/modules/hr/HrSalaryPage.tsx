@@ -69,7 +69,7 @@ import type {
   StaffUser
 } from "../../api";
 
-const defaultPayrollProfile = { employmentType: "Monthly", monthlyBaseSalary: 0, hourlyRate: 0, overtimeHours: 0, overtimeRate: 0, allowances: 0, manualDeductions: 0 };
+const defaultPayrollProfile = { standardMalaysianContributions: false, employmentType: "Monthly", monthlyBaseSalary: 0, hourlyRate: 0, overtimeHours: 0, overtimeRate: 0, allowances: 0, manualDeductions: 0 };
 
 type HrSalaryPageProps = {
   currentUser: CurrentUser | null;
@@ -1688,6 +1688,7 @@ export function HrSalaryPage({
                         <Form.Item name="monthlyBaseSalary" label="Base / 底薪"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
                         <Form.Item name="allowances" label="Allowances / 津贴"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
                         <Form.Item name="manualDeductions" label="Deductions / 扣除"><InputNumber className="fullWidth" min={0} precision={2} formatter={formatMoneyInput} parser={parseMoneyInput} /></Form.Item>
+                        <Form.Item name="standardMalaysianContributions" valuePropName="checked"><Checkbox>Standard Malaysian contributions / 马来西亚标准供款<br /><Typography.Text type="secondary">Confirmed Malaysian citizen under 60, standard EPF Part A, SOCSO first category and EIS eligible, including LINDUNG 24. All allowances are contributable. / 已确认马来西亚公民、60岁以下，适用标准公积金、社险第一类别和就业保险，包括 LINDUNG 24，所有津贴须缴纳供款。</Typography.Text></Checkbox></Form.Item>
                       </HrEntryDialog>}
                       <OperationsProTable rowKey="id" columns={payrollProfileColumns} dataSource={payrollProfiles} pagination={{ defaultPageSize: 10, showSizeChanger: true }} scroll={{ x: "max-content" }} locale={{ emptyText: "No payroll profiles yet / 暂无薪资资料" }} />
                     </ProCard>
@@ -2056,12 +2057,13 @@ function isWorkday(date: Date) {
   return day !== 0 && day !== 6;
 }
 
-function profileFromValues(values: Record<string, unknown>): HrPayrollProfile {
+export function profileFromValues(values: Record<string, unknown>): HrPayrollProfile {
   return {
     id: String(values.id || crypto.randomUUID()),
     staffUserId: String(values.staffUserId || ""),
     monthlyBaseSalary: Number(values.monthlyBaseSalary ?? 0),
     employmentType: "Monthly",
+    standardMalaysianContributions: values.standardMalaysianContributions === true,
     monthlyPayrollMethod: values.monthlyPayrollMethod === "Worker26" ? "Worker26" : values.monthlyPayrollMethod === "ClericalCalendar" ? "ClericalCalendar" : "Legacy",
     hourlyRate: 0,
     overtimeHours: Number(values.overtimeHours ?? 0),
