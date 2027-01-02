@@ -976,6 +976,7 @@ public static class SeedData
             ALTER TABLE "HrPayrollProfiles" ADD COLUMN IF NOT EXISTS "EmploymentType" integer NOT NULL DEFAULT 0;
             ALTER TABLE "HrPayrollProfiles" ADD COLUMN IF NOT EXISTS "HourlyRate" numeric NOT NULL DEFAULT 0;
             ALTER TABLE "HrPayrollProfiles" ADD COLUMN IF NOT EXISTS "MonthlyPayrollMethod" integer NOT NULL DEFAULT 0;
+            ALTER TABLE "HrPayrollProfiles" ADD COLUMN IF NOT EXISTS "StandardMalaysianContributions" boolean NOT NULL DEFAULT false;
             CREATE TABLE IF NOT EXISTS "HrPayrollDayReviews" (
                 "Id" uuid PRIMARY KEY, "PayPeriodId" uuid NOT NULL, "StaffUserId" text NOT NULL,
                 "CreditedDays" numeric NOT NULL, "Notes" text NOT NULL, "SourceHash" text NOT NULL,

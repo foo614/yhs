@@ -1754,6 +1754,7 @@ export type HrLeaveAdjustmentResult = {
 };
 
 export type HrPayrollProfile = {
+  standardMalaysianContributions?: boolean;
   monthlyPayrollMethod?: HrMonthlyPayrollMethod;
   id: string;
   staffUserId: string;
@@ -4612,7 +4613,8 @@ export type HrWorkScheduleSwapRequest = { firstStaffUserId: string; firstAttenda
 export type HrCorrectionRequest = { attendanceRecordId?: string; staffUserId: string; attendanceDate: string; checkInAt: string; checkOutAt?: string; reason: string };
 export type HrAttendanceCorrection = HrCorrectionRequest & { id: string; originalCheckInAt?: string; originalCheckOutAt?: string; status: "Pending" | "Approved" | "Rejected"; requestedBy: string; requestedAt: string; decidedBy?: string; decisionNotes?: string };
 export type HrAttendanceNotificationItem = { id: string; type: HrAttendanceReminderType | "BrokerShiftSwap"; attendanceCorrectionId?: string; message: string; createdAt: string; readAt?: string };
-export type HrStatutoryInput = { version: number; employeeEpf: number; employerEpf: number; employeeSocso: number; employerSocso: number; employeeEis: number; employerEis: number; pcb: number; reference: string };
+export type HrStatutoryPreview = { employeeEpf: number; employerEpf: number; employeeSocso: number; employerSocso: number; employeeEis: number; employerEis: number; reference: string; epfWages: number; socsoWages: number };
+export type HrStatutoryInput = { eligibilityConfirmed?: boolean; version: number; employeeEpf: number; employerEpf: number; employeeSocso: number; employerSocso: number; employeeEis: number; employerEis: number; pcb: number; reference: string };
 export type HrPayrollAction = "Submit" | "BossApprove" | "Return";
 export const getHrCheckInPreview = () => request<{ isLate: boolean }>("/api/hr/attendance/check-in-preview");
 export const getHrCheckOutPreview = () => request<HrCheckOutPreview>("/api/hr/attendance/check-out-preview");
@@ -4647,6 +4649,7 @@ export const getHrAttendanceNotifications = () => request<HrAttendanceNotificati
 export const markHrAttendanceNotificationRead = (id: string) => request<HrAttendanceNotificationItem>(`/api/hr/notifications/${id}/read`, { method: "PUT" });
 export const previewHrPayslips = (id: string) => request<HrPayrollCandidate[]>(`/api/hr/pay-periods/${id}/preview`);
 export const saveHrBonus = (id: string, version: number, amount: number) => request<HrPayslip>(`/api/hr/payslips/${id}/bonus`, { method: "PUT", body: JSON.stringify({ version, amount }) });
+export const getHrStatutoryPreview = (id: string) => request<HrStatutoryPreview>(`/api/hr/payslips/${encodeURIComponent(id)}/statutory-preview`);
 export const saveHrStatutory = (id: string, input: HrStatutoryInput) => request<HrPayslip>(`/api/hr/payslips/${id}/statutory`, { method: "PUT", body: JSON.stringify(input) });
 export const decideHrPayroll = (id: string, version: number, action: HrPayrollAction, notes?: string) => request<HrPayslip>(`/api/hr/payslips/${id}/decision`, { method: "PUT", body: JSON.stringify({ version, action, notes }) });
 

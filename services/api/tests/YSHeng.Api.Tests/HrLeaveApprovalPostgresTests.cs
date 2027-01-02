@@ -467,6 +467,47 @@ public sealed class HrLeaveApprovalPostgresTests
         (await staff.PostAsJsonAsync(office, checkout)).EnsureSuccessStatusCode();
     }
 
+    [HrPostgresFact]
+    public async Task Statutory_preview_requires_eligibility_rechecks_amounts_and_preserves_manual_pcb()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var admin = factory.CreateClient();
+        using var staff = factory.CreateClient();
+        var id = await LoginAsync(admin, staff);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var period = new HrPayPeriod { Name = "QA December", StartDate = new(2026, 12, 1), EndDate = new(2026, 12, 31) };
+        var slip = new HrPayslip { StaffUserId = id, PayPeriodId = period.Id, Status = HrPayslipStatus.Draft,
+            GrossPay = 2600m, UnpaidLeaveDeduction = 100m, ManualDeductions = 10m };
+        db.AddRange(period, slip);
+        await db.SaveChangesAsync();
+        var url = $"/api/hr/payslips/{slip.Id}/statutory";
+        Assert.Equal(HttpStatusCode.Forbidden, (await staff.GetAsync(url + "-preview")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.GetAsync(url + "-preview")).StatusCode);
+        var profile = new HrPayrollProfile { StaffUserId = id, MonthlyBaseSalary = 2600m, StandardMalaysianContributions = true };
+        (await admin.PutAsJsonAsync($"/api/hr/payroll-profiles/{id}", profile)).EnsureSuccessStatusCode();
+        var preview = await admin.GetFromJsonAsync<HrContributionPreview>(url + "-preview");
+        Assert.NotNull(preview);
+        Assert.Equal(2500m, preview.EpfWages);
+        Assert.Equal(2500m, preview.SocsoWages);
+        var input = new HrStatutoryInput(slip.Version, 275m, 325m, 30.60m, 42.85m, 4.90m, 4.90m, 12m, preview.Reference, EligibilityConfirmed: true);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsJsonAsync(url, input with { EligibilityConfirmed = false })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsJsonAsync(url, input with { Pcb = null })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.PutAsJsonAsync(url, input with { EmployerSocso = 42.80m })).StatusCode);
+        (await admin.PutAsJsonAsync(url, input)).EnsureSuccessStatusCode();
+        var saved = await db.HrPayslips.AsNoTracking().SingleAsync(x => x.Id == slip.Id);
+        Assert.Equal(2167.50m, saved.NetPay);
+        Assert.Equal(12m, saved.Pcb);
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.PutAsJsonAsync(url, input)).StatusCode);
+        var (overtime, _) = await HrContributionPreview.CalculateAsync(db, slip with { OvertimePay = 100m });
+        Assert.Equal(2400m, overtime!.EpfWages);
+        Assert.Equal(2500m, overtime.SocsoWages);
+        Assert.Null((await HrContributionPreview.CalculateAsync(db, slip with { Bonus = 100m })).Preview);
+        Assert.Null((await HrContributionPreview.CalculateAsync(db, slip with { Status = HrPayslipStatus.Published })).Preview);
+        (await admin.PutAsJsonAsync($"/api/hr/payroll-profiles/{id}", profile with { StandardMalaysianContributions = false })).EnsureSuccessStatusCode();
+        Assert.NotNull(await HrContributionPreview.CheckAsync(db, saved with { Status = HrPayslipStatus.PendingBoss }, input));
+    }
+
     // Retiring hourly setup must not silently convert a legacy employee or change the stored rate.
     [HrPostgresFact]
     public async Task Payroll_setup_accepts_monthly_only_and_preserves_legacy_profiles()
