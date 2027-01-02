@@ -120,7 +120,7 @@ export function HrPayrollReview({ currentUser, slip, period, onClose, onChanged,
   const context = `${slip?.staffName || "Employee / 员工"} · ${period?.name || "Pay period / 薪资月份"}`;
   return <>
     <BusinessDialog title={`Payslip details / 薪资单详情 · ${context}`} open={Boolean(slip)} onClose={onClose} closable={!busy} maskClosable={!busy} keyboard={!busy} width={dialogWidths.formWide}>
-      {slip && <Space direction="vertical" size={16} className="fullWidth">
+      {slip && <Space direction="vertical" align="stretch" size={16} className="fullWidth">
         <Space wrap><PayslipStatusTag status={slip.status} /><Typography.Text strong>{payrollAmountLabel(slip)}: {amount(slip.netPay)}</Typography.Text></Space>
         {!complete && <Alert type="warning" showIcon message="Not final net pay / 非最终实发薪资" description="Statutory amounts are incomplete. Employer contributions must be recorded separately and do not reduce employee net pay. / 法定金额尚未填齐，雇主供款须另行记录，不从员工薪资扣除。" />}
         {slip.status !== "Generated" && slip.status !== "Published" && <Typography.Text type="secondary">Draft or under review — not approved for payment. / 草稿或审批中，尚未批准支付。</Typography.Text>}
