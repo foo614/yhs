@@ -5197,21 +5197,17 @@ public static class HrWorkflowRules
             if (ValidateStatutory(new(slip.Version, slip.EmployeeEpf, slip.EmployerEpf, slip.EmployeeSocso, slip.EmployerSocso, slip.EmployeeEis, slip.EmployerEis, slip.Pcb, slip.StatutoryReference ?? "")) is { } error) return error;
             return slip.NetPay < 0 ? "Resolve negative net pay before submission." : null;
         }
-        if (decision.Action == "FinanceApprove")
-            return !user.IsInRole("Finance") || slip.Status != HrPayslipStatus.PendingFinance || actor == slip.PreparedBy || actor == slip.SubmittedBy || actor == slip.StaffUserId
-                ? "A separate Finance reviewer must approve this payroll." : null;
         if (decision.Action == "BossApprove")
             return !user.IsInRole("BossAdmin") || slip.Status != HrPayslipStatus.PendingBoss || actor == slip.PreparedBy || actor == slip.SubmittedBy || actor == slip.FinanceApprovedBy || actor == slip.StaffUserId
                 ? "A separate Boss reviewer must give final approval." : null;
         if (decision.Action == "Return")
-            return string.IsNullOrWhiteSpace(decision.Notes) || !(slip.Status == HrPayslipStatus.PendingFinance && user.IsInRole("Finance") || slip.Status == HrPayslipStatus.PendingBoss && user.IsInRole("BossAdmin"))
+            return string.IsNullOrWhiteSpace(decision.Notes) || slip.Status != HrPayslipStatus.PendingBoss || !user.IsInRole("BossAdmin")
                 ? "The current reviewer must provide a reason to return payroll to HR." : null;
         return "Unknown payroll action.";
     }
     public static HrPayslip Decide(HrPayslip slip, HrPayrollDecision decision, string actor, DateTime now) => decision.Action switch
     {
-        "Submit" => slip with { Status = HrPayslipStatus.PendingFinance, SubmittedBy = actor, SubmittedAt = now, Version = slip.Version + 1, ReviewNotes = null },
-        "FinanceApprove" => slip with { Status = HrPayslipStatus.PendingBoss, FinanceApprovedBy = actor, FinanceApprovedAt = now, Version = slip.Version + 1 },
+        "Submit" => slip with { Status = HrPayslipStatus.PendingBoss, SubmittedBy = actor, SubmittedAt = now, Version = slip.Version + 1, ReviewNotes = null },
         "BossApprove" => slip with { Status = HrPayslipStatus.Published, BossApprovedBy = actor, BossApprovedAt = now, Version = slip.Version + 1 },
         "Return" => slip with { Status = HrPayslipStatus.Draft, SubmittedBy = null, SubmittedAt = null, FinanceApprovedBy = null, FinanceApprovedAt = null, BossApprovedBy = null, BossApprovedAt = null, ReviewNotes = decision.Notes, Version = slip.Version + 1 },
         _ => throw new InvalidOperationException("Validate the payroll action before applying it.")

@@ -4613,7 +4613,7 @@ export type HrCorrectionRequest = { attendanceRecordId?: string; staffUserId: st
 export type HrAttendanceCorrection = HrCorrectionRequest & { id: string; originalCheckInAt?: string; originalCheckOutAt?: string; status: "Pending" | "Approved" | "Rejected"; requestedBy: string; requestedAt: string; decidedBy?: string; decisionNotes?: string };
 export type HrAttendanceNotificationItem = { id: string; type: HrAttendanceReminderType | "BrokerShiftSwap"; attendanceCorrectionId?: string; message: string; createdAt: string; readAt?: string };
 export type HrStatutoryInput = { version: number; employeeEpf: number; employerEpf: number; employeeSocso: number; employerSocso: number; employeeEis: number; employerEis: number; pcb: number; reference: string };
-export type HrPayrollAction = "Submit" | "FinanceApprove" | "BossApprove" | "Return";
+export type HrPayrollAction = "Submit" | "BossApprove" | "Return";
 export const getHrCheckInPreview = () => request<{ isLate: boolean }>("/api/hr/attendance/check-in-preview");
 export const getHrCheckOutPreview = () => request<HrCheckOutPreview>("/api/hr/attendance/check-out-preview");
 export const getHrWorkSchedules = () => request<HrWorkSchedule[]>("/api/hr/work-schedules");

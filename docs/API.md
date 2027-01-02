@@ -645,7 +645,7 @@ All HR endpoints require authenticated back-office access. Staff can access thei
 | `GET` | `/api/hr/pay-periods/{id}/preview` | HR/Admin read-only per-staff candidates with existing payslip, proposed draft, permitted action, blocking reason and preview token. |
 | `PUT` | `/api/hr/payslips/{id}/bonus` | HR/Admin replace the monthly bonus on a version-matched draft. Changed bonuses require reconfirming the statutory calculation reference. |
 | `PUT` | `/api/hr/payslips/{id}/statutory` | HR/Admin enter all seven monthly employee/employer EPF/SOCSO/EIS and PCB amounts, calculation reference and current version. Null is not zero. Drafts only. |
-| `PUT` | `/api/hr/payslips/{id}/decision` | Versioned `Submit`, `FinanceApprove`, `BossApprove`, `Return`. HR submits, a separate Finance reviewer approves, then a separate Boss/Admin publishes. Return requires a reason and clears approval. |
+| `PUT` | `/api/hr/payslips/{id}/decision` | Versioned `Submit`, `BossApprove`, `Return`. HR submits directly to a separate Boss Admin for approval and publication. Return requires a reason and clears approval. |
 
 FOO-177 payroll access: HR/Admin and Finance may read payroll slips/PDFs for review. Finance gains no general attendance, leave, MC or payroll-profile management access. Ordinary staff see only their own published or legacy (`Generated`) slips. New PDFs are marked draft until publication. Legacy slips are retained without inventing statutory amounts. Published slips use snapshotted staff names and cannot be regenerated or returned through this workflow.
 
@@ -732,7 +732,7 @@ Reminder and priority-action items include additive `sourceType` and `sourceId` 
 - `HrAttendanceStatus`: `Present`, `Late`, `HalfDay`, `Absent`
 - `HrLeaveType`: `AnnualLeave`, `MedicalLeave`, `EmergencyLeave`, `UnpaidLeave`
 - `HrLeaveStatus`: `Pending`, `Approved`, `Rejected`, `Cancelled`
-- `HrPayslipStatus`: `Draft`, `Generated` (legacy), `PendingFinance`, `PendingBoss`, `Published`
+- `HrPayslipStatus`: `Draft`, `Generated` (legacy), `PendingFinance` (legacy, routed to `PendingBoss` on startup), `PendingBoss`, `Published`
 - `HrEmploymentType`: `Monthly`, `Hourly`
 - `HrAttendanceVerificationMethod`: `Manual`, `OfficeQr`, `Outstation`, `ManualException`, `OfficeIp`
 - `FileCategory`: `VehiclePhoto`, `PurchaseInvoice`, `Voc`, `IdentityCard`, `ApDocument`, `StatusReceipt`, `LoanDocument` (LOU), `DeliveryDocument`, `HandoverPhoto`, `SignedHandover`, `Policy`, `RoadTaxReceipt`, `RepairInvoice`, `PaymentReceipt`, `PaymentInvoice`, `MedicalCertificate`, `InspectionReport`, `WindscreenPolicy`, `SettlementEvidence`, `BankSettlementPayment`, `InspectionReceipt`, `InspectionAppointmentConfirmation`, `LoanOriginalDocument`, `LoanEditedDocument`

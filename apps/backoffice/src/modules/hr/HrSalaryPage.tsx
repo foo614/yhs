@@ -1035,7 +1035,7 @@ export function HrSalaryPage({
   const attendanceStatusOptions = ["Present", "Late", "HalfDay", "Absent"].map((value) => ({ value, label: attendanceStatusLabel(value as HrAttendanceRecord["status"]) }));
   const businessTripStatusOptions = ["Pending", "Approved", "Rejected", "Cancelled"].map((value) => ({ value, label: businessTripStatusLabel(value as HrBusinessTripStatus) }));
   const leaveStatusOptions = ["Pending", "Approved", "Rejected", "Cancelled"].map((value) => ({ value, label: leaveStatusLabel(value as HrLeaveStatus) }));
-  const payslipStatusOptions = ["Draft", "Generated", "PendingFinance", "PendingBoss", "Published"].map((value) => ({ value, label: payslipStatusLabel(value as HrPayslip["status"]) }));
+  const payslipStatusOptions = ["Draft", "Generated", "PendingBoss", "Published"].map((value) => ({ value, label: payslipStatusLabel(value as HrPayslip["status"]) }));
   const filteredAttendance = filterHrRecords(
     newestRecordsFirst(attendance, record => record.attendanceDate),
     recordFilters.attendance,
@@ -1695,7 +1695,7 @@ export function HrSalaryPage({
                 ) }]} />}
                 <div className="hrPayslipPeriodBar">
                   <div className="hrPayslipMonthGroup">
-                    <Typography.Text strong>Pay month / 薪资月份{isHrManager && <FieldHelp label="Payroll preparation guidance">Select staff, review the amounts, then confirm. Existing payslips are only changed through their separate Recalculate action. / 选择员工、核对金额后再确认；现有薪资单须另行点击重新计算。</FieldHelp>}{(isHrManager || currentUser?.roles.includes("Finance")) && <FieldHelp label="Payroll approval guidance">{"HR prepares → Finance approves → Admin approves & publishes"}<br />{"Enter employee and employer statutory amounts from the applicable assessment. Published and finalized historical payslips are locked. / 法定金额须按适用计算另行填写；已发布及已结算的旧薪资单已锁定。"}</FieldHelp>}</Typography.Text>
+                    <Typography.Text strong>Pay month / 薪资月份{isHrManager && <FieldHelp label="Payroll preparation guidance">Select staff, review the amounts, then confirm. Existing payslips are only changed through their separate Recalculate action. / 选择员工、核对金额后再确认；现有薪资单须另行点击重新计算。</FieldHelp>}{isHrManager && <FieldHelp label="Payroll approval guidance">{"HR prepares → Boss Admin approves & publishes"}<br />{"Enter employee and employer statutory amounts from the applicable assessment. Published and finalized historical payslips are locked. / 法定金额须按适用计算另行填写；已发布及已结算的旧薪资单已锁定。"}</FieldHelp>}</Typography.Text>
                     <Select
                       aria-label="Selected pay month / 选择薪资月份"
                       className="hrPayslipPeriodSelect"
@@ -1838,7 +1838,7 @@ export function HrSalaryPage({
         <Form form={earlyForm} layout="vertical" onFinish={async values => { if (!earlyAction) return; setClockBusy(true); setClockError(""); try { await finishClock(earlyAction.qr, { confirmEarly: true, reason: values.reason }); setEarlyAction(undefined); } catch (error) { setClockError(humanizeApiError(error)); } finally { setClockBusy(false); } }}><Form.Item name="reason" label="Reason / 原因" rules={[{ required: true, whitespace: true }]}><Input.TextArea maxLength={1000} /></Form.Item></Form>
       </Modal>
       <Modal centered
-        title={<>{<>{previewReviewing ? "Review selected payslips / 核对所选薪资单" : "Select staff / 选择员工"}{(!previewReviewing) && <FieldHelp label="Payslip selection guidance">Choose new payslips only. Existing payslips are unchanged; use Recalculate from their row if needed. / 仅选择需新增薪资单的员工，现有薪资单不受影响。</FieldHelp>}</>}{(previewReviewing) && <FieldHelp label="Payslip review guidance">These are drafts, not approved payments. Enter statutory amounts next, then submit to Finance and Admin for approval. / 生成的是草稿，尚未批准支付；下一步填写法定金额，再提交财务及管理员审批。</FieldHelp>}</>}
+        title={<>{<>{previewReviewing ? "Review selected payslips / 核对所选薪资单" : "Select staff / 选择员工"}{(!previewReviewing) && <FieldHelp label="Payslip selection guidance">Choose new payslips only. Existing payslips are unchanged; use Recalculate from their row if needed. / 仅选择需新增薪资单的员工，现有薪资单不受影响。</FieldHelp>}</>}{(previewReviewing) && <FieldHelp label="Payslip review guidance">These are drafts, not approved payments. Enter statutory amounts next, then submit to Boss Admin for approval. / 生成的是草稿，尚未批准支付；下一步填写法定金额，再提交老板审批。</FieldHelp>}</>}
         open={Boolean(previewGeneratePeriodId)}
         width={dialogWidths.data}
         closable={!preparingPayslips}
@@ -2300,7 +2300,7 @@ function employmentTypeLabel(type: HrPayslip["employmentType"]) {
 }
 
 function payslipStatusLabel(status: HrPayslip["status"]) {
-  return ({ Draft: "Draft / 草稿", Generated: "Legacy / 旧薪资单", PendingFinance: "Finance review / 财务审核", PendingBoss: "Admin review / 管理员审核", Published: "Published / 已发布" })[status];
+  return ({ Draft: "Draft / 草稿", Generated: "Legacy / 旧薪资单", PendingFinance: "Pending transfer / 等待转换", PendingBoss: "Boss Admin review / 待老板审批", Published: "Published / 已发布" })[status];
 }
 
 function leaveAdjustmentTypeLabel(type: HrLeaveAdjustment["type"]) {
