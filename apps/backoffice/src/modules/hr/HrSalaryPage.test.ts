@@ -1,6 +1,6 @@
 import { staffAttendanceReview } from "./attendanceReview";
 import { malaysiaDate, malaysiaInput, malaysiaUtc } from "./HrAttendanceWorkflow";
-import { payrollActions, HrStatutorySummary } from "./HrPayrollReview";
+import { PayslipStatusTag, payrollActions, HrStatutorySummary } from "./HrPayrollReview";
 import type { CurrentUser, HrPayslip } from "../../api";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -301,6 +301,18 @@ describe("HR attendance dashboard", () => {
 
 
 describe("HR attendance corrections and payroll review", () => {
+  it("shows approval progress using the stored payroll statuses", () => {
+    for (const [status, label, color] of [
+      ["Draft", "Draft / 草稿", "default"],
+      ["PendingBoss", "Pending Approval / 待审批", "orange"],
+      ["Published", "Confirmed / 已确认", "green"],
+    ] as const) {
+      const markup = renderToStaticMarkup(createElement(PayslipStatusTag, { status }));
+      expect(markup).toContain(label);
+      expect(markup).toContain("ant-tag-" + color);
+    }
+  });
+
   it("keeps Malaysian date and entered clock times independent of browser timezone", () => {
     expect(malaysiaDate(new Date("2026-09-19T23:00:00Z"))).toBe("2026-09-20");
     expect(malaysiaInput("2026-09-19T23:00:00Z")?.format("YYYY-MM-DD HH:mm")).toBe("2026-09-20 07:00");
