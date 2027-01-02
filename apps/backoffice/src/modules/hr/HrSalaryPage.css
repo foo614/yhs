@@ -252,3 +252,16 @@
     width: 100%;
   }
 }
+
+.payslipDetailsGrid .ant-descriptions-view table {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.payslipDetailsGrid .ant-descriptions-item-content {
+  overflow-wrap: anywhere;
+}
+
+.payslipDetailsGrid .ant-descriptions-row > th[colspan="1"]:not(:only-child) {
+  width: 50%;
+}
