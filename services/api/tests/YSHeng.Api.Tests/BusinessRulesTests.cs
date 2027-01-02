@@ -860,7 +860,7 @@ public sealed class BusinessRulesTests
     }
 
     [Fact]
-    public void Hr_payroll_requires_separate_finance_then_boss_and_blocks_stale_or_self_approval()
+    public void Hr_payroll_requires_direct_independent_boss_and_blocks_stale_or_self_approval()
     {
         static ClaimsPrincipal User(string role) => new(new ClaimsIdentity([new Claim(ClaimTypes.Role, role)], "test"));
         var hr = User("HrSalary"); var finance = User("Finance"); var boss = User("BossAdmin");
@@ -871,17 +871,16 @@ public sealed class BusinessRulesTests
         var pending = HrWorkflowRules.Decide(draft, submit, "second-hr", DateTime.UtcNow);
         Assert.Equal("hr", pending.PreparedBy);
         Assert.Equal("second-hr", pending.SubmittedBy);
-        var check = new HrPayrollDecision(pending.Version, "FinanceApprove", null);
-        Assert.NotNull(HrWorkflowRules.ValidateDecision(pending, check, finance, "hr"));
-        Assert.NotNull(HrWorkflowRules.ValidateDecision(pending, check, finance, "second-hr"));
-        Assert.NotNull(HrWorkflowRules.ValidateDecision(pending, check, finance, "worker"));
-        Assert.NotNull(HrWorkflowRules.ValidateDecision(pending, check with { Version = 0 }, finance, "finance"));
-        Assert.Null(HrWorkflowRules.ValidateDecision(pending, check, finance, "finance"));
-        var checkedSlip = HrWorkflowRules.Decide(pending, check, "finance", DateTime.UtcNow);
-        var final = new HrPayrollDecision(checkedSlip.Version, "BossApprove", null);
-        Assert.NotNull(HrWorkflowRules.ValidateDecision(checkedSlip, final, boss, "finance"));
-        Assert.Null(HrWorkflowRules.ValidateDecision(checkedSlip, final, boss, "boss"));
-        var published = HrWorkflowRules.Decide(checkedSlip, final, "boss", DateTime.UtcNow);
+        Assert.Equal(HrPayslipStatus.PendingBoss, pending.Status);
+        Assert.True(HrWorkflowRules.CanReviewPayroll(finance));
+        Assert.NotNull(HrWorkflowRules.ValidateDecision(pending, new(pending.Version, "FinanceApprove", null), finance, "finance"));
+        var final = new HrPayrollDecision(pending.Version, "BossApprove", null);
+        foreach (var actor in new[] { "hr", "second-hr", "worker" })
+            Assert.NotNull(HrWorkflowRules.ValidateDecision(pending, final, boss, actor));
+        Assert.NotNull(HrWorkflowRules.ValidateDecision(pending, final, finance, "finance"));
+        Assert.NotNull(HrWorkflowRules.ValidateDecision(pending, final with { Version = 0 }, boss, "boss"));
+        Assert.Null(HrWorkflowRules.ValidateDecision(pending, final, boss, "boss"));
+        var published = HrWorkflowRules.Decide(pending, final, "boss", DateTime.UtcNow);
         Assert.Equal(HrPayslipStatus.Published, published.Status);
         Assert.True(HrWorkflowRules.IsLocked(published));
         Assert.NotNull(HrWorkflowRules.ValidateDecision(published, new(published.Version, "Return", "change"), boss, "boss"));

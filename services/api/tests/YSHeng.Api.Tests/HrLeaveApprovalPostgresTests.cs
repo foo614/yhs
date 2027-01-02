@@ -492,6 +492,31 @@ public sealed class HrLeaveApprovalPostgresTests
         Assert.Equal(HrEmploymentType.Hourly, saved.EmploymentType);
     }
 
+    [HrPostgresFact]
+    public async Task Payroll_migration_moves_only_pending_finance_once()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var client = factory.CreateClient();
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(factory.DatabaseConnection).Options);
+        var period = Guid.NewGuid();
+        var slips = Enum.GetValues<HrPayslipStatus>().Select(status => new HrPayslip
+        {
+            StaffUserId = status.ToString(), PayPeriodId = period, Status = status, Version = 4, GeneratedAt = DateTime.UnixEpoch,
+            PreparedBy = "hr", SubmittedBy = "submitter", NetPay = 1234.56m
+        }).ToArray();
+        db.HrPayslips.AddRange(slips);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await SeedData.EnsureHrSchemaAsync(db);
+        await SeedData.EnsureHrSchemaAsync(db);
+        foreach (var slip in slips)
+        {
+            var saved = await db.HrPayslips.SingleAsync(x => x.Id == slip.Id);
+            Assert.Equal(slip.Status == HrPayslipStatus.PendingFinance
+                ? slip with { Status = HrPayslipStatus.PendingBoss, Version = 5 } : slip, saved);
+        }
+    }
+
     // Reproduce the deployment deadlock: DDL holds Vehicles and waits for PaymentRecords,
     // while another transaction holds PaymentRecords and needs Vehicles.
     [HrPostgresFact]

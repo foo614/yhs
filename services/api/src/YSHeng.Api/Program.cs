@@ -7106,7 +7106,7 @@ hr.MapPut("/payslips/{id:guid}/decision", async (Guid id, HrPayrollDecision deci
     {
         if (await HrWorkflowStore.ValidateDraftSource(db, slip) is { } sourceError) return Results.Conflict(new ApiError(sourceError));
     }
-    if (decision.Action is "FinanceApprove" or "BossApprove" && slip.AdminLoanClaimCount > 0 &&
+    if (decision.Action == "BossApprove" && slip.AdminLoanClaimCount > 0 &&
         await HrLoanCommissionClaims.HasInvalidApprovedClaim(db, slip))
         return Results.Conflict(new ApiError("The loan or sale changed during approval. Return this payslip for commission review."));
     var saved = HrWorkflowRules.Decide(slip, decision, actor, DateTime.UtcNow);

@@ -465,14 +465,14 @@ for (const width of widths.filter(value => [360, 768, 1440].includes(value))) {
     expect(slips.find(slip => slip.id === original.id)).toEqual(original);
     await row("Synthetic new-a").getByRole("button", { name: "Details / 详情", exact: true }).click();
     const drawer = page.locator(".businessDialog:visible");
-    await expect(drawer.getByRole("button", { name: "Submit to Finance / 提交财务", exact: true })).toBeDisabled();
+    await expect(drawer.getByRole("button", { name: "Submit to Boss Admin / 提交老板审批", exact: true })).toBeDisabled();
     await drawer.getByRole("button", { name: "Enter statutory amounts / 填写法定扣款", exact: true }).click();
     await expect(dialog().getByRole("spinbutton")).toHaveCount(7);
     for (const field of await dialog().getByRole("spinbutton").all()) await field.fill("100");
     await dialog().getByLabel("Calculation source, month and exemption reasons / 计算依据").fill("Synthetic reviewed assessment");
     await dialog().getByRole("button", { name: "Save for review / 保存待核对", exact: true }).click();
     await expect(drawer.getByText("Synthetic reviewed assessment", { exact: true })).toBeVisible();
-    await expect(drawer.getByRole("button", { name: "Submit to Finance / 提交财务", exact: true })).toBeEnabled();
+    await expect(drawer.getByRole("button", { name: "Submit to Boss Admin / 提交老板审批", exact: true })).toBeEnabled();
     await expect(drawer.getByText(/Net pay.*RM 1,800.00/)).toBeVisible();
     await capture("payroll-details");
     await drawer.getByRole("button", { name: "Close", exact: true }).click();

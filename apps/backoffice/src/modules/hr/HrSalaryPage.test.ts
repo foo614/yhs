@@ -306,15 +306,15 @@ describe("HR attendance corrections and payroll review", () => {
     expect(malaysiaInput("2026-09-19T23:00:00Z")?.format("YYYY-MM-DD HH:mm")).toBe("2026-09-20 07:00");
     expect(malaysiaUtc(dayjs("2026-09-20T07:00:00"))).toBe("2026-09-19T23:00:00.000Z");
   });
-  it("offers Finance then Boss approval and prevents the same reviewer or employee approving", () => {
-    const slip = { status: "PendingFinance", staffUserId: "worker", preparedBy: "hr" } as HrPayslip;
+  it("offers direct Boss Admin approval while preserving separation of duties", () => {
+    const slip = { status: "PendingBoss", staffUserId: "worker", preparedBy: "hr", submittedBy: "hr" } as HrPayslip;
     const finance = { id: "finance", roles: ["Finance"] } as CurrentUser;
     const boss = { id: "boss", roles: ["BossAdmin"] } as CurrentUser;
-    expect(payrollActions(slip, finance)).toEqual(["FinanceApprove", "Return"]);
-    expect(payrollActions(slip, boss)).toEqual([]);
-    expect(payrollActions(slip, { ...finance, id: "hr" })).toEqual(["Return"]);
-    expect(payrollActions(slip, { ...finance, id: "worker" })).toEqual(["Return"]);
-    expect(payrollActions({ ...slip, status: "PendingBoss", financeApprovedBy: "finance" }, boss)).toEqual(["BossApprove", "Return"]);
+    expect(payrollActions({ ...slip, status: "Draft" }, { id: "hr", roles: ["HrSalary"] } as CurrentUser)).toEqual(["Submit"]);
+    expect(payrollActions(slip, finance)).toEqual([]);
+    expect(payrollActions(slip, boss)).toEqual(["BossApprove", "Return"]);
+    expect(payrollActions(slip, { ...boss, id: "hr" })).toEqual(["Return"]);
+    expect(payrollActions(slip, { ...boss, id: "worker" })).toEqual(["Return"]);
     expect(payrollActions({ ...slip, status: "Published" }, boss)).toEqual([]);
   });
   it("shows missing statutory inputs distinctly from explicit zero", () => {

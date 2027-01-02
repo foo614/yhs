@@ -1119,6 +1119,11 @@ public static class SeedData
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_HrPayPeriods_Name" ON "HrPayPeriods" ("Name");
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_HrPayslips_StaffUserId_PayPeriodId" ON "HrPayslips" ("StaffUserId", "PayPeriodId");
         """);
+        // Route legacy submissions once without recording a fictitious Finance approval.
+        await db.HrPayslips.Where(slip => slip.Status == HrPayslipStatus.PendingFinance)
+            .ExecuteUpdateAsync(update => update
+                .SetProperty(slip => slip.Status, HrPayslipStatus.PendingBoss)
+                .SetProperty(slip => slip.Version, slip => slip.Version + 1));
         await SeedOfficialJohorHolidaysAsync(db);
     }
 
