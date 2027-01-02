@@ -8,7 +8,7 @@ import { staffAttendanceReview } from "./attendanceReview";
 import { FieldHelp, fieldTooltip } from "../shared/FieldHelp";
 import { dialogWidths } from "../shared/dialogSizing";
 import { HrAttendanceWorkflow, malaysiaDate, malaysiaTime } from "./HrAttendanceWorkflow";
-import { HrPayrollReview, hasCompleteStatutory, payrollAmountLabel, statutoryFields } from "./HrPayrollReview";
+import { HrPayrollReview, PayslipStatusTag, payslipStatusLabel, hasCompleteStatutory, payrollAmountLabel, statutoryFields } from "./HrPayrollReview";
 import { getHrAttendanceDashboard, getHrCheckOutPreview, getHrCheckInPreview, getHrLoanReviewCandidates, humanizeApiError, previewHrPayslips, reviewHrLoanCandidate } from "../../api";
 import type { HrCheckOutInput } from "../../api";
 import { BrokerRestDayReviewPanel } from "./BrokerRestDayReviewPanel";
@@ -1009,7 +1009,7 @@ export function HrSalaryPage({
 
   const payslipColumns: ColumnsType<HrPayslip> = [
     { title: "Staff / 员工", dataIndex: "staffUserId", render: (id: string, record: HrPayslip) => record.staffName || staffName(id, visibleStaff) },
-    { title: "Status / 状态", dataIndex: "status", render: (status: HrPayslip["status"]) => <Tag>{payslipStatusLabel(status)}</Tag> },
+    { title: "Status / 状态", dataIndex: "status", render: (status: HrPayslip["status"]) => <PayslipStatusTag status={status} /> },
     { title: "Type / 类型", dataIndex: "employmentType", render: employmentTypeLabel },
     { title: "Gross / 应发", dataIndex: "grossPay", render: money },
     { title: "Pay amount / 薪资金额", dataIndex: "netPay", render: (value: number, record) => <Space direction="vertical" size={0}><Typography.Text strong>{money(value)}</Typography.Text><Typography.Text type={hasCompleteStatutory(record) ? "secondary" : "warning"}>{payrollAmountLabel(record)}</Typography.Text></Space> },
@@ -1282,7 +1282,7 @@ export function HrSalaryPage({
         <article className="mobileRecordCard" key={record.id}>
           <div className="mobileRecordHeader">
             <div><Typography.Text className="mobileRecordEyebrow">{payPeriodName(record.payPeriodId, payPeriods)}</Typography.Text><Typography.Title level={5}>{record.staffName || staffName(record.staffUserId, visibleStaff)}</Typography.Title></div>
-            <Tag>{payslipStatusLabel(record.status)}</Tag>
+            <PayslipStatusTag status={record.status} />
           </div>
           <div className="mobileRecordGrid">
             <div><span>Type / 类型</span><strong>{record.employmentType === "Hourly" ? "Hourly / 时薪" : "Monthly / 月薪"}</strong></div>
@@ -1695,7 +1695,7 @@ export function HrSalaryPage({
                 ) }]} />}
                 <div className="hrPayslipPeriodBar">
                   <div className="hrPayslipMonthGroup">
-                    <Typography.Text strong>Pay month / 薪资月份{isHrManager && <FieldHelp label="Payroll preparation guidance">Select staff, review the amounts, then confirm. Existing payslips are only changed through their separate Recalculate action. / 选择员工、核对金额后再确认；现有薪资单须另行点击重新计算。</FieldHelp>}{isHrManager && <FieldHelp label="Payroll approval guidance">{"HR prepares → Boss Admin approves & publishes"}<br />{"Enter employee and employer statutory amounts from the applicable assessment. Published and finalized historical payslips are locked. / 法定金额须按适用计算另行填写；已发布及已结算的旧薪资单已锁定。"}</FieldHelp>}</Typography.Text>
+                    <Typography.Text strong>Pay month / 薪资月份{isHrManager && <FieldHelp label="Payroll preparation guidance">Select staff, review the amounts, then confirm. Existing payslips are only changed through their separate Recalculate action. / 选择员工、核对金额后再确认；现有薪资单须另行点击重新计算。</FieldHelp>}{isHrManager && <FieldHelp label="Payroll approval guidance">{"HR prepares → Boss Admin confirms"}<br />{"Enter employee and employer statutory amounts from the applicable assessment. Confirmed and finalized historical payslips are locked. / 法定金额须按适用计算另行填写；已确认及已结算的旧薪资单已锁定。"}</FieldHelp>}</Typography.Text>
                     <Select
                       aria-label="Selected pay month / 选择薪资月份"
                       className="hrPayslipPeriodSelect"
@@ -2299,9 +2299,6 @@ function employmentTypeLabel(type: HrPayslip["employmentType"]) {
   return type === "Hourly" ? <Tag color="purple">Hourly / 时薪</Tag> : <Tag color="blue">Monthly / 月薪</Tag>;
 }
 
-function payslipStatusLabel(status: HrPayslip["status"]) {
-  return ({ Draft: "Draft / 草稿", Generated: "Legacy / 旧薪资单", PendingFinance: "Pending transfer / 等待转换", PendingBoss: "Boss Admin review / 待老板审批", Published: "Published / 已发布" })[status];
-}
 
 function leaveAdjustmentTypeLabel(type: HrLeaveAdjustment["type"]) {
   return type === "AnnualLeave" ? "AL / Annual Leave / 年假" : "MC / Medical Leave / 病假";

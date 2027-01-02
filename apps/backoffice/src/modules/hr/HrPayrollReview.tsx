@@ -23,8 +23,18 @@ export function payrollActions(slip: HrPayslip, user: CurrentUser | null): HrPay
   if (slip.status === "PendingBoss" && user.roles.includes("BossAdmin")) return user.id !== slip.preparedBy && user.id !== slip.submittedBy && user.id !== slip.financeApprovedBy && user.id !== slip.staffUserId ? ["BossApprove", "Return"] : ["Return"];
   return [];
 }
-const actionLabels: Record<HrPayrollAction, string> = { Submit: "Submit to Boss Admin / 提交老板审批", BossApprove: "Boss Admin approve & publish / 老板批准并发布", Return: "Return to HR / 退回人事" };
-const statusLabels: Record<HrPayslip["status"], string> = { Draft: "Draft / 草稿", Generated: "Legacy / 旧薪资单", PendingFinance: "Pending transfer / 等待转换", PendingBoss: "Boss Admin review / 待老板审批", Published: "Published / 已发布" };
+const actionLabels: Record<HrPayrollAction, string> = { Submit: "Submit for Approval / 提交审批", BossApprove: "Confirm Payslip / 确认薪资单", Return: "Return to HR / 退回人事" };
+const statusLabels: Record<HrPayslip["status"], string> = { Draft: "Draft / 草稿", Generated: "Legacy / 旧薪资单", PendingFinance: "Pending transfer / 等待转换", PendingBoss: "Pending Approval / 待审批", Published: "Confirmed / 已确认" };
+
+export function payslipStatusLabel(status: HrPayslip["status"]) {
+  return statusLabels[status];
+}
+
+export function PayslipStatusTag({ status }: { status: HrPayslip["status"] }) {
+  const color = status === "Published" ? "green" : status === "PendingBoss" ? "orange" : "default";
+  return <Tag color={color}>{payslipStatusLabel(status)}</Tag>;
+}
+
 function HrEarningsSummary({ slip }: { slip: HrPayslip }) {
   return <Descriptions size="small" layout="vertical" column={{ xs: 1, sm: 2, md: 2, lg: 2, xl: 2, xxl: 2 }} items={[
     { key: "type", label: "Employment / 雇用类型", children: slip.employmentType === "Hourly" ? "Hourly / 时薪" : "Monthly / 月薪" },
@@ -84,7 +94,7 @@ export function HrPayrollReview({ currentUser, slip, period, onClose, onChanged,
   return <>
     <BusinessDialog title={`Payslip details / 薪资单详情 · ${context}`} open={Boolean(slip)} onClose={onClose} closable={!busy} maskClosable={!busy} keyboard={!busy} width={dialogWidths.formWide}>
       {slip && <Space direction="vertical" size={16} className="fullWidth">
-        <Space wrap><Tag>{statusLabels[slip.status]}</Tag><Typography.Text strong>{payrollAmountLabel(slip)}: {amount(slip.netPay)}</Typography.Text></Space>
+        <Space wrap><PayslipStatusTag status={slip.status} /><Typography.Text strong>{payrollAmountLabel(slip)}: {amount(slip.netPay)}</Typography.Text></Space>
         {!complete && <Alert type="warning" showIcon message="Not final net pay / 非最终实发薪资" description="Statutory amounts are incomplete. Employer contributions must be recorded separately and do not reduce employee net pay. / 法定金额尚未填齐，雇主供款须另行记录，不从员工薪资扣除。" />}
         {slip.status !== "Generated" && slip.status !== "Published" && <Typography.Text type="secondary">Draft or under review — not approved for payment. / 草稿或审批中，尚未批准支付。</Typography.Text>}
         {period && <Typography.Text type="secondary">{period.startDate} – {period.endDate}</Typography.Text>}
@@ -105,7 +115,7 @@ export function HrPayrollReview({ currentUser, slip, period, onClose, onChanged,
           {actions.map(action => <Button key={action} style={{ minHeight: 44 }} disabled={busy || action === "Submit" && Boolean(submitBlock)} type={action === "Return" ? "default" : "primary"} onClick={() => { setError(""); reviewForm.resetFields(); setReview(action); }}>{actionLabels[action]}</Button>)}
         </Space>
         {slip.status === "PendingBoss" && !actions.includes("BossApprove") && <Typography.Text type="secondary">Waiting for a separate Boss Admin reviewer. / 等待另一位老板审批。</Typography.Text>}
-        {slip.status === "Published" && <Typography.Text type="secondary">Published payslips are locked. / 已发布薪资单已锁定。</Typography.Text>}
+        {slip.status === "Published" && <Typography.Text type="secondary">Confirmed payslips are locked. / 已确认的薪资单已锁定。</Typography.Text>}
         {onLoadPayslip ? <DocumentPreviewButton fileName={`payslip-${slip.id}.pdf`} mimeType="application/pdf" downloadUrl={hrPayslipPdfUrl(slip.id)} loadContent={() => onLoadPayslip(slip)} previewLabel="Preview PDF / 预览" downloadLabel="Download PDF / 下载" /> : onDownloadPayslip && <Button onClick={() => void onDownloadPayslip(slip)}>Download PDF / 下载</Button>}
       </Space>}
     </BusinessDialog>
@@ -121,7 +131,7 @@ export function HrPayrollReview({ currentUser, slip, period, onClose, onChanged,
     <Modal centered title={review ? actionLabels[review] : "Review payroll"} open={Boolean(review && slip)} confirmLoading={busy} width={dialogWidths.form} closable={!busy} mask={{ closable: false }} keyboard={!busy} cancelButtonProps={{ disabled: busy }} onCancel={() => setReview(undefined)} onOk={() => reviewForm.submit()} okText="Confirm / 确认">
       {error && <Alert type="error" message={error} />}
       {slip && <><Typography.Paragraph strong>{context} · {payrollAmountLabel(slip)}: {amount(slip.netPay)}</Typography.Paragraph><HrEarningsSummary slip={slip} /><HrStatutorySummary slip={slip} /><Typography.Paragraph>{slip.statutoryReference}</Typography.Paragraph></>}
-      {review === "BossApprove" && <Alert type="warning" message="Final approval publishes this payslip to the employee and locks its amounts. / 最终批准后，薪资单将发布给员工且金额锁定。" />}
+      {review === "BossApprove" && <Alert type="warning" message="Once confirmed, the employee can view and download this payslip. Amounts will be locked. / 确认后，员工可查看及下载薪资单，金额将锁定。" />}
       <Form form={reviewForm} layout="vertical" onFinish={values => { if (review && slip && !busy) void run(() => decideHrPayroll(slip.id, slip.version ?? 0, review, values.notes)); }}><Form.Item name="notes" label="Review note / 审批说明" rules={[{ required: review === "Return", whitespace: true }]}><Input.TextArea maxLength={1000} /></Form.Item></Form>
     </Modal>
   </>;
